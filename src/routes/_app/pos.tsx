@@ -1,1453 +1,2495 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, useMemo, useEffect } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth-context";
-import { PageHeader } from "@/components/layout/PageHeader";
+import { useState, useMemo, useRef, useEffect } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  Search,
+  Plus,
+  Minus,
+  Trash2,
+  ShoppingBag,
+  Banknote,
+  CreditCard,
+  User,
+  UserPlus,
+  Printer,
+  X,
+  Layers,
+  PauseCircle,
+  Check,
+  ChevronsUpDown,
+  ArrowLeft,
+  Egg,
+  Bell,
+  Star,
+  BarChart3,
+  Edit3,
+  LayoutGrid,
+  List,
+  PackagePlus,
+  Save,
+  History,
+  Flame,
+  AlertTriangle,
+  ArrowUpDown,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Plus, Minus, Trash2, ScanBarcode, Package, Loader2, Wifi, WifiOff, CloudUpload, Printer, ShoppingCart, ArrowUpDown, X, RotateCcw, AlertTriangle, Clock, Pause, Play, Bell, MessageSquare, Settings as SettingsIcon, Percent } from "lucide-react";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Switch } from "@/components/ui/switch";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { Check, ChevronsUpDown } from "lucide-react";
-import { toast } from "sonner";
-import { fmtMoney, fmtNum, newIdempotencyKey } from "@/lib/format";
-import { enqueueSale, listQueued, subscribeQueue, syncQueue, retryQueued, removeQueued, type QueuedSale } from "@/lib/offline-queue";
+import { Badge } from "@/components/ui/badge";
 import {
-  saveHoldCart,
-  listHoldCarts,
-  deleteHoldCart,
-  subscribeHoldCarts,
-  type HoldCart,
-  cacheLocalStock,
-  getLocalStock,
-  cacheLocalCustomers,
-  getLocalCustomers,
-  cacheLocalWarehouses,
-  getLocalWarehouses,
-  applyLocalOptimisticStockSale,
-} from "@/lib/offline-store";
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { NasiyaSettingsDialog } from "@/components/nasiya/NasiyaSettingsDialog";
+import { DailyEggPriceDialog } from "@/components/pos/DailyEggPriceDialog";
+import { ProductOrderDialog } from "@/components/pos/ProductOrderDialog";
+import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
+import {
+  fmtMoney,
+  fmtNum,
+  getProductUnit,
+  localDateISO,
+  newIdempotencyKey,
+} from "@/lib/format";
+import {
+  calculateLineTotal,
+  calculateSaleFinancials,
+  roundQty,
+  safeNumber,
+} from "@/lib/accounting";
+import { useAuth } from "@/lib/auth-context";
+import {
+  getPOSCatalog,
+  listLocalWarehouses,
+  listLocalBranches,
+  listLocalCustomers,
+  getAllCustomerLastPrices,
+  processLocalSale,
+  createLocalProduct,
+  updateLocalProduct,
+  deleteLocalProduct,
+  compareProductsOrder,
+  createLocalCustomer,
+  type LocalCustomer,
+} from "@/lib/local-db";
+import { useActiveShift } from "@/lib/use-active-shift";
+import { printReceipt } from "@/lib/receipt";
+import { cn } from "@/lib/utils";
+import { createSearchMatcher, matchPhone } from "@/lib/search-utils";
 import {
   dispatchNasiyaSaleNotification,
   dispatchRegularSaleNotification,
-  type NasiyaNotificationSettings,
+  getCustomerTelegramChatId,
 } from "@/lib/nasiya-notify";
-import {
-  formatSaleReceiptMessage,
-  enqueueAndSendTelegramMessage,
-  getCustomerTelegramLink,
-} from "@/lib/telegram-service";
-import { NasiyaSettingsDialog } from "@/components/nasiya/NasiyaSettingsDialog";
-import { DailyEggPriceDialog } from "@/components/pos/DailyEggPriceDialog";
-import { printReceipt } from "@/lib/receipt";
-import { useActiveShift } from "@/lib/use-active-shift";
-import { usePricelist } from "@/lib/use-pricelist";
-import { cn } from "@/lib/utils";
-import { smartSearchMatch, createSearchMatcher, toCyrillic, toLatin, matchPhone } from "@/lib/search-utils";
 
 export const Route = createFileRoute("/_app/pos")({ component: POSPage });
 
-const QOP_KEYWORDS_LATIN = [
-  "parashok", "aprel", "avtomat", "nixol", "un", "shakar", "guruch", "yem", "kombikorm", "sement", "gips", "makaron", "chigit"
-];
-const QOP_KEYWORDS_CYRILLIC = [
-  "парашок", "апрель", "автомат", "нихол", "ун", "шакар", "гуруч", "ем", "комбикорм", "цемент", "гипс", "макарон", "чигит"
-];
-
-export const isQopProduct = (name: string, category?: string | null): boolean => {
-  const n = (name || "").toLowerCase();
-  const c = (category || "").toLowerCase();
-  const nLat = toLatin(n);
-  const cLat = toLatin(c);
-
-  for (const kw of QOP_KEYWORDS_LATIN) {
-    if (nLat.includes(kw) || cLat.includes(kw)) return true;
-  }
-  for (const kw of QOP_KEYWORDS_CYRILLIC) {
-    if (n.includes(kw) || c.includes(kw)) return true;
-  }
-  return false;
-};
-
-export const getProductUnit = (name: string, category?: string | null): string => {
-  if (isQopProduct(name, category)) return "qop";
-  const n = (name || "").toLowerCase();
-  if (n.includes("kg") || n.includes("кг") || n.includes("kilo") || n.includes("кило")) return "kg";
-  if (n.includes("litr") || n.includes("литр") || n.includes("1.5l") || n.includes("0.5l") || n.includes("л")) return "litr";
-  return "dona";
-};
-
-interface CartItem {
+export interface CartItem {
   product_id: string;
   name: string;
-  quantity: number;
-  sell_price: number;
-  available: number;
   category?: string | null;
-  unit?: string;
+  barcode?: string | null;
+  unit?: string | null;
+  quantity: number;
+  available: number;
+  sell_price: number;
+  catalog_sell_price: number;
+  cost_price: number;
+  custom_total?: number;
 }
 
-function POSPage() {
-  const { profile, isSuperAdmin, user } = useAuth();
+interface HoldCart {
+  id: string;
+  label: string;
+  createdAt: string;
+  customerId: string;
+  cart: CartItem[];
+}
+
+type CatalogScope = "all" | "pinned" | "sold" | "chart";
+
+const HOLD_KEY = "savdopro_pos_hold_carts_v2";
+const VIEW_MODE_KEY = "savdopro_pos_view_mode";
+
+function loadHolds(): HoldCart[] {
+  try {
+    const raw = localStorage.getItem(HOLD_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHolds(list: HoldCart[]) {
+  try {
+    localStorage.setItem(HOLD_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+type CatalogProduct = Awaited<ReturnType<typeof getPOSCatalog>>[number];
+
+export function POSPage() {
   const qc = useQueryClient();
-  const { defaultMarkup, overrides } = usePricelist();
-  // activeShift is bound to the selected warehouse so one branch/sklad shift is shared by admin and sellers.
+  const { user, profile } = useAuth();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const [warehouseId, setWarehouseId] = useState<string>("");
-  const { data: activeShift, isLoading: shiftLoading } = useActiveShift(warehouseId);
-  const [cart, setCart] = useState<CartItem[]>([]);
   const [search, setSearch] = useState("");
-  const [customerId, setCustomerId] = useState<string>("walkin");
-  const [amountPaid, setAmountPaid] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "click" | "split">("cash");
-  const [cashPaid, setCashPaid] = useState("");
-  const [clickPaid, setClickPaid] = useState("");
-  const [autoPrint, setAutoPrint] = useState<boolean>(() => typeof window !== "undefined" && localStorage.getItem("nexus-auto-print") === "1");
-  const [online, setOnline] = useState<boolean>(typeof navigator !== "undefined" ? navigator.onLine : true);
-  const [queued, setQueued] = useState<QueuedSale[]>([]);
+  const [scope, setScope] = useState<CatalogScope>("all");
   const [category, setCategory] = useState<string>("all");
-  const [sort, setSort] = useState<"name" | "price-asc" | "price-desc" | "qty-desc">("name");
-  const [cartOpen, setCartOpen] = useState(false);
-  const [queueOpen, setQueueOpen] = useState(false);
-  const [holdCarts, setHoldCarts] = useState<HoldCart[]>([]);
-  const [holdListOpen, setHoldListOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [eggPriceOpen, setEggPriceOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"grid" | "list">(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_MODE_KEY);
+      return saved === "list" ? "list" : "grid";
+    } catch {
+      return "grid";
+    }
+  });
+
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [customerId, setCustomerId] = useState<string>("");
+  const [method, setMethod] = useState<"cash" | "click" | "split">("cash");
   const [discountType, setDiscountType] = useState<"amount" | "percent">("amount");
-  const [discountValue, setDiscountValue] = useState<string>("");
+  const [discountInput, setDiscountInput] = useState("");
+  const [paidInput, setPaidInput] = useState("");
+  const [cashSplitInput, setCashSplitInput] = useState("");
+  const [clickSplitInput, setClickSplitInput] = useState("");
+  const [note, setNote] = useState("");
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
+  const [holds, setHolds] = useState<HoldCart[]>(() => loadHolds());
+  const [showHolds, setShowHolds] = useState(false);
+
+  const [nasiyaSettingsOpen, setNasiyaSettingsOpen] = useState(false);
+  const [eggPriceOpen, setEggPriceOpen] = useState(false);
+  const [addProductOpen, setAddProductOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<CatalogProduct | null>(null);
+  const [addCustomerOpen, setAddCustomerOpen] = useState(false);
+  const [orderOpen, setOrderOpen] = useState(false);
+  const [zeroPriceConfirmOpen, setZeroPriceConfirmOpen] = useState(false);
 
   useEffect(() => {
-    const upd = () => setOnline(navigator.onLine);
-    window.addEventListener("online", upd); window.addEventListener("offline", upd);
-    const refresh = () => { void listQueued().then(setQueued); };
-    refresh();
-    const unsub = subscribeQueue(refresh);
-
-    const refreshHold = () => { void listHoldCarts().then(setHoldCarts); };
-    refreshHold();
-    const unsubHold = subscribeHoldCarts(refreshHold);
-
-    return () => {
-      window.removeEventListener("online", upd);
-      window.removeEventListener("offline", upd);
-      unsub();
-      unsubHold();
-    };
-  }, []);
-
-  useEffect(() => { localStorage.setItem("nexus-auto-print", autoPrint ? "1" : "0"); }, [autoPrint]);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, viewMode);
+    } catch {}
+  }, [viewMode]);
 
   const { data: warehouses } = useQuery({
-    queryKey: ["warehouses-pos"],
-    queryFn: async () => {
-      try {
-        let q = supabase.from("warehouses").select("id,name,type,branch_id").is("deleted_at", null);
-        if (!isSuperAdmin && profile?.branch_id) q = q.eq("branch_id", profile.branch_id);
-        else q = q.eq("type", "branch");
-        const res = await q;
-        if (res.error) throw res.error;
-        void cacheLocalWarehouses(res.data ?? []);
-        return res.data ?? [];
-      } catch (err) {
-        const local = await getLocalWarehouses();
-        if (local && Array.isArray(local)) return local as Array<{ id: string; name: string; type: string; branch_id: string | null }>;
-        throw err;
-      }
-    },
+    queryKey: ["warehouses"],
+    queryFn: listLocalWarehouses,
   });
 
-  // Auto-pick first warehouse
-  if (!warehouseId && warehouses && warehouses.length > 0) {
-    setTimeout(() => setWarehouseId(warehouses[0].id), 0);
-  }
-
-  const { data: stock } = useQuery({
-    queryKey: ["pos-stock", warehouseId],
-    queryFn: async () => {
-      if (!warehouseId) return [];
-      try {
-        const { data, error } = await supabase.from("inventory_batches").select("product_id,remaining,cost_price,products(name,category)").eq("warehouse_id", warehouseId).gt("remaining", 0);
-        if (error) throw error;
-        // Aggregate per product
-        const map = new Map<string, { product_id: string; name: string; category: string | null; total: number; minCost: number; totalValue: number }>();
-        (data ?? []).forEach((b) => {
-          const p = b.products as unknown as { name: string; category: string | null } | null;
-          const ex = map.get(b.product_id);
-          const qty = Number(b.remaining);
-          const cost = Number(b.cost_price);
-          if (ex) { ex.total += qty; ex.totalValue += qty * cost; }
-          else { map.set(b.product_id, { product_id: b.product_id, name: p?.name ?? "—", category: p?.category ?? null, total: qty, minCost: cost, totalValue: qty * cost }); }
-        });
-        const arr = Array.from(map.values());
-        void cacheLocalStock(warehouseId, arr);
-        return arr;
-      } catch (err) {
-        const local = await getLocalStock(warehouseId);
-        if (local && Array.isArray(local)) return local as Array<{ product_id: string; name: string; category: string | null; total: number; minCost: number; totalValue: number }>;
-        throw err;
-      }
-    },
-    enabled: !!warehouseId,
+  const { data: branches } = useQuery({
+    queryKey: ["branches"],
+    queryFn: listLocalBranches,
   });
 
-  // Markaziy narxnomadan sotuv narxini hisoblash (override yoki default markup)
-  const sellPriceFor = (productId: string, avgCost: number) => {
-    const ov = overrides[productId];
-    if (ov?.price !== undefined) return Math.round(ov.price);
-    const m = ov?.markup ?? defaultMarkup;
-    return Math.round(avgCost * (1 + m / 100));
-  };
+  const activeWarehouseId = warehouseId || warehouses?.[0]?.id || "";
+  const activeWarehouse = useMemo(
+    () => warehouses?.find((w) => w.id === activeWarehouseId) ?? warehouses?.[0],
+    [warehouses, activeWarehouseId]
+  );
 
-  const { data: customers } = useQuery({
+  const activeBranchName = useMemo(() => {
+    if (!activeWarehouse?.branch_id) return "Markaziy";
+    return branches?.find((b) => b.id === activeWarehouse.branch_id)?.name ?? "Markaziy";
+  }, [activeWarehouse, branches]);
+
+  const { data: activeShift } = useActiveShift(activeWarehouseId || undefined);
+
+  const { data: catalog = [], isLoading: stockLoading } = useQuery({
+    queryKey: ["pos-catalog", activeWarehouseId],
+    queryFn: () => getPOSCatalog(activeWarehouseId || undefined),
+  });
+
+  const { data: customers = [] } = useQuery({
     queryKey: ["customers"],
-    queryFn: async () => {
-      try {
-        const res = await supabase.from("customers").select("id,name,phone,balance,credit_limit").is("deleted_at", null).order("name");
-        if (res.error) throw res.error;
-        void cacheLocalCustomers(res.data ?? []);
-        return res.data ?? [];
-      } catch (err) {
-        const local = await getLocalCustomers();
-        if (local && Array.isArray(local)) return local as Array<{ id: string; name: string; phone?: string | null; balance: number; credit_limit?: number | null }>;
-        throw err;
-      }
-    },
+    queryFn: listLocalCustomers,
   });
 
-  // Aqlli ikki alifboli (Lotin/Kirill) va shtrix-kodli yuqori tezlikdagi qidiruv
+  const { data: customerLastPrices = {} } = useQuery({
+    queryKey: ["customer-last-prices", customerId],
+    queryFn: () => getAllCustomerLastPrices(customerId),
+    enabled: Boolean(customerId && customerId !== "walkin"),
+  });
+
+  const selectedCustomer = useMemo(
+    () =>
+      customerId && customerId !== "walkin"
+        ? customers.find((c) => c.id === customerId) ?? null
+        : null,
+    [customers, customerId]
+  );
+
+  const categories = useMemo(
+    () =>
+      Array.from(
+        new Set(catalog.map((s) => s.category).filter((c): c is string => Boolean(c)))
+      ).sort(),
+    [catalog]
+  );
+
+  const scopeCounts = useMemo(
+    () => ({
+      all: catalog.length,
+      pinned: catalog.filter((s) => s.pinned).length,
+      sold: catalog.filter((s) => (s.sold_qty ?? 0) > 0).length,
+      chart: catalog.filter((s) => s.in_chart).length,
+    }),
+    [catalog]
+  );
+
   const filtered = useMemo(() => {
-    if (!stock) return [];
-    const q = search.trim();
-    if (!q) return stock;
-    const matcher = createSearchMatcher(q);
-    return stock.filter((s) =>
-      matcher(s.name) ||
-      (s.barcode && s.barcode.includes(q)) ||
-      (s.category && matcher(s.category))
-    );
-  }, [stock, search]);
-
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    (stock ?? []).forEach((s) => { if (s.category) set.add(s.category); });
-    return Array.from(set).sort();
-  }, [stock]);
-
-  const visible = useMemo(() => {
-    let arr = filtered;
-    if (category !== "all") arr = arr.filter((s) => s.category === category);
-    const out = [...arr];
-    if (sort === "name") out.sort((a, b) => a.name.localeCompare(b.name));
-    else if (sort === "price-asc") out.sort((a, b) => a.minCost - b.minCost);
-    else if (sort === "price-desc") out.sort((a, b) => b.minCost - a.minCost);
-    else if (sort === "qty-desc") out.sort((a, b) => b.total - a.total);
-    return out;
-  }, [filtered, category, sort]);
-
-  const addToCart = (s: { product_id: string; name: string; category?: string | null; total: number; minCost: number; totalValue: number }) => {
-    setCart((c) => {
-      const ex = c.find((i) => i.product_id === s.product_id);
-      if (ex) {
-        if (ex.quantity + 1 > s.total) { toast.error("Qoldiq yetarli emas"); return c; }
-        return c.map((i) => i.product_id === s.product_id ? { ...i, quantity: i.quantity + 1 } : i);
-      }
-      const avgCost = s.total > 0 ? s.totalValue / s.total : s.minCost;
-      const unit = getProductUnit(s.name, s.category);
-      return [...c, { product_id: s.product_id, name: s.name, quantity: 1, sell_price: sellPriceFor(s.product_id, avgCost), available: s.total, category: s.category, unit }];
-    });
-  };
-
-  const updateQty = (pid: string, delta: number) => setCart((c) => c.map((i) => i.product_id === pid ? { ...i, quantity: Math.max(0, i.quantity + delta) } : i).filter((i) => i.quantity > 0));
-  const setQty = (pid: string, q: number) => setCart((c) => c.map((i) => i.product_id === pid ? { ...i, quantity: Math.min(Math.max(q, 0), i.available) } : i));
-  const updatePrice = (pid: string, price: number) => setCart((c) => c.map((i) => i.product_id === pid ? { ...i, sell_price: price } : i));
-  const updateTotal = (pid: string, total: number) => setCart((c) => c.map((i) => {
-    if (i.product_id !== pid) return i;
-    const q = i.quantity > 0 ? i.quantity : 1;
-    return { ...i, sell_price: Math.max(0, total / q) };
-  }));
-  const remove = (pid: string) => setCart((c) => c.filter((i) => i.product_id !== pid));
-
-  const subtotal = cart.reduce((a, i) => a + i.quantity * i.sell_price, 0);
-  const rawDiscount = Number(discountValue || 0);
-  const discountAmount =
-    discountType === "percent"
-      ? Math.round((subtotal * Math.min(100, Math.max(0, rawDiscount))) / 100)
-      : Math.min(subtotal, Math.max(0, rawDiscount));
-  const total = Math.max(0, subtotal - discountAmount);
-
-  const applyRounding = () => {
-    if (subtotal <= 0) return;
-    const remainder = subtotal % 1000;
-    if (remainder > 0) {
-      setDiscountType("amount");
-      setDiscountValue(String(remainder));
-      toast.success("1000 so'mga yaxlitlandi", { description: `${fmtMoney(remainder)} chegirma kiritildi` });
-    } else {
-      toast.message("Summa allaqachon yaxlit (1000 so'mga karrali)");
-    }
-  };
-
-  const isSplit = paymentMethod === "split";
-  const splitCash = Number(cashPaid || 0);
-  const splitClick = Number(clickPaid || 0);
-  const paid = isSplit ? splitCash + splitClick : Number(amountPaid || total);
-  const debt = Math.max(0, total - paid);
-
-  const checkout = useMutation({
-    mutationFn: async () => {
-      if (!activeShift) throw new Error("Avval smena oching");
-      const branch = warehouses?.find((w) => w.id === warehouseId);
-      if (!branch?.branch_id) throw new Error("Filial sklatdan foydalaning");
-      if (cart.length === 0) throw new Error("Savat bo'sh");
-      if (cart.some((i) => !(i.quantity > 0))) throw new Error("Savatda miqdori 0 bo'lgan mahsulot bor");
-      if (customerId === "walkin") throw new Error("Sotuv uchun mijoz tanlang");
-      const idem = newIdempotencyKey();
-
-      const discountRatio = subtotal > 0 && discountAmount > 0 ? total / subtotal : 1;
-      const payloadItems = cart.map((i) => ({
-        product_id: i.product_id,
-        quantity: i.quantity,
-        sell_price: discountAmount > 0 ? Math.max(0, Math.round(i.sell_price * discountRatio)) : i.sell_price,
-      }));
-      if (discountAmount > 0 && payloadItems.length > 0) {
-        const sumCalc = payloadItems.reduce((acc, it) => acc + it.quantity * it.sell_price, 0);
-        const drift = total - sumCalc;
-        if (drift !== 0) {
-          payloadItems[0].sell_price += Math.round(drift / payloadItems[0].quantity);
-        }
-      }
-
-      const payload: QueuedSale["payload"] = {
-        _branch_id: branch.branch_id,
-        _warehouse_id: warehouseId,
-        _customer_id: customerId === "walkin" ? null : customerId,
-        _items: payloadItems,
-        _amount_paid: paid,
-        _payment_method: isSplit ? (splitCash >= splitClick ? "cash" : "click") : (paymentMethod as "cash" | "click"),
-        _user_id: user!.id,
-        _idempotency_key: idem,
-        ...(isSplit ? { _cash_paid: splitCash, _click_paid: splitClick } : {}),
-      };
-
-      const snapshot = {
-        items: cart.map((i) => ({
-          name: i.name,
-          qty: i.quantity,
-          price: i.sell_price,
-          unit: i.unit || getProductUnit(i.name, i.category),
-        })),
-        subtotal,
-        discount: discountAmount,
-        total, paid, debt, method: paymentMethod as "cash" | "click" | "split",
-        customer: customerId === "walkin" ? undefined : (customers ?? []).find((c) => c.id === customerId)?.name,
-        branch: branch ? warehouses?.find((w) => w.id === warehouseId)?.name : undefined,
-      };
-
-      const queueLocally = async () => {
-        await enqueueSale({
-          id: idem,
-          created_at: Date.now(),
-          payload,
-          status: "pending",
-          attempts: 0,
-        });
-      };
-
-      // Offline branch — queue locally
-      if (!navigator.onLine) {
-        await queueLocally();
-        return { offline: true as const, snapshot, idem };
-      }
-
-      try {
-        const { error } = await supabase.rpc("process_sale", payload as never);
-        if (error) {
-          // Network / 5xx style errors → queue for replay; idempotency key
-          // protects against double-commit if the server actually received it.
-          const msg = (error.message ?? "").toLowerCase();
-          const transient =
-            msg.includes("failed to fetch") ||
-            msg.includes("network") ||
-            msg.includes("timeout") ||
-            msg.includes("fetch") ||
-            (error as { code?: string }).code === "503" ||
-            (error as { code?: string }).code === "504";
-          if (transient) {
-            await queueLocally();
-            return { offline: true as const, snapshot, deferred: true as const, idem };
-          }
-          throw error;
-        }
-        return { offline: false as const, snapshot, idem };
-      } catch (e) {
-        const msg = String((e as Error)?.message ?? e).toLowerCase();
-        if (msg.includes("failed to fetch") || msg.includes("network") || msg.includes("load failed")) {
-          await queueLocally();
-          return { offline: true as const, snapshot, deferred: true as const, idem };
-        }
-        throw e;
-      }
-    },
-    onSuccess: (res) => {
-      if (res.offline) {
-        toast.success(
-          "deferred" in res && res.deferred ? "Tarmoq xato — navbatga qo'shildi" : "Offline saqlandi",
-          { description: "Internet kelganda avtomatik yuboriladi" }
+    const matcher = createSearchMatcher(search);
+    return catalog
+      .filter((s) => {
+        if (scope === "pinned" && !s.pinned) return false;
+        if (scope === "sold" && (s.sold_qty ?? 0) <= 0) return false;
+        if (scope === "chart" && !s.in_chart) return false;
+        if (category !== "all" && s.category !== category) return false;
+        if (!search.trim()) return true;
+        return (
+          matcher(s.name) ||
+          matcher(s.category) ||
+          (s.barcode && s.barcode.toLowerCase().includes(search.trim().toLowerCase()))
         );
-      } else {
-        toast.success("Sotuv yakunlandi", { description: debt > 0 ? `Qarz: ${fmtMoney(debt)}` : "To'liq to'landi" });
+      })
+      .sort(compareProductsOrder);
+  }, [catalog, scope, category, search]);
+
+  const quickProducts = useMemo(() => {
+    const sorted = [...catalog].sort(compareProductsOrder);
+    const pinnedFirst = sorted.filter((c) => c.pinned);
+    if (pinnedFirst.length > 0) return pinnedFirst.slice(0, 16);
+    return sorted.slice(0, 16);
+  }, [catalog]);
+
+  const addToCart = (item: CatalogProduct) => {
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.product_id === item.product_id);
+      if (idx >= 0) {
+        const next = [...prev];
+        const cur = next[idx];
+        next[idx] = {
+          ...cur,
+          quantity: roundQty(cur.quantity + 1),
+          custom_total: undefined,
+        };
+        return next;
       }
-      if (autoPrint) {
-        printReceipt({
-          shop: "SavdoPro",
-          branch: res.snapshot.branch,
-          date: new Date(),
-          cashier: profile?.name,
-          customer: res.snapshot.customer,
-          items: res.snapshot.items,
-          subtotal: res.snapshot.subtotal,
-          discount: res.snapshot.discount,
-          total: res.snapshot.total,
-          paid: res.snapshot.paid,
-          debt: res.snapshot.debt,
-          method: res.snapshot.method === "cash" ? "Naqd" : res.snapshot.method === "click" ? "Click" : `Naqd ${fmtMoney(splitCash)} + Click ${fmtMoney(splitClick)}`,
-        });
-      }
+      const rememberedPrice =
+        Boolean(customerId && customerId !== "walkin") && customerLastPrices[item.product_id] !== undefined
+          ? customerLastPrices[item.product_id]
+          : item.sell_price;
 
-      // 1. Optimistik lokal qoldiqni kamaytirish
-      void applyLocalOptimisticStockSale(
-        warehouseId,
-        cart.map((c) => ({ product_id: c.product_id, quantity: c.quantity }))
-      );
-
-      // 2. Avtomatik Chek (Telegram Lichka & SMS: Nasiya yoki Oddiy savdo)
-      if (customerId && customerId !== "walkin") {
-        const custObj = customers?.find((c) => c.id === customerId);
-        const curBal = Number(custObj?.balance || 0);
-        const businessName = res.snapshot.branch || "SavdoPro";
-
-        // Telegram Engine v2 (Xusniddin 2002 Section 4 Exact Template)
-        void (async () => {
-          let directSent = false;
-          try {
-            const link = await getCustomerTelegramLink(customerId);
-            if (link.linkStatus === "linked" && link.telegramChatId) {
-              const saleText = formatSaleReceiptMessage(
-                {
-                  saleNumber: res.idem.slice(0, 8),
-                  date: new Date(),
-                  items: res.snapshot.items.map((i) => ({
-                    name: i.name,
-                    quantity: i.qty,
-                    unitPrice: i.price,
-                    unit: i.unit || getProductUnit(i.name),
-                    lineTotal: i.qty * i.price,
-                  })),
-                  saleTotal: total,
-                  salePaid: paid,
-                  saleDebt: debt,
-                  previousBalance: curBal,
-                  newDebt: debt,
-                  currentBalance: Math.max(0, curBal + total - paid),
-                  paymentMethod: paymentMethod === "cash" ? "Naqd" : paymentMethod === "click" ? "Click" : "Aralash",
-                  splitCash: splitCash > 0 ? splitCash : undefined,
-                  splitClick: splitClick > 0 ? splitClick : undefined,
-                  discountAmount: discountVal > 0 ? discountVal : undefined,
-                },
-                businessName
-              );
-
-              await enqueueAndSendTelegramMessage({
-                customerId,
-                customerName: custObj?.name,
-                saleId: res.idem,
-                eventType: "sale",
-                telegramChatId: link.telegramChatId,
-                formattedText: saleText,
-                idempotencyKey: `sale-${res.idem}`,
-              });
-              directSent = true;
-            }
-          } catch (tgErr) {
-            console.warn("Telegram check dispatch error:", tgErr);
-          }
-
-          // Agar mijoz lichkasiga to'g'ridan-to'g'ri Telegram yuborilmagan bo'lsa, zaxira nasiya xabari
-          if (!directSent) {
-            if (debt > 0) {
-              void dispatchNasiyaSaleNotification({
-                shopName: businessName,
-                branchName: res.snapshot.branch,
-                cashierName: profile?.name,
-                customerName: custObj?.name,
-                customerPhone: (custObj as { phone?: string | null })?.phone ?? undefined,
-                receiptNo: res.idem,
-                items: res.snapshot.items.map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
-                totalSale: total,
-                amountPaid: paid,
-                previousDebt: curBal,
-                newDebtAdded: debt,
-                finalDebt: curBal + debt,
-                paymentMethod: paymentMethod === "cash" ? "Naqd" : paymentMethod === "click" ? "Click" : "Aralash",
-              });
-            } else {
-              void dispatchRegularSaleNotification({
-                shopName: businessName,
-                branchName: res.snapshot.branch,
-                cashierName: profile?.name,
-                customerName: custObj?.name,
-                customerPhone: (custObj as { phone?: string | null })?.phone ?? undefined,
-                receiptNo: res.idem,
-                items: res.snapshot.items.map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
-                totalSale: total,
-                amountPaid: paid,
-                paymentMethod: paymentMethod === "cash" ? "Naqd" : paymentMethod === "click" ? "Click" : "Aralash",
-                currentDebtBalance: curBal,
-              });
-            }
-          }
-        })();
-      }
-
-      setCart([]); setAmountPaid(""); setCashPaid(""); setClickPaid(""); setCustomerId("walkin"); setDiscountValue("");
-      qc.invalidateQueries();
-    },
-    onError: (e: Error) => toast.error("Xato", { description: e.message }),
-  });
-
-  const handleHoldCart = async () => {
-    if (cart.length === 0) {
-      toast.message("Savat bo'sh — kutishga olish uchun avval mahsulot tanlang");
-      return;
-    }
-    const custObj = customers?.find((c) => c.id === customerId);
-    await saveHoldCart({
-      label: "",
-      customer_id: customerId,
-      customer_name: custObj?.name,
-      items: cart.map((c) => ({
-        product_id: c.product_id,
-        name: c.name,
-        qty: c.quantity,
-        price: c.sell_price,
-        maxQty: c.available,
-      })),
-      total,
-      amount_paid: amountPaid,
-      payment_method: paymentMethod,
-      cash_paid: cashPaid,
-      click_paid: clickPaid,
-      discount_type: discountType,
-      discount_val: discountValue,
-    });
-    setCart([]);
-    setAmountPaid("");
-    setCashPaid("");
-    setClickPaid("");
-    setCustomerId("walkin");
-    setDiscountValue("");
-    toast.success("Savat kutishga olindi (F6)", {
-      description: "Navbatdagi xaridorga xizmat ko'rsatishingiz mumkin",
+      return [
+        ...prev,
+        {
+          product_id: item.product_id,
+          name: item.name,
+          category: item.category,
+          barcode: item.barcode,
+          unit: getProductUnit(item.name, item.category, item.unit),
+          quantity: 1,
+          available: item.total,
+          sell_price: rememberedPrice > 0 ? rememberedPrice : item.sell_price,
+          catalog_sell_price: item.sell_price,
+          cost_price: item.minCost,
+        },
+      ];
     });
   };
 
-  const handleRestoreCart = async (h: HoldCart) => {
-    if (cart.length > 0) {
-      const custObj = customers?.find((c) => c.id === customerId);
-      await saveHoldCart({
-        label: "",
-        customer_id: customerId,
-        customer_name: custObj?.name,
-        items: cart.map((c) => ({
-          product_id: c.product_id,
-          name: c.name,
-          qty: c.quantity,
-          price: c.sell_price,
-          maxQty: c.available,
-        })),
-        total,
-        amount_paid: amountPaid,
-        payment_method: paymentMethod,
-        cash_paid: cashPaid,
-        click_paid: clickPaid,
-        discount_type: discountType,
-        discount_val: discountValue,
-      });
-      toast.message("Amaldagi savat ham kutishga olindi");
-    }
-
-    setCart(
-      h.items.map((i) => ({
-        product_id: i.product_id,
-        name: i.name,
-        quantity: i.qty,
-        sell_price: i.price,
-        available: i.maxQty ?? 9999,
-      }))
-    );
-    setCustomerId(h.customer_id || "walkin");
-    setAmountPaid(h.amount_paid || "");
-    setPaymentMethod(h.payment_method || "cash");
-    setCashPaid(h.cash_paid || "");
-    setClickPaid(h.click_paid || "");
-    if (h.discount_type) setDiscountType(h.discount_type);
-    if (h.discount_val !== undefined) setDiscountValue(h.discount_val);
-    await deleteHoldCart(h.id);
-    setHoldListOpen(false);
-    toast.success("Savat tiklandi", { description: `${h.items.length} ta mahsulot yuklandi` });
-  };
-
+  // Sync barcode scanner input (USB/Bluetooth HID)
   useEffect(() => {
+    let buffer = "";
+    let lastTime = 0;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "F6") {
-        e.preventDefault();
-        void handleHoldCart();
-      } else if (e.key === "F7") {
-        e.preventDefault();
-        setHoldListOpen((v) => !v);
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+      const now = Date.now();
+      if (now - lastTime > 120) buffer = "";
+      lastTime = now;
+
+      if (e.key === "Enter" && buffer.length >= 2) {
+        const code = buffer.trim().toLowerCase();
+        buffer = "";
+        const match = catalog.find(
+          (p) =>
+            (p.barcode && p.barcode.toLowerCase() === code) ||
+            p.name.toLowerCase() === code ||
+            p.product_id === code
+        );
+        if (match) {
+          addToCart(match);
+          toast.success(`+1 ${match.name}`);
+        }
+        return;
       }
+      if (e.key.length === 1) buffer += e.key;
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cart, customerId, amountPaid, paymentMethod, cashPaid, clickPaid, total]);
+  }, [catalog, customerId, customerLastPrices]);
 
-  // Hardware USB/Bluetooth Barcode Scanner listener
-  useEffect(() => {
-    let buffer = "";
-    let lastKeyTime = Date.now();
-
-    const onBarcodeInput = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      const isInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
-      if (isInput && target.id !== "barcode-catch") return;
-
-      const now = Date.now();
-      const diff = now - lastKeyTime;
-      lastKeyTime = now;
-
-      if (e.key === "Enter") {
-        if (buffer.length >= 2) {
-          const raw = buffer.trim();
-          const match = (stock ?? []).find(
-            (s) => s.name.toLowerCase() === raw.toLowerCase() || s.product_id === raw
-          );
-          if (match) {
-            addToCart(match);
-            toast.success(`${match.name} savatga qo'shildi`, { description: `Skanerlandi: ${raw}` });
-          }
-          buffer = "";
-        }
-      } else if (e.key.length === 1) {
-        if (diff > 150) {
-          buffer = "";
-        }
-        buffer += e.key;
-      }
-    };
-
-    window.addEventListener("keydown", onBarcodeInput);
-    return () => window.removeEventListener("keydown", onBarcodeInput);
-  }, [stock]);
-
-  const manualSync = async () => {
-    const r = await syncQueue();
-    if (r.ok > 0) toast.success(`${r.ok} ta sotuv sinxronlandi`);
-    if (r.failed > 0) toast.message(`${r.failed} ta qayta urinish navbatda`);
-    if (r.blocked > 0) toast.error(`${r.blocked} ta bloklangan — tekshiring`);
-    if (r.ok === 0 && r.failed === 0 && r.blocked === 0) toast.message("Kutilayotgan sotuv yo'q");
-    qc.invalidateQueries();
+  const updateCartItem = (productId: string, patch: Partial<CartItem>) => {
+    setCart((prev) =>
+      prev
+        .map((c) => (c.product_id === productId ? { ...c, ...patch } : c))
+        .filter((c) => c.quantity > 0)
+    );
   };
 
-  const blockedCount = queued.filter((q) => q.status === "blocked").length;
+  const removeCartItem = (productId: string) => {
+    setCart((prev) => prev.filter((c) => c.product_id !== productId));
+  };
+
+  const financials = useMemo(() => {
+    return calculateSaleFinancials({
+      items: cart.map((c) => ({
+        product_id: c.product_id,
+        quantity: c.quantity,
+        sell_price: c.sell_price,
+        cost_price: c.cost_price,
+        custom_total: c.custom_total,
+      })),
+      discount_type: discountType,
+      discount_value: safeNumber(discountInput, 0),
+      payment_method: method,
+      amount_paid_raw: paidInput,
+      cash_paid_raw: cashSplitInput,
+      click_paid_raw: clickSplitInput,
+    });
+  }, [cart, discountType, discountInput, method, paidInput, cashSplitInput, clickSplitInput]);
+
+  const holdCurrentCart = () => {
+    if (cart.length === 0) return;
+    const custName = selectedCustomer?.name ?? "Mijoz tanlanmagan";
+    const h: HoldCart = {
+      id: newIdempotencyKey(),
+      label: `${custName} (${cart.length} ta · ${fmtMoney(financials.total_sale)})`,
+      createdAt: new Date().toLocaleTimeString("uz-UZ", { hour: "2-digit", minute: "2-digit" }),
+      customerId,
+      cart,
+    };
+    const next = [h, ...holds].slice(0, 15);
+    setHolds(next);
+    saveHolds(next);
+    setCart([]);
+    setCustomerId("");
+    setDiscountInput("");
+    setPaidInput("");
+    setCashSplitInput("");
+    setClickSplitInput("");
+    setNote("");
+    toast.success("Savat vaqtincha saqlandi");
+  };
+
+  const restoreHold = (id: string) => {
+    const h = holds.find((x) => x.id === id);
+    if (!h) return;
+    setCart(h.cart);
+    setCustomerId(h.customerId && h.customerId !== "walkin" ? h.customerId : "");
+    const next = holds.filter((x) => x.id !== id);
+    setHolds(next);
+    saveHolds(next);
+    setShowHolds(false);
+    toast.info("Saqlangan savat tiklandi");
+  };
+
+  const deleteHold = (id: string) => {
+    const next = holds.filter((x) => x.id !== id);
+    setHolds(next);
+    saveHolds(next);
+  };
+
+  const [checkingOut, setCheckingOut] = useState(false);
+  const [lastReceipt, setLastReceipt] = useState<Parameters<typeof printReceipt>[0] | null>(null);
+
+  const handleCheckout = async (allowZeroPrice = false) => {
+    if (cart.length === 0) {
+      toast.error("Savat bo'sh");
+      return;
+    }
+    if (!selectedCustomer) {
+      toast.error("Avval mijozni tanlang!", {
+        description: "Mijozsiz sotuv taqiqlangan. Tepadan mijozni tanlang yoki + tugmasi bilan qo'shing.",
+      });
+      return;
+    }
+    const zeroItems = financials.lines.filter((l) => l.line_total <= 0);
+    if (!allowZeroPrice && zeroItems.length > 0) {
+      setZeroPriceConfirmOpen(true);
+      return;
+    }
+    const targetWarehouse = activeWarehouseId || "default-warehouse";
+    const idemp = newIdempotencyKey();
+    setCheckingOut(true);
+
+    try {
+      const previousDebt = selectedCustomer.balance;
+
+      const sale = await processLocalSale({
+        branch_id: activeWarehouse?.branch_id ?? null,
+        warehouse_id: targetWarehouse,
+        customer_id: selectedCustomer.id,
+        items: financials.lines.map((l) => ({
+          product_id: l.product_id,
+          quantity: l.quantity,
+          sell_price: l.sell_price,
+          total_price: l.line_total,
+        })),
+        subtotal: financials.subtotal,
+        discount_amount: financials.discount_amount,
+        total_sale: financials.total_sale,
+        amount_paid: financials.amount_paid,
+        payment_method: method,
+        cash_paid: financials.cash_paid,
+        click_paid: financials.click_paid,
+        remaining_debt: financials.remaining_debt,
+        user_id: user?.id ?? "local-owner",
+        cashier_name: profile?.name ?? "Egasi",
+        note: note.trim() || null,
+        idempotency_key: idemp,
+      });
+
+      const methodLabel =
+        method === "split"
+          ? `Naqd (${fmtMoney(financials.cash_paid)}) + Click (${fmtMoney(financials.click_paid)})`
+          : method === "cash"
+            ? "Naqd"
+            : "Click";
+
+      const receiptPayload: Parameters<typeof printReceipt>[0] = {
+        shop: "SavdoPro",
+        branch: activeBranchName,
+        date: new Date(sale.created_at),
+        cashier: profile?.name ?? "Egasi",
+        customer: selectedCustomer.name,
+        items: cart.map((c) => {
+          const lineTotal = calculateLineTotal({
+            product_id: c.product_id,
+            quantity: c.quantity,
+            sell_price: c.sell_price,
+            custom_total: c.custom_total,
+          });
+          const unitPrice =
+            c.quantity > 0 ? Math.round((lineTotal / c.quantity) * 100) / 100 : c.sell_price;
+          return {
+            name: c.name,
+            qty: c.quantity,
+            price: unitPrice,
+            unit: c.unit || undefined,
+          };
+        }),
+        subtotal: financials.subtotal,
+        discount: financials.discount_amount > 0 ? financials.discount_amount : undefined,
+        total: financials.total_sale,
+        paid: financials.amount_paid,
+        debt: financials.remaining_debt,
+        method: methodLabel,
+        receiptNo: sale.id.slice(0, 8),
+      };
+      setLastReceipt(receiptPayload);
+
+      // Optional non-blocking Telegram notification when online
+      if (selectedCustomer && typeof navigator !== "undefined" && navigator.onLine) {
+        const finalDebt = previousDebt + financials.net_debt_delta;
+        const notifyItems = receiptPayload.items.map((i) => ({
+          name: i.name,
+          qty: i.qty,
+          price: i.price,
+        }));
+        if (financials.remaining_debt > 0) {
+          void dispatchNasiyaSaleNotification({
+            shopName: "SavdoPro",
+            branchName: activeBranchName,
+            cashierName: profile?.name ?? "Kassir",
+            customerName: selectedCustomer.name,
+            customerPhone: selectedCustomer.phone ?? undefined,
+            customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
+            receiptNo: sale.id.slice(0, 8),
+            items: notifyItems,
+            totalSale: financials.total_sale,
+            amountPaid: financials.amount_paid,
+            previousDebt,
+            newDebtAdded: financials.remaining_debt,
+            finalDebt,
+            paymentMethod: methodLabel,
+            date: new Date(),
+          });
+        } else {
+          void dispatchRegularSaleNotification({
+            shopName: "SavdoPro",
+            branchName: activeBranchName,
+            cashierName: profile?.name ?? "Kassir",
+            customerName: selectedCustomer.name,
+            customerPhone: selectedCustomer.phone ?? undefined,
+            customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
+            receiptNo: sale.id.slice(0, 8),
+            items: notifyItems,
+            totalSale: financials.total_sale,
+            amountPaid: financials.amount_paid,
+            paymentMethod: methodLabel,
+            currentDebtBalance: Math.max(0, finalDebt),
+            date: new Date(),
+          });
+        }
+      }
+
+      toast.success("Sotuv yakunlandi!", {
+        description:
+          financials.remaining_debt > 0
+            ? `Jami: ${fmtMoney(financials.total_sale)} · Qarz: ${fmtMoney(financials.remaining_debt)}`
+            : `Jami: ${fmtMoney(financials.total_sale)} · To'liq to'landi`,
+        action: {
+          label: "Chek",
+          onClick: () => printReceipt(receiptPayload),
+        },
+      });
+
+      setCart([]);
+      setCustomerId("");
+      setDiscountInput("");
+      setPaidInput("");
+      setCashSplitInput("");
+      setClickSplitInput("");
+      setNote("");
+      setMobileCartOpen(false);
+      await qc.invalidateQueries();
+    } catch (err) {
+      toast.error((err as Error).message || "Sotuvni saqlashda xatolik");
+    } finally {
+      setCheckingOut(false);
+    }
+  };
+
+  const handleTogglePin = async (item: CatalogProduct) => {
+    try {
+      await updateLocalProduct(item.product_id, { pinned: !item.pinned });
+      await qc.invalidateQueries({ queryKey: ["pos-catalog"] });
+      await qc.invalidateQueries({ queryKey: ["products"] });
+      toast.success(
+        !item.pinned ? `⭐ ${item.name} belgilandi` : `${item.name} belgisidan olindi`,
+        { duration: 1300 }
+      );
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+
+  const handleSaveLinePriceToCatalog = async (item: CartItem) => {
+    try {
+      await updateLocalProduct(item.product_id, { sell_price: item.sell_price });
+      setCart((prev) =>
+        prev.map((c) =>
+          c.product_id === item.product_id
+            ? { ...c, catalog_sell_price: item.sell_price }
+            : c
+        )
+      );
+      await qc.invalidateQueries({ queryKey: ["pos-catalog"] });
+      await qc.invalidateQueries({ queryKey: ["pricelist-overrides"] });
+      await qc.invalidateQueries({ queryKey: ["products"] });
+      toast.success(`"${item.name}" asosiy narxi ${fmtMoney(item.sell_price)} qilib saqlandi`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+
+  const itemCount = useMemo(
+    () => Math.round(cart.reduce((s, c) => s + c.quantity, 0) * 100) / 100,
+    [cart]
+  );
 
   return (
-    <>
-      <PageHeader title="POS — Sotuv" description={isSuperAdmin ? "FIFO bo'yicha avtomatik tannarx hisoblanadi" : "Mahsulot tanlang va sotuvni rasmiylashtiring"} action={
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {activeShift ? (
-            <Link to="/shifts" className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] sm:text-xs text-success border-success/30 bg-success/5">
-              <span className="h-1.5 w-1.5 rounded-full bg-success animate-pulse" /> Smena ochiq
-            </Link>
-          ) : (
-            <Link to="/shifts" className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] sm:text-xs text-warning border-warning/30 bg-warning/5">
-              ⚠ Smena yopiq
-            </Link>
-          )}
-          <div className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] sm:text-xs ${online ? "text-success" : "text-warning"}`} title={online ? "Onlayn" : "Oflayn"}>
-            {online ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-            <span className="hidden xs:inline sm:inline">{online ? "Onlayn" : "Oflayn"}</span>
+    <div className="flex flex-col gap-3 min-w-0">
+      <PageHeader
+        title="Tez Kassa (Mustaqil)"
+        description="Cheksiz miqdor, erkin narx va oflayn hisob-kitob"
+        action={
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Button
+              size="sm"
+              onClick={() => setAddProductOpen(true)}
+              className="gap-1.5 bg-primary hover:bg-primary/90 text-xs font-semibold h-8 px-2.5"
+            >
+              <PackagePlus className="h-3.5 w-3.5" />
+              <span>+ Yangi</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setEggPriceOpen(true)}
+              className="border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 gap-1.5 text-xs font-semibold h-8 px-2.5"
+            >
+              <Egg className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Tuxum narxi</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setNasiyaSettingsOpen(true)}
+              className="border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 gap-1 text-xs h-8 px-2.5"
+              title="Nasiya & Telegram sozlamalari"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Xabarnoma</span>
+            </Button>
+            {lastReceipt && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => printReceipt(lastReceipt)}
+                className="gap-1 text-xs h-8 px-2.5"
+                title="Oxirgi chekni chop etish"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Oxirgi chek</span>
+              </Button>
+            )}
+            {warehouses && warehouses.length > 1 && (
+              <Select value={activeWarehouseId} onValueChange={setWarehouseId}>
+                <SelectTrigger className="w-[140px] sm:w-[170px] h-8 text-xs">
+                  <SelectValue placeholder="Sklad" />
+                </SelectTrigger>
+                <SelectContent>
+                  {warehouses.map((w) => (
+                    <SelectItem key={w.id} value={w.id}>
+                      {w.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            {holds.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowHolds((v) => !v)}
+                className="relative h-8 px-2.5 text-xs"
+              >
+                <PauseCircle className="h-3.5 w-3.5 sm:mr-1" />
+                <span className="hidden sm:inline">Saqlangan</span>
+                <Badge className="ml-1 bg-amber-500/20 text-amber-400 border-amber-500/40 font-mono text-[10px] px-1">
+                  {holds.length}
+                </Badge>
+              </Button>
+            )}
           </div>
-          {holdCarts.length > 0 && (
-            <Button size="sm" variant="secondary" onClick={() => setHoldListOpen(true)} title="Kutishdagi savatlar (F7)">
-              <Pause className="h-3.5 w-3.5" />
-              <span>Kutishda ({holdCarts.length})</span>
-            </Button>
-          )}
-          {queued.length > 0 && (
-            <Button size="sm" variant={blockedCount > 0 ? "destructive" : "outline"} onClick={() => setQueueOpen(true)}>
-              <CloudUpload className="h-3.5 w-3.5" />
-              <span>Navbat ({queued.length})</span>
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-1.5 text-xs font-semibold border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20"
-            onClick={() => setEggPriceOpen(true)}
-            title="Tuxum kunlik birja narxlarini belgilash (D1, D2, D3)"
-          >
-            <span>🥚</span>
-            <span className="hidden sm:inline">Tuxum narxlari</span>
-          </Button>
-          <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs font-medium" onClick={() => setSettingsOpen(true)} title="Nasiya Xabarnomalari Sozlamasi">
-            <Bell className="h-3.5 w-3.5 text-primary" />
-            <span className="hidden sm:inline">Nasiya xabarlari</span>
-          </Button>
-          {warehouses && warehouses.length > 1 ? (
-            <Select value={warehouseId} onValueChange={setWarehouseId}>
-              <SelectTrigger className="w-[140px] sm:w-[180px] h-8"><SelectValue placeholder="Sklad" /></SelectTrigger>
-              <SelectContent>{warehouses.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}</SelectContent>
-            </Select>
-          ) : null}
-        </div>
-      } />
-      {!shiftLoading && !activeShift && (
-        <div className="px-4 lg:px-6 pt-4">
-          <div className="rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm flex items-center justify-between">
-            <span>Sotuv qilish uchun avval smena (kassa) oching.</span>
-            <Button size="sm" variant="outline" asChild><Link to="/shifts">Smena boshlash</Link></Button>
+        }
+      />
+
+      {showHolds && holds.length > 0 && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-semibold text-amber-400">
+              Saqlangan savatlar ({holds.length})
+            </span>
+            <button
+              onClick={() => setShowHolds(false)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {holds.map((h) => (
+              <div
+                key={h.id}
+                className="flex items-center gap-1 rounded-lg border bg-card px-2.5 py-1.5 text-xs"
+              >
+                <button
+                  onClick={() => restoreHold(h.id)}
+                  className="font-medium hover:text-primary"
+                >
+                  {h.label} · {h.createdAt}
+                </button>
+                <button
+                  onClick={() => deleteHold(h.id)}
+                  className="text-muted-foreground hover:text-destructive ml-1"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
           </div>
         </div>
       )}
-      <div className="p-3 lg:p-6 grid gap-3 lg:gap-4 lg:grid-cols-[1fr_380px] pb-28 lg:pb-6">
-        {/* Products */}
-        <div className="space-y-3">
-          <div className="relative rounded-xl border border-border/60 bg-card/75 backdrop-blur-md p-1 flex items-center shadow-sm">
-            <ScanBarcode className="ml-2.5 h-4 w-4 text-primary shrink-0" />
-            <Input
-              className="border-0 bg-transparent shadow-none pl-2 pr-16 h-10 text-base sm:text-sm focus-visible:ring-0 focus-visible:ring-offset-0"
-              placeholder="Mahsulot nomi yoki shtrix-kod skanerlang (Lotin / Kirill)..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && filtered.length > 0) {
-                  const q = search.trim();
-                  const exact = filtered.find((p) => p.barcode === q) || filtered[0];
-                  if (exact) {
-                    addToCart(exact);
-                    toast.success(`Savatga qo'shildi: ${exact.name}`, { duration: 1500 });
-                    setSearch("");
-                  }
-                }
-              }}
-            />
-            {search && (
-              <button onClick={() => setSearch("")} className="mr-2 text-muted-foreground hover:text-foreground p-1" aria-label="Tozalash">
-                <X className="h-4 w-4" />
-              </button>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_420px] xl:grid-cols-[1fr_450px] min-w-0">
+        {/* Left: Product catalog */}
+        <div className="flex flex-col gap-2.5 min-w-0">
+          {/* Unassigned legacy sales alert */}
+          <UnassignedSalesRepair compact />
+
+          {/* Prominent Mandatory Customer Selector directly on POS main screen */}
+          <div
+            className={cn(
+              "rounded-xl border p-2.5 transition-colors",
+              selectedCustomer
+                ? "border-emerald-500/40 bg-emerald-500/5"
+                : "border-amber-500/60 bg-amber-500/10"
             )}
-            <Select value={sort} onValueChange={(v) => setSort(v as typeof sort)}>
-              <SelectTrigger className="h-8 w-8 border-0 bg-accent/40 hover:bg-accent p-0 [&>svg]:hidden justify-center rounded-lg" aria-label="Saralash"><ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" /></SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="name">Nomi (A→Z)</SelectItem>
-                <SelectItem value="price-asc">Narx ↑</SelectItem>
-                <SelectItem value="price-desc">Narx ↓</SelectItem>
-                <SelectItem value="qty-desc">Qoldiq ↓</SelectItem>
-              </SelectContent>
-            </Select>
+          >
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span
+                className={cn(
+                  "text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1.5",
+                  selectedCustomer ? "text-emerald-400" : "text-amber-400"
+                )}
+              >
+                <User className="h-3.5 w-3.5 shrink-0" />
+                {selectedCustomer ? "Tanlangan mijoz" : "Mijozni tanlang (majburiy)"}
+              </span>
+              {selectedCustomer ? (
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {selectedCustomer.balance > 0
+                    ? `Eski qarz: ${fmtMoney(selectedCustomer.balance)}`
+                    : selectedCustomer.balance < 0
+                      ? `Avans: ${fmtMoney(Math.abs(selectedCustomer.balance))}`
+                      : "Qarzi yo'q"}
+                </span>
+              ) : (
+                <span className="text-[11px] font-medium text-amber-300">
+                  Mijozsiz sotuv taqiqlangan
+                </span>
+              )}
+            </div>
+            <CustomerSearch
+              customers={customers}
+              value={customerId}
+              onChange={setCustomerId}
+              onAddNew={() => setAddCustomerOpen(true)}
+            />
           </div>
-          {/* Tez eslab qolish - Tezkor tovarlar paneli */}
-          {!search && stock && stock.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto -mx-1 px-1 py-0.5 scrollbar-none text-xs">
-              <span className="text-[11px] text-muted-foreground shrink-0 font-medium flex items-center gap-1">
+
+          {/* Search + grid/list switch */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                ref={searchInputRef}
+                placeholder="Qidirish (nom, kategoriya, shtrix-kod)..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-9 pr-8 h-10 bg-card/80 text-sm"
+              />
+              {search && (
+                <button
+                  onClick={() => setSearch("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setOrderOpen(true)}
+              className="h-10 px-2.5 gap-1 shrink-0 text-xs font-medium"
+              title="Mahsulotlar ketma-ketligini qotirish"
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">Tartib</span>
+            </Button>
+            <div className="flex items-center rounded-lg border bg-card p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                className={cn(
+                  "p-1.5 rounded-md transition-colors",
+                  viewMode === "grid"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                title="Katak ko'rinishi"
+              >
+                <LayoutGrid className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                className={cn(
+                  "p-1.5 rounded-md transition-colors",
+                  viewMode === "list"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                title="Ro'yxat ko'rinishi"
+              >
+                <List className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Scope tabs: Barchasi | ⭐ Belgilangan | 🔥 Sotilgan | 📊 Grafik */}
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+            {(
+              [
+                { id: "all", label: "Barchasi", count: scopeCounts.all, icon: Layers },
+                { id: "pinned", label: "Belgilangan", count: scopeCounts.pinned, icon: Star },
+                { id: "sold", label: "Sotilganlar", count: scopeCounts.sold, icon: Flame },
+                { id: "chart", label: "Grafikdagilar", count: scopeCounts.chart, icon: BarChart3 },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = scope === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setScope(tab.id)}
+                  className={cn(
+                    "shrink-0 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all",
+                    active
+                      ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                      : "border-border/70 bg-card/70 text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                  <span
+                    className={cn(
+                      "font-mono text-[10px] px-1 rounded",
+                      active ? "bg-primary-foreground/20" : "bg-muted text-muted-foreground"
+                    )}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Quick tap row */}
+          {!search && quickProducts.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-none">
+              <span className="text-[11px] text-amber-400 shrink-0 font-semibold flex items-center gap-1">
                 ⚡ Tezkor:
               </span>
-              {stock.slice(0, 6).map((item) => (
+              {quickProducts.map((item) => (
                 <button
                   key={`quick-${item.product_id}`}
+                  type="button"
                   onClick={() => {
                     addToCart(item);
-                    toast.success(`+1 ${item.name}`, { duration: 1200 });
+                    toast.success(`+1 ${item.name}`, { duration: 1000 });
                   }}
-                  className="shrink-0 px-2.5 py-1 rounded-lg bg-card/80 hover:bg-primary/20 border border-border/50 hover:border-primary/40 text-foreground transition-all flex items-center gap-1.5 active:scale-95 shadow-sm text-xs"
+                  className="shrink-0 px-2.5 py-1 rounded-lg bg-card hover:bg-primary/15 border border-border/60 hover:border-primary/40 text-xs flex items-center gap-1.5 active:scale-95 transition-all"
                 >
-                  <span className="truncate max-w-[110px]">{item.name}</span>
-                  <span className="text-[10px] text-primary font-mono font-semibold">{fmtMoney(item.minCost)}</span>
+                  {item.pinned && <Star className="h-3 w-3 text-amber-400 fill-amber-400 shrink-0" />}
+                  <span className="truncate max-w-[115px] font-medium">{item.name}</span>
+                  <span className="text-[10px] text-primary font-mono font-bold">
+                    {fmtMoney(item.sell_price)}
+                  </span>
                 </button>
               ))}
             </div>
           )}
-          {/* Category chips */}
-          <div className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-1 scrollbar-none">
-            <button
-              onClick={() => setCategory("all")}
-              className={cn(
-                "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-all",
-                category === "all"
-                  ? "border-primary/50 bg-primary/15 text-primary font-semibold shadow-sm ring-1 ring-primary/20"
-                  : "border-border/60 bg-card/60 backdrop-blur text-muted-foreground hover:text-foreground hover:border-primary/30"
-              )}
-            >
-              Barchasi · {filtered.length}
-            </button>
-            {categories.map((c) => {
-              const count = filtered.filter((s) => s.category === c).length;
-              const isActive = category === c;
-              return (
+
+          {/* Category filter chips */}
+          {categories.length > 0 && (
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+              <button
+                type="button"
+                onClick={() => setCategory("all")}
+                className={cn(
+                  "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-all",
+                  category === "all"
+                    ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                    : "border-border/60 bg-card/60 text-muted-foreground hover:text-foreground"
+                )}
+              >
+                Hamma toifa · {catalog.length}
+              </button>
+              {categories.map((c) => (
                 <button
                   key={c}
+                  type="button"
                   onClick={() => setCategory(c)}
                   className={cn(
                     "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-all",
-                    isActive
-                      ? "border-primary/50 bg-primary/15 text-primary font-semibold shadow-sm ring-1 ring-primary/20"
-                      : "border-border/60 bg-card/60 backdrop-blur text-muted-foreground hover:text-foreground hover:border-primary/30"
+                    category === c
+                      ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                      : "border-border/60 bg-card/60 text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  {c} · {count}
+                  {c}
                 </button>
-              );
-            })}
-          </div>
-          <div className="pos-products-grid">
-            {visible.map((s) => {
-              const inCart = cart.find((i) => i.product_id === s.product_id);
-              const unitPrice = sellPriceFor(s.product_id, s.total > 0 ? s.totalValue / s.total : s.minCost);
-              return (
-                <button
-                  key={s.product_id}
-                  onClick={() => addToCart(s)}
-                  className={cn(
-                    "group relative flex flex-col justify-between rounded-xl border p-3 text-left transition-all duration-200 overflow-hidden",
-                    "bg-card/75 backdrop-blur-md border-border/60 hover:border-primary/50 hover:shadow-lg hover:shadow-primary/5 active:scale-[0.97]",
-                    inCart && "border-primary/80 ring-2 ring-primary/30 shadow-lg shadow-primary/10 bg-primary/[0.04]"
-                  )}
-                >
-                  {inCart && (
-                    <div className="absolute -top-6 -right-6 h-14 w-14 rounded-full bg-primary/15 blur-xl pointer-events-none" />
-                  )}
-
-                  {inCart && (
-                    <span className="absolute top-2 right-2 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary text-primary-foreground px-1.5 text-[10px] font-bold shadow-md shadow-primary/30 animate-in zoom-in-75">
-                      {inCart.quantity}
-                    </span>
-                  )}
-
-                  <div>
-                    <div className="flex items-center justify-between gap-1.5 mb-2">
-                      <div className="h-7 w-7 rounded-lg bg-muted/60 border border-border/50 flex items-center justify-center text-muted-foreground group-hover:text-foreground group-hover:scale-105 transition-all">
-                        <Package className="h-3.5 w-3.5" />
-                      </div>
-                      {/* Stock health indicator */}
-                      {(() => {
-                        const isQop = isQopProduct(s.name, s.category);
-                        const unitName = isQop ? "qop" : "dona";
-                        if (s.total <= 0) {
-                          return (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
-                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />
-                              Tugagan
-                            </span>
-                          );
-                        }
-                        if (s.total <= 5) {
-                          return (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
-                              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                              Oz: {fmtNum(s.total)} {unitName}
-                            </span>
-                          );
-                        }
-                        return (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded border border-border/50">
-                            {fmtNum(s.total)} {unitName}
-                          </span>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="text-[13px] sm:text-sm font-semibold text-foreground line-clamp-2 leading-tight group-hover:text-primary transition-colors">
-                      {s.name}
-                    </div>
-
-                    {/* Maxsus tovar belgilari (Parashok qopda va Tuxum kunlik narx) */}
-                    {isQopProduct(s.name, s.category) && (
-                      <div className="text-[10px] text-amber-500 font-medium mt-1 flex items-center gap-1">
-                        📦 Qopda (1 dona = 1 qop{s.name.includes("250") ? " · 24 ta" : s.name.includes("900") ? " · 10 ta" : s.name.includes("1.8") ? " · 6 ta" : ""})
-                      </div>
-                    )}
-                    {/tuxum|\bd1\b|\bd2\b|\bd3\b|bedana/i.test(s.name) && (
-                      <div className="text-[10px] text-amber-400 font-medium mt-1 flex items-center gap-1">
-                        🥚 Kunlik yangi narx
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between gap-1 pt-2 border-t border-border/40">
-                    <span className="inline-flex items-center rounded-md bg-secondary/80 px-2 py-0.5 text-[11px] sm:text-xs font-mono font-semibold text-foreground border border-border/60">
-                      {fmtMoney(unitPrice)}
-                    </span>
-                    {s.category && (
-                      <span className="text-[9px] uppercase tracking-wider text-muted-foreground truncate max-w-[50%] font-medium">
-                        {s.category}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-            {visible.length === 0 && <div className="col-span-full py-12 text-center text-sm text-muted-foreground">{warehouseId ? "Mahsulot topilmadi" : "Avval sklad tanlang"}</div>}
-          </div>
-        </div>
-
-        {/* Cart — desktop sidebar */}
-        <div className="hidden lg:flex rounded-xl border border-border/70 bg-card/85 backdrop-blur-md shadow-xl flex-col h-fit sticky top-20 max-h-[calc(100vh-7rem)]">
-          <CartPanel
-            cart={cart} updateQty={updateQty} setQty={setQty} updatePrice={updatePrice} updateTotal={updateTotal} remove={remove}
-            customerId={customerId} setCustomerId={setCustomerId} customers={customers ?? []}
-            paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod}
-            amountPaid={amountPaid} setAmountPaid={setAmountPaid}
-            cashPaid={cashPaid} setCashPaid={setCashPaid} clickPaid={clickPaid} setClickPaid={setClickPaid}
-            subtotal={subtotal} discountType={discountType} setDiscountType={setDiscountType}
-            discountValue={discountValue} setDiscountValue={setDiscountValue} discountAmount={discountAmount}
-            onApplyRounding={applyRounding}
-            total={total} debt={debt} autoPrint={autoPrint} setAutoPrint={setAutoPrint}
-            online={online} warehouseId={warehouseId}
-            isPending={checkout.isPending} onCheckout={() => checkout.mutate()}
-            onHoldCart={handleHoldCart} heldCount={holdCarts.length} onOpenHeld={() => setHoldListOpen(true)}
-          />
-        </div>
-      </div>
-
-      {/* Mobile sticky checkout bar */}
-      <div className="lg:hidden fixed bottom-[calc(3.25rem+env(safe-area-inset-bottom,0px))] left-0 right-0 z-30 border-t bg-background/95 backdrop-blur px-3 py-2 flex items-center gap-2 shadow-[0_-4px_12px_rgba(0,0,0,0.15)]">
-        <div className="flex-1 min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Jami</div>
-          <div className="font-mono font-semibold text-base truncate">{fmtMoney(total)}</div>
-        </div>
-        <Button size="lg" disabled={cart.length === 0} onClick={() => setCartOpen(true)} className="relative">
-          <ShoppingCart className="h-4 w-4" /> Savat
-          {cart.length > 0 && <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-warning px-1 text-[10px] font-bold text-warning-foreground">{cart.length}</span>}
-        </Button>
-      </div>
-
-      {/* Mobile cart sheet */}
-      <Sheet open={cartOpen} onOpenChange={setCartOpen}>
-        <SheetContent side="bottom" className="lg:hidden p-0 h-[92vh] flex flex-col rounded-t-xl">
-          <SheetHeader className="px-4 py-3 border-b shrink-0 flex flex-row items-center justify-between">
-            <SheetTitle className="text-base">Savat ({cart.length})</SheetTitle>
-            <div className="flex items-center gap-1.5 pr-8">
-              {holdCarts.length > 0 && (
-                <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => { setCartOpen(false); setHoldListOpen(true); }} title="Kutishdagi savatlar (F7)">
-                  <Pause className="h-3 w-3 mr-1" /> ({holdCarts.length})
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-xs px-2"
-                onClick={() => { handleHoldCart(); setCartOpen(false); }}
-                disabled={cart.length === 0}
-                title="Savatni kutishga olish (F6)"
-              >
-                <Pause className="h-3 w-3 mr-1" /> Kutish (F6)
-              </Button>
+              ))}
             </div>
-          </SheetHeader>
-          <CartPanel
-            cart={cart} updateQty={updateQty} setQty={setQty} updatePrice={updatePrice} updateTotal={updateTotal} remove={remove}
-            customerId={customerId} setCustomerId={setCustomerId} customers={customers ?? []}
-            paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod}
-            amountPaid={amountPaid} setAmountPaid={setAmountPaid}
-            cashPaid={cashPaid} setCashPaid={setCashPaid} clickPaid={clickPaid} setClickPaid={setClickPaid}
-            subtotal={subtotal} discountType={discountType} setDiscountType={setDiscountType}
-            discountValue={discountValue} setDiscountValue={setDiscountValue} discountAmount={discountAmount}
-            onApplyRounding={applyRounding}
-            total={total} debt={debt} autoPrint={autoPrint} setAutoPrint={setAutoPrint}
-            online={online} warehouseId={warehouseId}
-            isPending={checkout.isPending}
-            onCheckout={() => { checkout.mutate(undefined, { onSuccess: () => setCartOpen(false) }); }}
-            onHoldCart={() => { handleHoldCart(); setCartOpen(false); }}
-            heldCount={holdCarts.length}
-            onOpenHeld={() => { setCartOpen(false); setHoldListOpen(true); }}
-            hideHeader
-          />
-        </SheetContent>
-      </Sheet>
+          )}
 
-      {/* Offline queue inspector */}
-      <Sheet open={queueOpen} onOpenChange={setQueueOpen}>
-        <SheetContent side="right" className="w-full sm:max-w-md p-0 flex flex-col">
-          <SheetHeader className="px-4 py-3 border-b shrink-0">
-            <SheetTitle className="text-base flex items-center gap-2">
-              <CloudUpload className="h-4 w-4" /> Sinxron navbati ({queued.length})
-            </SheetTitle>
-          </SheetHeader>
-          <div className="px-4 py-2 border-b flex items-center gap-2 shrink-0">
-            <Button size="sm" onClick={manualSync} disabled={!online} className="flex-1">
-              <CloudUpload className="h-3.5 w-3.5" /> Hammasini sinxronlash
-            </Button>
-          </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-2">
-            {queued.length === 0 && (
-              <div className="py-12 text-center text-sm text-muted-foreground">Navbat bo'sh — barcha sotuvlar yuborildi</div>
-            )}
-            {queued.map((q) => {
-              const items = q.payload._items.length;
-              const total = q.payload._items.reduce((a, i) => a + i.quantity * i.sell_price, 0);
-              const statusColor =
-                q.status === "blocked" ? "border-destructive/40 bg-destructive/5" :
-                q.status === "syncing" ? "border-primary/40 bg-primary/5" :
-                "border-warning/30 bg-warning/5";
-              const StatusIcon =
-                q.status === "blocked" ? AlertTriangle :
-                q.status === "syncing" ? Loader2 : Clock;
-              return (
-                <div key={q.id} className={cn("rounded-lg border p-3 text-sm space-y-2", statusColor)}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <StatusIcon className={cn("h-4 w-4 shrink-0", q.status === "syncing" && "animate-spin")} />
-                      <div className="min-w-0">
-                        <div className="font-medium">{items} ta mahsulot · {fmtMoney(total)}</div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {new Date(q.created_at).toLocaleString("uz-UZ")} · urinish {q.attempts}
+          {/* Product Grid or List — NEVER overflow horizontally */}
+          <div className="min-w-0">
+            {stockLoading ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="h-28 rounded-xl bg-muted/40 animate-pulse" />
+                ))}
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="rounded-xl border border-dashed p-10 text-center space-y-3 bg-card/40">
+                <ShoppingBag className="mx-auto h-9 w-9 text-muted-foreground opacity-40" />
+                <div className="text-sm font-medium text-muted-foreground">
+                  {search ? `"${search}" bo'yicha mahsulot topilmadi` : "Bu bo'limda mahsulot yo'q"}
+                </div>
+                <Button size="sm" onClick={() => setAddProductOpen(true)} className="gap-1.5">
+                  <PackagePlus className="h-4 w-4" />
+                  <span>{search ? `"${search}" mahsulotini qo'shish` : "Yangi mahsulot qo'shish"}</span>
+                </Button>
+              </div>
+            ) : viewMode === "grid" ? (
+              <div className="pos-products-grid">
+                {filtered.map((item) => {
+                  const inCart = cart.find((c) => c.product_id === item.product_id);
+                  const unit = getProductUnit(item.name, item.category, item.unit);
+                  const priceToShow =
+                    Boolean(customerId && customerId !== "walkin") && customerLastPrices[item.product_id] !== undefined
+                      ? customerLastPrices[item.product_id]
+                      : item.sell_price;
+
+                  return (
+                    <div
+                      key={item.product_id}
+                      className={cn(
+                        "group relative flex flex-col justify-between rounded-xl border p-2.5 transition-all select-none min-w-0",
+                        inCart
+                          ? "border-primary bg-primary/10 ring-1 ring-primary/30"
+                          : "border-border/80 bg-card hover:border-primary/50"
+                      )}
+                    >
+                      {/* Card header: category / pin / edit */}
+                      <div className="flex items-start justify-between gap-1 mb-1">
+                        <span className="text-[10px] font-medium text-muted-foreground truncate max-w-[70%]">
+                          {item.category || unit}
+                        </span>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleTogglePin(item);
+                            }}
+                            className={cn(
+                              "p-1 rounded hover:bg-muted transition-colors",
+                              item.pinned ? "text-amber-400" : "text-muted-foreground/50 hover:text-amber-400"
+                            )}
+                            title={item.pinned ? "Belgilangandan olish" : "Belgilash ⭐"}
+                          >
+                            <Star className={cn("h-3.5 w-3.5", item.pinned && "fill-amber-400")} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingProduct(item);
+                            }}
+                            className="p-1 rounded text-muted-foreground/60 hover:text-primary hover:bg-muted transition-colors"
+                            title="Narx va ma'lumotni tahrirlash"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
-                    </div>
-                    <span className="text-[10px] uppercase tracking-wider font-semibold shrink-0">
-                      {q.status === "blocked" ? "Bloklangan" : q.status === "syncing" ? "Yuborilmoqda" : "Kutilmoqda"}
-                    </span>
-                  </div>
-                  {q.error && (
-                    <div className="text-[11px] text-destructive line-clamp-3 font-mono bg-background/50 p-1.5 rounded">{q.error}</div>
-                  )}
-                  <div className="flex items-center gap-1.5">
-                    <Button size="sm" variant="outline" className="h-7 text-xs flex-1" onClick={() => retryQueued(q.id)} disabled={!online || q.status === "syncing"}>
-                      <RotateCcw className="h-3 w-3" /> Qayta urinish
-                    </Button>
-                    <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive hover:text-destructive" onClick={async () => {
-                      if (confirm("Bu sotuvni navbatdan o'chirishga ishonchingiz komilmi? Agar server allaqachon qabul qilgan bo'lsa, sotuv saqlanib qoladi.")) {
-                        await removeQueued(q.id);
-                      }
-                    }}>
-                      <Trash2 className="h-3 w-3" /> O'chirish
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <div className="border-t p-3 text-[11px] text-muted-foreground shrink-0">
-            Idempotency kalitlari tufayli bir sotuv ikki marta yozilmaydi. Bloklangan sotuvlarni server xatosi sabab tekshirib, qo'lda hal qiling.
-          </div>
-        </SheetContent>
-      </Sheet>
 
-      {/* Kutishdagi savatlar (Hold Carts) Sheet */}
-      <Sheet open={holdListOpen} onOpenChange={setHoldListOpen}>
-        <SheetContent side="right" className="w-full sm:max-w-md flex flex-col p-0">
-          <SheetHeader className="p-4 border-b">
-            <SheetTitle className="text-base flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <Pause className="h-4 w-4 text-primary" /> Kutishdagi savatlar ({holdCarts.length})
-              </span>
-              <span className="text-xs font-normal text-muted-foreground font-mono">F7</span>
-            </SheetTitle>
-          </SheetHeader>
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {holdCarts.length === 0 ? (
-              <div className="py-12 text-center text-sm text-muted-foreground">
-                Kutishda saqlangan savatlar yo'q.<br />
-                Savatda tovar bo'lganda <span className="font-semibold text-foreground">F6</span> yoki <span className="font-semibold text-foreground">Kutish</span> tugmasini bosing.
+                      {/* Main clickable tap area */}
+                      <button
+                        type="button"
+                        onClick={() => addToCart(item)}
+                        className="text-left flex-1 flex flex-col justify-between gap-1.5 min-w-0 active:scale-[0.98]"
+                      >
+                        <div className="font-semibold text-[13px] leading-snug line-clamp-2 break-words">
+                          {item.name}
+                        </div>
+
+                        <div className="flex items-end justify-between gap-1 pt-1 border-t border-border/40">
+                          <div className="min-w-0">
+                            <div
+                              className={cn(
+                                "font-mono text-xs sm:text-sm font-bold truncate",
+                                priceToShow <= 0 ? "text-amber-400" : "text-primary"
+                              )}
+                            >
+                              {priceToShow <= 0 ? "Narx: 0 (yozing)" : fmtMoney(priceToShow)}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground font-mono flex items-center gap-1">
+                              <span>
+                                {item.total > 0
+                                  ? `${fmtNum(item.total)} ${unit}`
+                                  : item.total < 0
+                                    ? `${fmtNum(item.total)} ${unit}`
+                                    : "Cheksiz"}
+                              </span>
+                              {(item.sold_qty ?? 0) > 0 && (
+                                <span className="text-emerald-400">· {fmtNum(item.sold_qty)} sot</span>
+                              )}
+                            </div>
+                          </div>
+
+                          {inCart ? (
+                            <span className="shrink-0 rounded-full bg-primary text-primary-foreground font-mono text-[11px] font-bold px-2 py-0.5">
+                              {fmtNum(inCart.quantity)}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 rounded-lg bg-primary/15 text-primary p-1">
+                              <Plus className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
-              holdCarts.map((h) => (
-                <div key={h.id} className="rounded-lg border p-3.5 space-y-2.5 bg-card hover:border-primary/50 transition-colors">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-sm">{h.label}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {h.items.length} xil mahsulot · {h.items.reduce((acc, i) => acc + i.qty, 0)} dona
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-bold text-sm text-primary font-mono">{fmtMoney(h.total)}</div>
-                      <div className="text-[10px] text-muted-foreground">
-                        {new Date(h.created_at).toLocaleTimeString("uz-UZ", { hour: "2-digit", minute: "2-digit" })}
-                      </div>
-                    </div>
-                  </div>
-                  {/* Item preview */}
-                  <div className="bg-muted/40 rounded p-2 text-xs space-y-1">
-                    {h.items.slice(0, 3).map((item, idx) => (
-                      <div key={idx} className="flex justify-between text-muted-foreground truncate">
-                        <span className="truncate">{item.name}</span>
-                        <span className="shrink-0 font-mono ml-2">{item.qty} × {fmtMoney(item.price)}</span>
-                      </div>
-                    ))}
-                    {h.items.length > 3 && (
-                      <div className="text-[10px] text-muted-foreground italic">
-                        va yana {h.items.length - 3} ta mahsulot…
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 pt-1">
-                    <Button size="sm" className="flex-1 h-8 text-xs font-medium" onClick={() => handleRestoreCart(h)}>
-                      <Play className="h-3 w-3 mr-1" /> Savatni tiklash
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-8 text-xs text-destructive hover:text-destructive"
-                      onClick={async () => {
-                        if (confirm("Bu kutishdagi savatni o'chirishga ishonchingiz komilmi?")) {
-                          await deleteHoldCart(h.id);
-                        }
-                      }}
+              <div className="pos-products-list">
+                {filtered.map((item) => {
+                  const inCart = cart.find((c) => c.product_id === item.product_id);
+                  const unit = getProductUnit(item.name, item.category, item.unit);
+                  const priceToShow =
+                    Boolean(customerId && customerId !== "walkin") && customerLastPrices[item.product_id] !== undefined
+                      ? customerLastPrices[item.product_id]
+                      : item.sell_price;
+
+                  return (
+                    <div
+                      key={item.product_id}
+                      className={cn(
+                        "flex items-center justify-between gap-2 rounded-xl border p-2.5 transition-all min-w-0",
+                        inCart ? "border-primary bg-primary/10" : "border-border bg-card"
+                      )}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePin(item)}
+                        className={cn(
+                          "p-1.5 rounded-lg hover:bg-muted shrink-0",
+                          item.pinned ? "text-amber-400" : "text-muted-foreground/40"
+                        )}
+                      >
+                        <Star className={cn("h-4 w-4", item.pinned && "fill-amber-400")} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => addToCart(item)}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <div className="font-semibold text-sm truncate">{item.name}</div>
+                        <div className="text-[11px] text-muted-foreground flex items-center gap-2 font-mono">
+                          <span>{item.category || unit}</span>
+                          <span>·</span>
+                          <span>{item.total > 0 ? `${fmtNum(item.total)} ${unit}` : "Cheksiz"}</span>
+                          {(item.sold_qty ?? 0) > 0 && (
+                            <span className="text-emerald-400">· Sotildi: {fmtNum(item.sold_qty)}</span>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setEditingProduct(item)}
+                          className="text-right px-2 py-1 rounded-lg hover:bg-muted transition-colors"
+                          title="Narxni o'zgartirish"
+                        >
+                          <div
+                            className={cn(
+                              "font-mono text-sm font-bold",
+                              priceToShow <= 0 ? "text-amber-400" : "text-primary"
+                            )}
+                          >
+                            {priceToShow <= 0 ? "Narx: 0 (yozing)" : fmtMoney(priceToShow)}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">✏️ tahrirlash</div>
+                        </button>
+                        <Button
+                          size="sm"
+                          variant={inCart ? "default" : "outline"}
+                          className="h-8 w-8 p-0 shrink-0"
+                          onClick={() => addToCart(item)}
+                        >
+                          {inCart ? (
+                            <span className="font-mono text-xs font-bold">{fmtNum(inCart.quantity)}</span>
+                          ) : (
+                            <Plus className="h-4 w-4" />
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
-          <div className="border-t p-3 text-[11px] text-muted-foreground shrink-0 bg-muted/20">
-            Savatlar brauzer xotirasida xavfsiz saqlanadi — sahifa yangilansa ham yo'qolmaydi.
+        </div>
+
+        {/* Desktop Cart */}
+        <div className="hidden lg:block sticky top-4 h-fit">
+          <CartPanel
+            cart={cart}
+            customers={customers}
+            customerId={customerId}
+            setCustomerId={setCustomerId}
+            selectedCustomer={selectedCustomer}
+            customerLastPrices={customerLastPrices}
+            method={method}
+            setMethod={setMethod}
+            discountType={discountType}
+            setDiscountType={setDiscountType}
+            discountInput={discountInput}
+            setDiscountInput={setDiscountInput}
+            paidInput={paidInput}
+            setPaidInput={setPaidInput}
+            cashSplitInput={cashSplitInput}
+            setCashSplitInput={setCashSplitInput}
+            clickSplitInput={clickSplitInput}
+            setClickSplitInput={setClickSplitInput}
+            note={note}
+            setNote={setNote}
+            financials={financials}
+            updateCartItem={updateCartItem}
+            removeCartItem={removeCartItem}
+            onSaveLinePrice={handleSaveLinePriceToCatalog}
+            onClear={() => setCart([])}
+            onHold={holdCurrentCart}
+            onSubmit={() => void handleCheckout(false)}
+            onOpenAddCustomer={() => setAddCustomerOpen(true)}
+            isSubmitting={checkingOut}
+            activeShift={activeShift}
+          />
+        </div>
+      </div>
+
+      {/* Mobile floating cart trigger bar */}
+      {cart.length > 0 && (
+        <div className="lg:hidden fixed bottom-[calc(4.4rem+env(safe-area-inset-bottom))] left-3 right-3 z-30">
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(true)}
+            className="w-full flex items-center justify-between rounded-2xl bg-primary text-primary-foreground px-4 py-3 shadow-xl shadow-primary/30 active:scale-[0.99] transition-transform"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 rounded-xl bg-primary-foreground/20 flex items-center justify-center font-mono font-bold text-sm">
+                {itemCount}
+              </div>
+              <div className="text-left min-w-0">
+                <div className="text-xs font-medium opacity-90">Savatni ko'rish</div>
+                <div className={cn("text-[11px] truncate", selectedCustomer ? "opacity-85" : "font-semibold text-amber-200")}>
+                  {selectedCustomer ? selectedCustomer.name : "⚠️ Mijoz tanlanmagan"}
+                </div>
+              </div>
+            </div>
+            <div className="text-right font-mono font-bold text-base shrink-0">
+              {fmtMoney(financials.total_sale)}
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* Mobile full-screen cart sheet */}
+      <Sheet open={mobileCartOpen} onOpenChange={setMobileCartOpen}>
+        <SheetContent side="right" className="w-full sm:max-w-md p-0 overflow-y-auto">
+          <SheetTitle className="sr-only">Savat</SheetTitle>
+          <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-card px-4 py-3">
+            <Button variant="ghost" size="sm" onClick={() => setMobileCartOpen(false)} className="h-8 px-2">
+              <ArrowLeft className="h-4 w-4 mr-1" /> Orqaga
+            </Button>
+            <span className="font-semibold text-sm">Savat · {cart.length} xil</span>
+          </div>
+          <div className="p-3">
+            <CartPanel
+              cart={cart}
+              customers={customers}
+              customerId={customerId}
+              setCustomerId={setCustomerId}
+              selectedCustomer={selectedCustomer}
+              customerLastPrices={customerLastPrices}
+              method={method}
+              setMethod={setMethod}
+              discountType={discountType}
+              setDiscountType={setDiscountType}
+              discountInput={discountInput}
+              setDiscountInput={setDiscountInput}
+              paidInput={paidInput}
+              setPaidInput={setPaidInput}
+              cashSplitInput={cashSplitInput}
+              setCashSplitInput={setCashSplitInput}
+              clickSplitInput={clickSplitInput}
+              setClickSplitInput={setClickSplitInput}
+              note={note}
+              setNote={setNote}
+              financials={financials}
+              updateCartItem={updateCartItem}
+              removeCartItem={removeCartItem}
+              onSaveLinePrice={handleSaveLinePriceToCatalog}
+              onClear={() => setCart([])}
+              onHold={holdCurrentCart}
+              onSubmit={() => void handleCheckout(false)}
+              onOpenAddCustomer={() => setAddCustomerOpen(true)}
+              isSubmitting={checkingOut}
+              activeShift={activeShift}
+            />
           </div>
         </SheetContent>
       </Sheet>
 
-      {/* Mukammal Nasiya Xabarnomalari Sozlamasi Markazi */}
-      <NasiyaSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <AlertDialog open={zeroPriceConfirmOpen} onOpenChange={setZeroPriceConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Diqqat: 0 so'mlik mahsulot bor!</AlertDialogTitle>
+            <AlertDialogDescription>
+              Quyidagi mahsulot(lar)ga sotuv narxi kiritilmagan (0 so'm):{" "}
+              <span className="font-semibold text-foreground">
+                {cart
+                  .filter((c) => c.sell_price <= 0 && (c.custom_total ?? 0) <= 0)
+                  .map((c) => c.name)
+                  .join(", ")}
+              </span>
+              . Shunga qaramay sotuvni yakunlaysizmi yoki qaytib narx kiritasizmi?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Orqaga (Narx kiritaman)</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setZeroPriceConfirmOpen(false);
+                void handleCheckout(true);
+              }}
+              className="bg-amber-600 text-white hover:bg-amber-700"
+            >
+              Baribir 0 so'm bilan sotish
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      {/* Tuxum Kunlik Narxlari Markazi (D1, D2, D3) */}
-      <DailyEggPriceDialog open={eggPriceOpen} onOpenChange={setEggPriceOpen} products={stock} />
-    </>
+      <NasiyaSettingsDialog open={nasiyaSettingsOpen} onOpenChange={setNasiyaSettingsOpen} />
+      <DailyEggPriceDialog open={eggPriceOpen} onOpenChange={setEggPriceOpen} products={catalog} />
+
+      <QuickAddProductDialog
+        open={addProductOpen}
+        onOpenChange={setAddProductOpen}
+        defaultName={search.trim()}
+        categories={categories}
+        warehouseId={activeWarehouseId}
+        onCreated={async (prod, addImmediately) => {
+          await qc.invalidateQueries({ queryKey: ["pos-catalog"] });
+          await qc.invalidateQueries({ queryKey: ["products"] });
+          await qc.invalidateQueries({ queryKey: ["pricelist-overrides"] });
+          if (addImmediately) {
+            addToCart({
+              product_id: prod.id,
+              name: prod.name,
+              category: prod.category,
+              barcode: prod.barcode,
+              unit: prod.unit,
+              total: prod.stock_qty,
+              sold_qty: 0,
+              minCost: prod.cost_price,
+              totalValue: prod.stock_qty * prod.cost_price,
+              sell_price: prod.sell_price,
+              pinned: prod.pinned,
+              in_chart: prod.in_chart,
+            });
+          }
+          setSearch("");
+        }}
+      />
+
+      <QuickEditProductDialog
+        product={editingProduct}
+        categories={categories}
+        onClose={() => setEditingProduct(null)}
+        onDeleted={async (deletedId) => {
+          setCart((prev) => prev.filter((c) => c.product_id !== deletedId));
+          await qc.invalidateQueries();
+        }}
+        onUpdated={async (updated) => {
+          setCart((prev) =>
+            prev.map((c) =>
+              c.product_id === updated.id
+                ? {
+                    ...c,
+                    name: updated.name,
+                    sell_price: updated.sell_price,
+                    catalog_sell_price: updated.sell_price,
+                    cost_price: updated.cost_price,
+                    custom_total: undefined,
+                  }
+                : c
+            )
+          );
+          await qc.invalidateQueries({ queryKey: ["pos-catalog"] });
+          await qc.invalidateQueries({ queryKey: ["products"] });
+          await qc.invalidateQueries({ queryKey: ["pricelist-overrides"] });
+        }}
+      />
+
+      <ProductOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
+
+      <QuickAddCustomerDialog
+        open={addCustomerOpen}
+        onOpenChange={setAddCustomerOpen}
+        onCreated={async (cust) => {
+          await qc.invalidateQueries({ queryKey: ["customers"] });
+          setCustomerId(cust.id);
+        }}
+      />
+    </div>
   );
 }
 
-interface CartPanelProps {
-  cart: CartItem[];
-  updateQty: (pid: string, delta: number) => void;
-  setQty: (pid: string, q: number) => void;
-  updatePrice: (pid: string, price: number) => void;
-  updateTotal: (pid: string, total: number) => void;
-  remove: (pid: string) => void;
-  customerId: string;
-  setCustomerId: (v: string) => void;
-  customers: Array<{ id: string; name: string; balance: number; credit_limit?: number | null; phone?: string | null }>;
-  paymentMethod: "cash" | "click" | "split";
-  setPaymentMethod: (v: "cash" | "click" | "split") => void;
-  amountPaid: string;
-  setAmountPaid: (v: string) => void;
-  cashPaid: string;
-  setCashPaid: (v: string) => void;
-  clickPaid: string;
-  setClickPaid: (v: string) => void;
-  subtotal: number;
-  discountType: "amount" | "percent";
-  setDiscountType: (v: "amount" | "percent") => void;
-  discountValue: string;
-  setDiscountValue: (v: string) => void;
-  discountAmount: number;
-  onApplyRounding: () => void;
-  total: number;
-  debt: number;
-  autoPrint: boolean;
-  setAutoPrint: (v: boolean) => void;
-  online: boolean;
-  warehouseId: string;
-  isPending: boolean;
-  onCheckout: () => void;
-  hideHeader?: boolean;
-  onHoldCart: () => void;
-  heldCount: number;
-  onOpenHeld: () => void;
-}
+/* ======================== CART ITEM ROW (CURSOR-SAFE) ======================== */
 
-function CartPanel(p: CartPanelProps) {
+function CartItemRow({
+  item,
+  lastCustomerPrice,
+  onUpdate,
+  onRemove,
+  onSaveGlobalPrice,
+}: {
+  item: CartItem;
+  lastCustomerPrice?: number;
+  onUpdate: (patch: Partial<CartItem>) => void;
+  onRemove: () => void;
+  onSaveGlobalPrice: () => void;
+}) {
+  const unit = getProductUnit(item.name, item.category, item.unit);
+  const lineTotal = calculateLineTotal({
+    product_id: item.product_id,
+    quantity: item.quantity,
+    sell_price: item.sell_price,
+    custom_total: item.custom_total,
+  });
+
+  const [qtyDraft, setQtyDraft] = useState(String(item.quantity));
+  const [priceDraft, setPriceDraft] = useState(String(item.sell_price));
+  const [totalDraft, setTotalDraft] = useState(String(lineTotal));
+  const [focusedField, setFocusedField] = useState<"qty" | "price" | "total" | null>(null);
+
+  useEffect(() => {
+    if (focusedField !== "qty") setQtyDraft(String(item.quantity));
+  }, [item.quantity, focusedField]);
+
+  useEffect(() => {
+    if (focusedField !== "price") setPriceDraft(String(item.sell_price));
+  }, [item.sell_price, focusedField]);
+
+  useEffect(() => {
+    if (focusedField !== "total") setTotalDraft(String(lineTotal));
+  }, [lineTotal, focusedField]);
+
+  const priceChangedFromCatalog = Math.round(item.sell_price) !== Math.round(item.catalog_sell_price);
+
   return (
-    <div className="flex flex-col flex-1 min-h-0">
-      {!p.hideHeader && (
-        <div className="border-b px-4 py-2.5 flex items-center justify-between">
-          <div className="text-sm font-semibold">Savat ({p.cart.length})</div>
-          <div className="flex items-center gap-1.5">
-            {p.heldCount > 0 && (
-              <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={p.onOpenHeld} title="Kutishdagi savatlar (F7)">
-                <Pause className="h-3 w-3 mr-1" /> ({p.heldCount})
-              </Button>
+    <div className="rounded-xl border bg-background/60 p-2.5 space-y-2">
+      {/* Row 1: Name + delete */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-semibold text-xs sm:text-sm leading-tight truncate">{item.name}</div>
+          <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+            <span className="text-[10px] font-mono text-muted-foreground">
+              Sklad: {item.available > 0 ? `${fmtNum(item.available)} ${unit}` : `${fmtNum(item.available)} (cheksiz)`}
+            </span>
+            {lastCustomerPrice !== undefined && lastCustomerPrice !== item.sell_price && (
+              <button
+                type="button"
+                onClick={() => onUpdate({ sell_price: lastCustomerPrice, custom_total: undefined })}
+                className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 flex items-center gap-0.5"
+                title="Mijoz oxirgi narxini qo'llash"
+              >
+                <History className="h-2.5 w-2.5" />
+                Oxirgi: {fmtMoney(lastCustomerPrice)}
+              </button>
             )}
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 text-xs px-2"
-              onClick={p.onHoldCart}
-              disabled={p.cart.length === 0}
-              title="Savatni kutishga olish (F6)"
-            >
-              <Pause className="h-3 w-3 mr-1" /> Kutish (F6)
-            </Button>
           </div>
         </div>
-      )}
-      <div className="flex-1 overflow-y-auto divide-y">
-        {p.cart.map((i) => (
-          <div key={i.product_id} className="px-3 py-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-medium truncate">{i.name}</div>
-                {isQopProduct(i.name, i.category) && (
-                  <div className="text-[10px] text-amber-500 font-semibold">📦 Qopda (1 dona = 1 qop)</div>
-                )}
-                <div className="mt-1.5 flex items-center gap-1.5">
-                  <Button size="icon" variant="outline" className="h-7 w-7" onClick={() => p.updateQty(i.product_id, -1)}><Minus className="h-3 w-3" /></Button>
-                  <Input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
-                    min="0"
-                    value={i.quantity === 0 ? "" : i.quantity}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      if (raw === "") { p.setQty(i.product_id, 0); return; }
-                      const v = Number(raw);
-                      if (Number.isNaN(v)) return;
-                      p.setQty(i.product_id, Math.min(Math.max(v, 0), i.available));
-                    }}
-                    onFocus={(e) => e.currentTarget.select()}
-                    className="h-7 w-14 text-center text-sm font-mono px-1"
-                  />
-                  <Button size="icon" variant="outline" className="h-7 w-7" onClick={() => p.updateQty(i.product_id, 1)}><Plus className="h-3 w-3" /></Button>
-                  <span className="text-[11px] font-mono font-medium text-muted-foreground shrink-0">{i.unit || getProductUnit(i.name, i.category)}</span>
-                  <Input className="h-8 ml-1 text-xs" type="number" value={i.sell_price} onChange={(e) => p.updatePrice(i.product_id, Number(e.target.value))} />
-                </div>
-                <div className="mt-1.5 flex items-center gap-1.5">
-                  <Label className="text-[10px] text-muted-foreground shrink-0">Jami:</Label>
-                  <Input
-                    className="h-7 text-xs font-mono"
-                    type="number"
-                    inputMode="decimal"
-                    value={Math.round(i.quantity * i.sell_price)}
-                    onChange={(e) => p.updateTotal(i.product_id, Number(e.target.value))}
-                    onFocus={(e) => e.currentTarget.select()}
-                  />
-                </div>
-              </div>
-              <div className="text-right shrink-0">
-                <div className="text-sm font-semibold">{fmtMoney(i.quantity * i.sell_price)}</div>
-                <Button size="icon" variant="ghost" className="h-7 w-7 mt-1" onClick={() => p.remove(i.product_id)}><Trash2 className="h-3.5 w-3.5" /></Button>
-              </div>
-            </div>
-          </div>
-        ))}
-        {p.cart.length === 0 && <div className="py-12 text-center text-sm text-muted-foreground">Mahsulot tanlang</div>}
+        <button
+          type="button"
+          onClick={onRemove}
+          className="text-muted-foreground hover:text-destructive p-1 shrink-0"
+          title="O'chirish"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
       </div>
 
-      <div className="border-t p-3 space-y-2.5 shrink-0">
-        <div className="space-y-1.5">
-          <Label className="text-xs">Mijoz</Label>
-          <CustomerSearch customerId={p.customerId} setCustomerId={p.setCustomerId} customers={p.customers} />
+      {/* Row 2: Qty controls + quick wholesale increments */}
+      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0"
+            onClick={() => {
+              const next = roundQty(item.quantity - 1);
+              if (next <= 0) onRemove();
+              else onUpdate({ quantity: next, custom_total: undefined });
+            }}
+          >
+            <Minus className="h-3 w-3" />
+          </Button>
+          <Input
+            type="text"
+            inputMode="decimal"
+            value={qtyDraft}
+            onFocus={() => setFocusedField("qty")}
+            onBlur={() => {
+              setFocusedField(null);
+              const n = parseFloat(qtyDraft.replace(",", "."));
+              if (!Number.isFinite(n) || n <= 0) {
+                setQtyDraft(String(item.quantity));
+              } else {
+                onUpdate({ quantity: roundQty(n), custom_total: undefined });
+              }
+            }}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setQtyDraft(raw);
+              const n = parseFloat(raw.replace(",", "."));
+              if (Number.isFinite(n) && n > 0) {
+                onUpdate({ quantity: roundQty(n), custom_total: undefined });
+              }
+            }}
+            className="h-7 w-16 text-center font-mono font-bold text-xs px-1"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 w-7 p-0"
+            onClick={() => onUpdate({ quantity: roundQty(item.quantity + 1), custom_total: undefined })}
+          >
+            <Plus className="h-3 w-3" />
+          </Button>
         </div>
 
-        {/* Chegirma / Yaxlitlash bo'limi */}
-        <div className="space-y-1.5 p-2 rounded-lg border border-border/60 bg-muted/20">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Percent className="h-3.5 w-3.5 text-primary" />
-              <Label className="text-xs font-medium">Chegirma / Yaxlitlash</Label>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => p.setDiscountType("amount")}
-                className={cn(
-                  "px-2 py-0.5 rounded text-[10px] font-semibold transition-colors",
-                  p.discountType === "amount" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground"
-                )}
-              >
-                So'm
-              </button>
-              <button
-                type="button"
-                onClick={() => p.setDiscountType("percent")}
-                className={cn(
-                  "px-2 py-0.5 rounded text-[10px] font-semibold transition-colors",
-                  p.discountType === "percent" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground"
-                )}
-              >
-                %
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Input
-              type="number"
-              inputMode="decimal"
-              min="0"
-              placeholder={p.discountType === "percent" ? "Masalan: 5 (%)" : "Chegirma summasi"}
-              value={p.discountValue}
-              onChange={(e) => p.setDiscountValue(e.target.value)}
-              className="h-8 text-xs font-mono flex-1"
-            />
-            <Button
+        {/* Wholesale quick add pills */}
+        <div className="flex items-center gap-1">
+          {[5, 10, 25].map((inc) => (
+            <button
+              key={inc}
               type="button"
-              size="sm"
-              variant="outline"
-              className="h-8 text-[11px] px-2 whitespace-nowrap"
-              onClick={p.onApplyRounding}
-              title="Oraliq summani 1000 so'mga yaxlitlash"
+              onClick={() => onUpdate({ quantity: roundQty(item.quantity + inc), custom_total: undefined })}
+              className="px-1.5 py-0.5 rounded border border-border/70 bg-card hover:bg-primary/15 hover:border-primary/40 text-[10px] font-mono font-semibold text-muted-foreground hover:text-primary transition-colors"
             >
-              Yaxlitlash
-            </Button>
+              +{inc}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Row 3: Unit Price + Line Total override ("umumiy narx yozaolay") */}
+      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/40">
+        <div className="space-y-0.5">
+          <div className="flex items-center justify-between">
+            <label className="text-[10px] text-muted-foreground">Narx (1 {unit})</label>
+            {priceChangedFromCatalog && (
+              <button
+                type="button"
+                onClick={onSaveGlobalPrice}
+                className="text-[10px] text-emerald-400 hover:underline flex items-center gap-0.5"
+                title="Yangi narxni doimiy saqlash"
+              >
+                <Save className="h-2.5 w-2.5" />
+                Saqlash
+              </button>
+            )}
           </div>
-          {p.discountAmount > 0 && (
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-0.5">
-              <span>Oraliq: {fmtMoney(p.subtotal)}</span>
-              <span className="text-rose-400 font-semibold font-mono">-{fmtMoney(p.discountAmount)}</span>
-            </div>
-          )}
+          <Input
+            type="text"
+            inputMode="numeric"
+            value={priceDraft}
+            onFocus={() => setFocusedField("price")}
+            onBlur={() => {
+              setFocusedField(null);
+              const n = safeNumber(priceDraft.replace(/\s+/g, ""), item.sell_price);
+              onUpdate({ sell_price: Math.max(0, Math.round(n)), custom_total: undefined });
+            }}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setPriceDraft(raw);
+              const clean = raw.replace(/\s+/g, "");
+              if (clean !== "" && Number.isFinite(Number(clean))) {
+                onUpdate({ sell_price: Math.max(0, Math.round(Number(clean))), custom_total: undefined });
+              }
+            }}
+            className="h-7 font-mono text-xs text-right px-2"
+          />
         </div>
 
-        <div className="space-y-1.5">
-          <Label className="text-xs">To'lov turi</Label>
-          <Select value={p.paymentMethod} onValueChange={(v) => p.setPaymentMethod(v as "cash" | "click" | "split")}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="cash">Naqd</SelectItem>
-              <SelectItem value="click">Click</SelectItem>
-              <SelectItem value="split">Aralash (Naqd + Click)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        {p.paymentMethod !== "split" ? (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label className="text-xs">To'langan</Label>
-              <label className="flex items-center gap-1 text-[10px] text-muted-foreground cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  className="h-3 w-3"
-                  checked={p.amountPaid === "" || Number(p.amountPaid) >= p.total}
-                  onChange={(e) => p.setAmountPaid(e.target.checked ? "" : "0")}
-                />
-                To'liq
-              </label>
-            </div>
-            <Input type="number" value={p.amountPaid} onChange={(e) => p.setAmountPaid(e.target.value)} placeholder={String(p.total)} />
+        <div className="space-y-0.5">
+          <div className="flex items-center justify-between">
+            <label className="text-[10px] text-muted-foreground">Jami summa</label>
+            {item.custom_total !== undefined && (
+              <span className="text-[9px] text-amber-400 font-semibold">Erkin jami</span>
+            )}
           </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1.5">
-              <Label className="text-xs">Naqd</Label>
-              <Input type="number" inputMode="decimal" value={p.cashPaid} onChange={(e) => p.setCashPaid(e.target.value)} placeholder="0" />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Click</Label>
-              <Input type="number" inputMode="decimal" value={p.clickPaid} onChange={(e) => p.setClickPaid(e.target.value)} placeholder="0" />
-            </div>
-          </div>
-        )}
-        <div className="rounded-xl border border-border/60 bg-accent/30 backdrop-blur-sm p-3 space-y-1.5 text-sm">
-          {p.discountAmount > 0 && (
-            <div className="flex justify-between items-center text-xs">
-              <span className="text-muted-foreground">Oraliq summa</span>
-              <span className="font-mono">{fmtMoney(p.subtotal)}</span>
-            </div>
-          )}
-          {p.discountAmount > 0 && (
-            <div className="flex justify-between items-center text-xs">
-              <span className="text-rose-400">Chegirma</span>
-              <span className="font-mono text-rose-400 font-semibold">-{fmtMoney(p.discountAmount)}</span>
-            </div>
-          )}
-          <div className="flex justify-between items-center"><span className="text-muted-foreground font-medium">Jami</span><span className="font-mono font-bold text-base text-foreground">{fmtMoney(p.total)}</span></div>
-          {(() => {
-            const paidNum = p.paymentMethod === "split"
-              ? (Number(p.cashPaid || 0) + Number(p.clickPaid || 0))
-              : (p.amountPaid === "" ? p.total : Number(p.amountPaid || 0));
-            const rawDebt = p.total - paidNum; // negative => overpayment
-            const custObj = p.customerId && p.customerId !== "walkin" ? p.customers.find((c) => c.id === p.customerId) : null;
-            const cur = custObj ? Number(custObj.balance ?? 0) : null;
-            const limit = custObj ? Number(custObj.credit_limit ?? 0) : 0;
-            const next = cur !== null ? cur + rawDebt : null;
-            const overLimit = limit > 0 && next !== null && next > limit;
-            return (
-              <>
-                <div className="flex justify-between items-center"><span className="text-muted-foreground">To'langan</span><span className="font-mono">{fmtMoney(paidNum)}</span></div>
-                {rawDebt > 0 && <div className="flex justify-between items-center"><span className="text-amber-400 font-medium">Qoladigan qarz</span><span className="font-mono font-bold text-amber-400">{fmtMoney(rawDebt)}</span></div>}
-                {rawDebt < 0 && <div className="flex justify-between items-center"><span className="text-cyan-400 font-medium">Ortiqcha to'lov</span><span className="font-mono font-bold text-cyan-400">{fmtMoney(-rawDebt)}</span></div>}
-                {cur !== null && (
-                  <>
-                    <div className="flex justify-between items-center border-t border-border/50 pt-1.5 mt-1.5"><span className="text-muted-foreground text-xs">Mijoz qarzi (hozir)</span><span className={cn("font-mono text-xs", cur > 0 ? "text-amber-400 font-semibold" : cur < 0 ? "text-cyan-400 font-semibold" : "")}>{fmtMoney(cur)}</span></div>
-                    <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Sotuvdan keyin</span><span className={cn("font-mono text-xs font-semibold", (next ?? 0) > 0 ? "text-amber-400" : (next ?? 0) < 0 ? "text-cyan-400" : "")}>{fmtMoney(next ?? 0)}</span></div>
-                    {limit > 0 && (
-                      <div className="flex justify-between items-center"><span className="text-muted-foreground text-xs">Qarz limiti</span><span className={cn("font-mono text-xs", overLimit ? "text-destructive font-semibold" : "")}>{fmtMoney(limit)}</span></div>
-                    )}
-                    {overLimit && (
-                      <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-1 mt-1 text-[11px] text-destructive font-medium">
-                        ⚠ Mijozning qarz limiti oshib ketadi — sotuv bloklanadi
-                      </div>
-                    )}
-                  </>
-                )}
-              </>
-            );
-          })()}
+          <Input
+            type="text"
+            inputMode="numeric"
+            value={totalDraft}
+            onFocus={() => setFocusedField("total")}
+            onBlur={() => {
+              setFocusedField(null);
+              const n = safeNumber(totalDraft.replace(/\s+/g, ""), lineTotal);
+              const safeTotal = Math.max(0, Math.round(n));
+              const unitP = item.quantity > 0 ? Math.round((safeTotal / item.quantity) * 100) / 100 : 0;
+              onUpdate({ custom_total: safeTotal, sell_price: unitP });
+            }}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setTotalDraft(raw);
+              const clean = raw.replace(/\s+/g, "");
+              if (clean !== "" && Number.isFinite(Number(clean))) {
+                const safeTotal = Math.max(0, Math.round(Number(clean)));
+                const unitP = item.quantity > 0 ? Math.round((safeTotal / item.quantity) * 100) / 100 : 0;
+                onUpdate({ custom_total: safeTotal, sell_price: unitP });
+              }
+            }}
+            className="h-7 font-mono text-xs font-bold text-primary text-right px-2"
+          />
         </div>
-        <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-          <input type="checkbox" checked={p.autoPrint} onChange={(e) => p.setAutoPrint(e.target.checked)} className="h-3.5 w-3.5" />
-          <Printer className="h-3 w-3" /> Chekni avtomatik chop etish
-        </label>
-        <Button className="w-full h-11 text-sm font-semibold shadow-lg shadow-primary/20 hover:shadow-primary/30 transition-all" size="lg" disabled={p.cart.length === 0 || p.isPending || !p.warehouseId} onClick={p.onCheckout}>
-          {p.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : p.online ? "Sotuvni yakunlash" : "Oflayn saqlash"}
-        </Button>
       </div>
     </div>
   );
 }
 
-function CustomerSearch({ customerId, setCustomerId, customers }: { customerId: string; setCustomerId: (v: string) => void; customers: Array<{ id: string; name: string; balance: number; credit_limit?: number | null; phone?: string | null }> }) {
+/* ======================== CUSTOMER SEARCH ======================== */
+
+function CustomerSearch({
+  customers,
+  value,
+  onChange,
+  onAddNew,
+}: {
+  customers: LocalCustomer[];
+  value: string;
+  onChange: (v: string) => void;
+  onAddNew: () => void;
+}) {
   const [open, setOpen] = useState(false);
-  const selected = customers.find((c) => c.id === customerId);
-  const label = customerId === "walkin" ? "— Mijoz yo'q —" : selected?.name ?? "Mijoz tanlang";
+  const selected = !value || value === "walkin" ? null : customers.find((c) => c.id === value) ?? null;
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="outline" role="combobox" className="w-full justify-between font-normal">
-          <span className="truncate">{label}</span>
-          <ChevronsUpDown className="h-4 w-4 opacity-50 shrink-0" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
-        <Command>
-          <CommandInput placeholder="Mijoz nomi yoki telefon raqami..." />
-          <CommandList>
-            <CommandEmpty>Topilmadi</CommandEmpty>
-            <CommandGroup>
-              <CommandItem value="walkin yo'q mijozsiz" onSelect={() => { setCustomerId("walkin"); setOpen(false); }}>
-                <Check className={cn("h-4 w-4", customerId === "walkin" ? "opacity-100" : "opacity-0")} />
-                — Mijoz yo'q —
-              </CommandItem>
-              {customers.map((c) => {
-                const searchKeys = `${c.name} ${c.phone ?? ""} ${toCyrillic(c.name)} ${toLatin(c.name)}`;
-                return (
-                  <CommandItem key={c.id} value={searchKeys} onSelect={() => { setCustomerId(c.id); setOpen(false); }}>
-                    <Check className={cn("h-4 w-4", customerId === c.id ? "opacity-100" : "opacity-0")} />
-                    <span className="flex-1 truncate">{c.name}</span>
-                    {c.phone && <span className="text-xs text-muted-foreground ml-2 font-mono">{c.phone}</span>}
-                    {Number(c.balance) > 0 && <span className="ml-2 text-[11px] text-warning font-mono">{fmtMoney(c.balance)}</span>}
+    <div className="flex items-center gap-1.5">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            role="combobox"
+            data-testid="pos-customer-trigger"
+            className={cn(
+              "h-10 flex-1 justify-between text-xs px-2.5 min-w-0",
+              selected
+                ? "border-emerald-500/40 bg-background/80"
+                : "border-amber-500/60 bg-background/80 text-amber-300 font-medium"
+            )}
+          >
+            <span className="truncate">
+              {selected
+                ? `${selected.name}${selected.balance > 0 ? ` (qarz: ${fmtMoney(selected.balance)})` : ""}`
+                : "Mijozni tanlang (majburiy)..."}
+            </span>
+            <ChevronsUpDown className="ml-1.5 h-3.5 w-3.5 shrink-0 opacity-60" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-[300px] p-0" align="start">
+          <Command
+            filter={(val, q) => {
+              if (val === "__add_new__") return 1;
+              if (!q) return 1;
+              const c = customers.find((x) => x.id === val);
+              if (!c) return 0;
+              return createSearchMatcher(q)(c.name) || matchPhone(c.phone, q) ? 1 : 0;
+            }}
+          >
+            <CommandInput placeholder="Mijoz ismi yoki telefoni..." />
+            <CommandList>
+              <CommandEmpty>Mijoz topilmadi</CommandEmpty>
+              <CommandGroup>
+                <CommandItem
+                  value="__add_new__"
+                  onSelect={() => {
+                    setOpen(false);
+                    onAddNew();
+                  }}
+                  className="text-primary font-medium"
+                >
+                  <UserPlus className="mr-2 h-3.5 w-3.5" />
+                  <span>+ Yangi mijoz qo'shish</span>
+                </CommandItem>
+                {customers.map((c) => (
+                  <CommandItem
+                    key={c.id}
+                    value={c.id}
+                    onSelect={() => {
+                      onChange(c.id);
+                      setOpen(false);
+                    }}
+                  >
+                    <Check className={cn("mr-2 h-3.5 w-3.5", value === c.id ? "opacity-100" : "opacity-0")} />
+                    <div className="flex flex-1 items-center justify-between gap-2 min-w-0">
+                      <div className="truncate">
+                        <div className="text-xs font-medium truncate flex items-center gap-1">
+                          {c.pinned && <Star className="h-3 w-3 text-amber-400 fill-amber-400 shrink-0" />}
+                          <span className="truncate">{c.name}</span>
+                        </div>
+                        {c.phone && <div className="text-[10px] text-muted-foreground">{c.phone}</div>}
+                      </div>
+                      {c.balance !== 0 && (
+                        <span
+                          className={cn(
+                            "font-mono text-[10px] shrink-0",
+                            c.balance > 0 ? "text-amber-400" : "text-emerald-400"
+                          )}
+                        >
+                          {c.balance > 0 ? `Qarz: ${fmtMoney(c.balance)}` : `Avans: ${fmtMoney(Math.abs(c.balance))}`}
+                        </span>
+                      )}
+                    </div>
                   </CommandItem>
-                );
-              })}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="h-10 px-2.5 shrink-0 gap-1 border-primary/40 text-primary hover:bg-primary/10"
+        onClick={onAddNew}
+        title="Yangi mijoz qo'shish"
+      >
+        <UserPlus className="h-4 w-4" />
+        <span className="text-xs font-semibold hidden sm:inline">Yangi</span>
+      </Button>
+    </div>
+  );
+}
+
+/* ======================== CART PANEL ======================== */
+
+function CartPanel(props: {
+  cart: CartItem[];
+  customers: LocalCustomer[];
+  customerId: string;
+  setCustomerId: (v: string) => void;
+  selectedCustomer: LocalCustomer | null;
+  customerLastPrices: Record<string, number>;
+  method: "cash" | "click" | "split";
+  setMethod: (v: "cash" | "click" | "split") => void;
+  discountType: "amount" | "percent";
+  setDiscountType: (v: "amount" | "percent") => void;
+  discountInput: string;
+  setDiscountInput: (v: string) => void;
+  paidInput: string;
+  setPaidInput: (v: string) => void;
+  cashSplitInput: string;
+  setCashSplitInput: (v: string) => void;
+  clickSplitInput: string;
+  setClickSplitInput: (v: string) => void;
+  note: string;
+  setNote: (v: string) => void;
+  financials: ReturnType<typeof calculateSaleFinancials>;
+  updateCartItem: (productId: string, patch: Partial<CartItem>) => void;
+  removeCartItem: (productId: string) => void;
+  onSaveLinePrice: (item: CartItem) => void;
+  onClear: () => void;
+  onHold: () => void;
+  onSubmit: () => void;
+  onOpenAddCustomer: () => void;
+  isSubmitting: boolean;
+  activeShift: unknown;
+}) {
+  const {
+    cart,
+    customers,
+    customerId,
+    setCustomerId,
+    selectedCustomer,
+    customerLastPrices,
+    method,
+    setMethod,
+    discountType,
+    setDiscountType,
+    discountInput,
+    setDiscountInput,
+    paidInput,
+    setPaidInput,
+    cashSplitInput,
+    setCashSplitInput,
+    clickSplitInput,
+    setClickSplitInput,
+    note,
+    setNote,
+    financials,
+    updateCartItem,
+    removeCartItem,
+    onSaveLinePrice,
+    onClear,
+    onHold,
+    onSubmit,
+    onOpenAddCustomer,
+    isSubmitting,
+    activeShift,
+  } = props;
+
+  const newCustomerBalance = selectedCustomer
+    ? selectedCustomer.balance + financials.net_debt_delta
+    : financials.remaining_debt;
+
+  return (
+    <div className="rounded-xl border bg-card/90 p-3.5 space-y-3 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-sm">Savat ({cart.length})</span>
+          <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-400">
+            {activeShift ? "Smena faol" : "Mustaqil rejim"}
+          </Badge>
+        </div>
+        {cart.length > 0 && (
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" size="sm" onClick={onHold} className="h-7 px-2 text-xs text-amber-400">
+              <PauseCircle className="h-3.5 w-3.5 mr-1" /> Saqlash
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onClear} className="h-7 px-2 text-xs text-destructive">
+              Tozalash
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Customer selector */}
+      <CustomerSearch
+        customers={customers}
+        value={customerId}
+        onChange={setCustomerId}
+        onAddNew={onOpenAddCustomer}
+      />
+
+      {/* Cart items */}
+      <div className="max-h-[300px] overflow-y-auto space-y-2 pr-0.5">
+        {cart.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
+            Chapdan mahsulot tanlang yoki tepadan "+ Yangi" bosing
+          </div>
+        ) : (
+          cart.map((item) => (
+            <CartItemRow
+              key={item.product_id}
+              item={item}
+              lastCustomerPrice={
+                Boolean(customerId && customerId !== "walkin")
+                  ? customerLastPrices[item.product_id]
+                  : undefined
+              }
+              onUpdate={(patch) => updateCartItem(item.product_id, patch)}
+              onRemove={() => removeCartItem(item.product_id)}
+              onSaveGlobalPrice={() => onSaveLinePrice(item)}
+            />
+          ))
+        )}
+      </div>
+
+      {cart.length > 0 && (
+        <>
+          {/* Discount + Payment Method */}
+          <div className="space-y-2 border-t pt-2.5">
+            <div className="grid grid-cols-[1fr_auto] gap-1.5 items-center">
+              <div className="flex items-center gap-1">
+                <Input
+                  type="number"
+                  placeholder={discountType === "percent" ? "Chegirma %" : "Chegirma so'm"}
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="flex rounded-lg border bg-background p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setDiscountType("amount")}
+                  className={cn(
+                    "px-2 py-1 text-[11px] rounded font-medium",
+                    discountType === "amount" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                  )}
+                >
+                  so'm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiscountType("percent")}
+                  className={cn(
+                    "px-2 py-1 text-[11px] rounded font-medium",
+                    discountType === "percent" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                  )}
+                >
+                  %
+                </button>
+              </div>
+            </div>
+
+            {/* Payment method */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <Button
+                type="button"
+                variant={method === "cash" ? "default" : "outline"}
+                size="sm"
+                className="h-8 text-xs gap-1"
+                onClick={() => setMethod("cash")}
+              >
+                <Banknote className="h-3.5 w-3.5" /> Naqd
+              </Button>
+              <Button
+                type="button"
+                variant={method === "click" ? "default" : "outline"}
+                size="sm"
+                className="h-8 text-xs gap-1"
+                onClick={() => setMethod("click")}
+              >
+                <CreditCard className="h-3.5 w-3.5" /> Click
+              </Button>
+              <Button
+                type="button"
+                variant={method === "split" ? "default" : "outline"}
+                size="sm"
+                className="h-8 text-xs gap-1"
+                onClick={() => setMethod("split")}
+              >
+                <Layers className="h-3.5 w-3.5" /> Bo'lib
+              </Button>
+            </div>
+
+            {method === "split" ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] text-muted-foreground">Naqd summa</label>
+                  <Input
+                    type="number"
+                    placeholder="0"
+                    value={cashSplitInput}
+                    onChange={(e) => setCashSplitInput(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground">Click summa</label>
+                  <Input
+                    type="number"
+                    placeholder="0"
+                    value={clickSplitInput}
+                    onChange={(e) => setClickSplitInput(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <Input
+                  type="number"
+                  placeholder="To'landi (bo'sh = to'liq)"
+                  value={paidInput}
+                  onChange={(e) => setPaidInput(e.target.value)}
+                  className="h-8 text-xs font-mono flex-1"
+                />
+                {paidInput !== "0" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPaidInput("0")}
+                    className="h-8 px-2 text-[11px] shrink-0 text-amber-400 border-amber-500/40"
+                    title="To'liq nasiyaga yozish"
+                  >
+                    Qarzga
+                  </Button>
+                )}
+                {paidInput !== "" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPaidInput("")}
+                    className="h-8 px-2 text-[11px] shrink-0"
+                  >
+                    To'liq
+                  </Button>
+                )}
+              </div>
+            )}
+
+            <Input
+              placeholder="Izoh (ixtiyoriy)..."
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+
+          {/* Live deterministic summary */}
+          <div className="rounded-lg bg-muted/40 p-2.5 space-y-1 text-xs font-mono">
+            {financials.discount_amount > 0 && (
+              <div className="flex justify-between text-muted-foreground">
+                <span>Oraliq: {fmtMoney(financials.subtotal)}</span>
+                <span className="text-emerald-400">-{fmtMoney(financials.discount_amount)}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-sm font-bold">
+              <span>Jami sotuv:</span>
+              <span className="text-primary">{fmtMoney(financials.total_sale)}</span>
+            </div>
+            <div className="flex justify-between text-muted-foreground">
+              <span>To'landi:</span>
+              <span className="text-emerald-400 font-semibold">{fmtMoney(financials.amount_paid)}</span>
+            </div>
+            {financials.remaining_debt > 0 && (
+              <div className="flex justify-between text-amber-400 font-semibold">
+                <span>Qarzga yoziladi:</span>
+                <span>{fmtMoney(financials.remaining_debt)}</span>
+              </div>
+            )}
+            {selectedCustomer && (
+              <div className="flex justify-between border-t border-border/50 pt-1 text-[11px]">
+                <span className="text-muted-foreground">Mijoz balansi:</span>
+                <span className={newCustomerBalance > 0 ? "text-amber-400 font-bold" : "text-emerald-400 font-bold"}>
+                  {newCustomerBalance > 0
+                    ? `${fmtMoney(newCustomerBalance)} qarz`
+                    : newCustomerBalance < 0
+                      ? `${fmtMoney(Math.abs(newCustomerBalance))} avans`
+                      : "0 so'm"}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {!selectedCustomer && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-2 text-[11px] font-medium text-amber-300">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>Sotuvni yakunlash uchun avval mijozni tanlang!</span>
+            </div>
+          )}
+
+          <Button
+            type="button"
+            className="w-full h-11 font-bold text-sm shadow-md"
+            disabled={isSubmitting || !selectedCustomer}
+            onClick={onSubmit}
+          >
+            {isSubmitting
+              ? "Saqlanmoqda..."
+              : !selectedCustomer
+                ? "Avval mijozni tanlang"
+                : `Sotuvni yakunlash · ${fmtMoney(financials.total_sale)}`}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ======================== QUICK ADD / EDIT MODALS ======================== */
+
+function QuickAddProductDialog({
+  open,
+  onOpenChange,
+  defaultName,
+  categories,
+  warehouseId,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  defaultName: string;
+  categories: string[];
+  warehouseId: string;
+  onCreated: (prod: Awaited<ReturnType<typeof createLocalProduct>>, addImmediately: boolean) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState("");
+  const [sellPrice, setSellPrice] = useState("");
+  const [costPrice, setCostPrice] = useState("");
+  const [unit, setUnit] = useState("dona");
+  const [unitLocked, setUnitLocked] = useState(false);
+  const [barcode, setBarcode] = useState("");
+  const [initialStock, setInitialStock] = useState("0");
+  const [pinned, setPinned] = useState(true);
+  const [inChart, setInChart] = useState(true);
+  const [addImmediately, setAddImmediately] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setName(defaultName);
+      setCategory("");
+      setSellPrice("");
+      setCostPrice("");
+      setUnit(defaultName ? getProductUnit(defaultName) : "dona");
+      setUnitLocked(false);
+      setBarcode("");
+      setInitialStock("0");
+      setPinned(true);
+      setInChart(true);
+      setAddImmediately(true);
+    }
+  }, [open, defaultName]);
+
+  const handleNameChange = (val: string) => {
+    setName(val);
+    if (!unitLocked && val.trim()) {
+      setUnit(getProductUnit(val, category));
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      toast.error("Mahsulot nomini kiriting");
+      return;
+    }
+    setSaving(true);
+    try {
+      const prod = await createLocalProduct({
+        name: name.trim(),
+        category: category.trim() || null,
+        sell_price: safeNumber(sellPrice, 0),
+        cost_price: safeNumber(costPrice, 0),
+        unit,
+        barcode: barcode.trim() || null,
+        initial_stock: safeNumber(initialStock, 0),
+        warehouse_id: warehouseId || undefined,
+        pinned,
+        in_chart: inChart,
+      });
+      await onCreated(prod, addImmediately);
+      toast.success(`"${prod.name}" qo'shildi`);
+      onOpenChange(false);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md max-h-[92vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Yangi mahsulot qo'shish</DialogTitle>
+          <DialogDescription>Oflayn bazaga darhol qo'shiladi (soni cheksiz sotiladi)</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <Label className="text-xs">Mahsulot nomi *</Label>
+            <Input
+              value={name}
+              onChange={(e) => handleNameChange(e.target.value)}
+              placeholder="Masalan: Toshkent Un 50kg"
+              required
+              autoFocus
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <Label className="text-xs">Sotuv narxi (so'm)</Label>
+              <Input
+                type="number"
+                value={sellPrice}
+                onChange={(e) => setSellPrice(e.target.value)}
+                placeholder="225000"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Tannarxi (ixtiyoriy)</Label>
+              <Input
+                type="number"
+                value={costPrice}
+                onChange={(e) => setCostPrice(e.target.value)}
+                placeholder="200000"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <Label className="text-xs">Birlik</Label>
+              <Select value={unit} onValueChange={(v) => { setUnit(v); setUnitLocked(true); }}>
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="dona">dona</SelectItem>
+                  <SelectItem value="qop">qop</SelectItem>
+                  <SelectItem value="kg">kg</SelectItem>
+                  <SelectItem value="litr">litr</SelectItem>
+                  <SelectItem value="blok">blok</SelectItem>
+                  <SelectItem value="pachka">pachka</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs">Toifa</Label>
+              <Input
+                list="pos-category-list"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="Oziq-ovqat"
+              />
+              <datalist id="pos-category-list">
+                {categories.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <Label className="text-xs">Boshlang'ich qoldiq</Label>
+              <Input
+                type="number"
+                value={initialStock}
+                onChange={(e) => setInitialStock(e.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <Label className="text-xs">Shtrix-kod (ixtiyoriy)</Label>
+            <Input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="47800..." />
+          </div>
+          <div className="flex flex-wrap gap-3 text-xs pt-1">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
+              <span>⭐ Belgilanganlarga qo'shish</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={inChart} onChange={(e) => setInChart(e.target.checked)} />
+              <span>📊 Grafik/hisobotda ko'rsatish</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={addImmediately}
+                onChange={(e) => setAddImmediately(e.target.checked)}
+              />
+              <span>Darhol savatga qo'shish</span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Bekor qilish
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "Saqlanmoqda..." : "Saqlash"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function QuickEditProductDialog({
+  product,
+  categories,
+  onClose,
+  onUpdated,
+  onDeleted,
+}: {
+  product: CatalogProduct | null;
+  categories: string[];
+  onClose: () => void;
+  onUpdated: (p: Awaited<ReturnType<typeof updateLocalProduct>>) => Promise<void>;
+  onDeleted: (id: string) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState("");
+  const [sellPrice, setSellPrice] = useState("");
+  const [costPrice, setCostPrice] = useState("");
+  const [unit, setUnit] = useState("dona");
+  const [pinned, setPinned] = useState(false);
+  const [inChart, setInChart] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  useEffect(() => {
+    if (product) {
+      setName(product.name);
+      setCategory(product.category ?? "");
+      setSellPrice(String(product.sell_price));
+      setCostPrice(String(product.minCost ?? 0));
+      setUnit(getProductUnit(product.name, product.category, product.unit));
+      setPinned(product.pinned);
+      setInChart(product.in_chart);
+      setConfirmingDelete(false);
+    }
+  }, [product]);
+
+  if (!product) return null;
+
+  const handleDelete = async () => {
+    setSaving(true);
+    try {
+      await deleteLocalProduct(product.product_id);
+      await onDeleted(product.product_id);
+      toast.success(`"${product.name}" o'chirildi (eski sotuvlar saqlanadi)`);
+      onClose();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const updated = await updateLocalProduct(product.product_id, {
+        name: name.trim(),
+        category: category.trim() || null,
+        sell_price: safeNumber(sellPrice, product.sell_price),
+        cost_price: safeNumber(costPrice, product.minCost),
+        unit,
+        pinned,
+        in_chart: inChart,
+      });
+      await onUpdated(updated);
+      toast.success(`"${updated.name}" narxi va sozlamalari saqlandi`);
+      onClose();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={!!product} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Narx va belgilarni tahrirlash</DialogTitle>
+          <DialogDescription>O'zgarishlar darhol kassa, narxnoma va jadvalda aks etadi</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSave} className="space-y-3">
+          <div>
+            <Label className="text-xs">Nomi</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label className="text-xs">Sotuv narxi</Label>
+              <Input
+                type="number"
+                value={sellPrice}
+                onChange={(e) => setSellPrice(e.target.value)}
+                autoFocus
+                className="font-mono font-bold"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Tannarxi</Label>
+              <Input
+                type="number"
+                value={costPrice}
+                onChange={(e) => setCostPrice(e.target.value)}
+                className="font-mono"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label className="text-xs">Toifa</Label>
+              <Input
+                list="pos-edit-cat-list"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              />
+              <datalist id="pos-edit-cat-list">
+                {categories.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <Label className="text-xs">Birlik</Label>
+              <Select value={unit} onValueChange={setUnit}>
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="dona">dona</SelectItem>
+                  <SelectItem value="qop">qop</SelectItem>
+                  <SelectItem value="kg">kg</SelectItem>
+                  <SelectItem value="litr">litr</SelectItem>
+                  <SelectItem value="blok">blok</SelectItem>
+                  <SelectItem value="pachka">pachka</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2 text-xs pt-1">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
+              <span>⭐ Belgilangan mahsulotlarga qo'shish</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={inChart} onChange={(e) => setInChart(e.target.checked)} />
+              <span>📊 Grafik / Kunlik jadvalda ko'rsatish</span>
+            </label>
+          </div>
+          <DialogFooter className="flex-row items-center justify-between gap-2 sm:justify-between">
+            {confirmingDelete ? (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={saving}
+                onClick={handleDelete}
+                className="gap-1 text-xs"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Ha, o'chirish!
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={saving}
+                onClick={() => setConfirmingDelete(true)}
+                className="gap-1 text-xs text-destructive hover:text-destructive"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> O'chirish
+              </Button>
+            )}
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={onClose}>
+                Bekor
+              </Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? "Saqlanmoqda..." : "Saqlash"}
+              </Button>
+            </div>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function QuickAddCustomerDialog({
+  open,
+  onOpenChange,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onCreated: (c: LocalCustomer) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [openingBalance, setOpeningBalance] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      toast.error("Mijoz ismini kiriting");
+      return;
+    }
+    setSaving(true);
+    try {
+      const created = await createLocalCustomer({
+        name: name.trim(),
+        phone: phone.trim() || null,
+        opening_balance: safeNumber(openingBalance, 0),
+      });
+      await onCreated(created);
+      setName("");
+      setPhone("");
+      setOpeningBalance("");
+      toast.success(`"${created.name}" mijoz qo'shildi`);
+      onOpenChange(false);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Tezkor yangi mijoz</DialogTitle>
+          <DialogDescription>Oflayn bazaga darhol saqlanadi</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <Label className="text-xs">Mijoz ismi *</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ali Valiyev" required autoFocus />
+          </div>
+          <div>
+            <Label className="text-xs">Telefon</Label>
+            <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+998 90 ..." />
+          </div>
+          <div>
+            <Label className="text-xs">Boshlang'ich qarzi (ixtiyoriy)</Label>
+            <Input type="number" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} placeholder="0" />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Bekor
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "Saqlanmoqda..." : "Qo'shish"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

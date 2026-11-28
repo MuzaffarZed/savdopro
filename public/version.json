@@ -1,8 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "1.2.1",
-  "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
-  "releaseNotes": "• Mustaqil GitHub Pages va MuzaffarZed serveriga to'liq ulandi\n• Aqlli Lotin-Kirill ikki tilli qidiruv (Transliteratsiya)\n• Tezkor eslab qolish paneli (Tezkor tanlov)\n• Shtrix-kod skanerini bir zumda savatga qo'shish\n• 100% oflayn avtonom kassa",
+  "versionCode": 13,
+  "versionName": "2.5.0",
+  "apkUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
+  "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota-manifest.json",
+  "releaseNotes": "SavdoPro v2.5.0 — Yagona Tarmoq, Boshliq Nazorati va 2 Soniyali Tez Yangilanish:\n- Tez Hot Web OTA yangilanishi (APK o'rnatmasdan 2 soniyada yangilanadi)\n- Yagona Tarmoq: Ishchilar oflayn sotadi, internet chiqqanda avtomatik serverga tushadi\n- Boshliq Nazorat Paneli (/boss): Hamma ishchilarni va xar birini alohida bo'limlar, grafiklar va 'kimlarga kirdi' bo'yicha kuzatish\n- Ishchilar bitta mijozga sotganda ham qarz hisobi buzilmaydi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

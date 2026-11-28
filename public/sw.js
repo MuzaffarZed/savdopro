@@ -1,11 +1,10 @@
-// SavdoPro Enterprise Service Worker - Dasturchi: MuzaffarZed
-const CACHE_NAME = 'savdopro-v1.1.0';
+// SavdoPro Service Worker v2.5.0 - Dasturchi: MuzaffarZed
+const CACHE_NAME = 'savdopro-v2.5.0';
 const STATIC_ASSETS = [
-  '/',
-  '/manifest.json',
-  '/savdopro_logo.png',
-  '/favicon.png',
-  '/icon-512.png'
+  './',
+  './manifest.json',
+  './savdopro_logo.png',
+  './favicon.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -19,15 +18,9 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
-      );
-    })
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
   );
   self.clients.claim();
 });
@@ -35,8 +28,14 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Skip Supabase API calls, let network handle them directly
-  if (url.hostname.includes('supabase.co') || event.request.method !== 'GET') {
+  // Never intercept API calls, sync endpoints, or update manifests
+  if (
+    event.request.method !== 'GET' ||
+    url.hostname.includes('supabase.co') ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.endsWith('ota-manifest.json') ||
+    url.pathname.endsWith('version.json')
+  ) {
     return;
   }
 

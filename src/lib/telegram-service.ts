@@ -7,7 +7,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { fmtMoney, fmtDate } from "./format";
 import QRCode from "qrcode";
-import { getLocalCustomers } from "./offline-store";
+import { listLocalCustomers } from "./local-db";
 
 // ======================= MODELLAR VA TURLAR =======================
 
@@ -819,8 +819,8 @@ export async function pollTelegramBotUpdates(): Promise<{
             // Mijoz nomini aniqlash
             let customerName = senderName;
             try {
-              const localCusts = await getLocalCustomers();
-              const custObj = localCusts?.find((c) => c.id === bindRes.customerId);
+              const localCusts = await listLocalCustomers();
+              const custObj = localCusts.find((c) => c.id === bindRes.customerId);
               if (custObj?.name) customerName = custObj.name;
             } catch {}
 
@@ -864,8 +864,8 @@ export async function pollTelegramBotUpdates(): Promise<{
           let customerName = senderName;
           let balance = 0;
           try {
-            const localCusts = await getLocalCustomers();
-            const custObj = localCusts?.find((c) => c.id === link.customerId);
+            const localCusts = await listLocalCustomers();
+            const custObj = localCusts.find((c) => c.id === link.customerId);
             if (custObj) {
               customerName = custObj.name;
               balance = Number(custObj.balance || 0);

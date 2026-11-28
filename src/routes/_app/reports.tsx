@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useMemo, useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { useState, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,23 +12,28 @@ import {
   ChevronRight, Sparkles, Wallet, CreditCard, FileText, BarChart3, Search, CalendarDays,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { fmtMoney, fmtDate } from "@/lib/format";
+import { fmtMoney, fmtDate, localDateISO } from "@/lib/format";
+import { dayBoundsMs } from "@/lib/accounting";
 import { downloadCSV } from "@/lib/csv";
 import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { useAuth } from "@/lib/auth-context";
 import { toast } from "sonner";
-import { fetchAll } from "@/lib/fetch-all";
+import {
+  listLocalBatches,
+  listLocalCustomers,
+  listLocalPurchases,
+  listLocalSales,
+} from "@/lib/local-db";
 import { DailyReport } from "@/components/reports/DailyReport";
 
 export const Route = createFileRoute("/_app/reports")({ component: ReportsPage });
 
 function todayISO(offsetDays = 0) {
-  const d = new Date(); d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+  return localDateISO(undefined, offsetDays);
 }
 function startOfMonthISO() {
-  const d = new Date(); d.setDate(1);
-  return d.toISOString().slice(0, 10);
+  const d = new Date();
+  return localDateISO(new Date(d.getFullYear(), d.getMonth(), 1));
 }
 function fmtCompact(n: number) {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
@@ -51,7 +55,6 @@ const ALL_TABS: { id: TabId; label: string; short: string; icon: React.Component
 
 function ReportsPage() {
   const { isSuperAdmin } = useAuth();
-  const qc = useQueryClient();
   const TABS = ALL_TABS.filter((t) => isSuperAdmin || !t.adminOnly);
 
   const [from, setFrom] = useState(todayISO(-30));
@@ -62,107 +65,109 @@ function ReportsPage() {
   const [expandedBranch, setExpandedBranch] = useState<string | null>(null);
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
 
-  // Realtime invalidation
-  useEffect(() => {
-    const ch = supabase.channel("reports-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "sales" }, () => qc.invalidateQueries({ queryKey: ["report-sales"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "sale_items" }, () => qc.invalidateQueries({ queryKey: ["report-items"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "purchases" }, () => qc.invalidateQueries({ queryKey: ["report-purchases"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_batches" }, () => qc.invalidateQueries({ queryKey: ["report-stock"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "customers" }, () => qc.invalidateQueries({ queryKey: ["report-debtors"] }))
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [qc]);
-
-  const fromTs = `${from}T00:00:00`;
-  const toTs = `${to}T23:59:59`;
+  const [fromMs] = useMemo(() => dayBoundsMs(from), [from]);
+  const [, toMs] = useMemo(() => dayBoundsMs(to), [to]);
 
   // ---- Previous-period (for delta comparison)
   const periodDays = useMemo(() => {
-    const a = new Date(from); const b = new Date(to);
-    return Math.max(1, Math.round((b.getTime() - a.getTime()) / 86400000) + 1);
-  }, [from, to]);
-  const prevFrom = useMemo(() => { const d = new Date(from); d.setDate(d.getDate() - periodDays); return d.toISOString().slice(0,10); }, [from, periodDays]);
-  const prevTo = useMemo(() => { const d = new Date(from); d.setDate(d.getDate() - 1); return d.toISOString().slice(0,10); }, [from]);
+    return Math.max(1, Math.round((toMs - fromMs) / 86400000));
+  }, [fromMs, toMs]);
+  const prevFrom = useMemo(() => {
+    const [y, m, d] = from.split("-").map(Number);
+    return localDateISO(new Date(y, m - 1, d - periodDays));
+  }, [from, periodDays]);
+  const prevTo = useMemo(() => {
+    const [y, m, d] = from.split("-").map(Number);
+    return localDateISO(new Date(y, m - 1, d - 1));
+  }, [from]);
+  const [prevFromMs] = useMemo(() => dayBoundsMs(prevFrom), [prevFrom]);
+  const [, prevToMs] = useMemo(() => dayBoundsMs(prevTo), [prevTo]);
 
   const { data: sales } = useQuery({
     queryKey: ["report-sales", from, to],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("sales")
-      .select("id,branch_id,total_sale,total_cost,profit,amount_paid,remaining_debt,payment_method,status,created_at,customers(name),branches(name)")
-      .eq("status", "completed")
-      .gte("created_at", fromTs).lte("created_at", toTs)
-      .order("created_at", { ascending: false })
-    ),
+    queryFn: () => listLocalSales({ fromTs: fromMs, toTs: toMs }),
   });
 
   const { data: prevSales } = useQuery({
     queryKey: ["report-prev-sales", prevFrom, prevTo],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("sales")
-      .select("total_sale,profit")
-      .eq("status", "completed")
-      .gte("created_at", `${prevFrom}T00:00:00`).lte("created_at", `${prevTo}T23:59:59`)
-    ),
+    queryFn: () => listLocalSales({ fromTs: prevFromMs, toTs: prevToMs }),
   });
 
-  const { data: items } = useQuery({
-    queryKey: ["report-items", from, to],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("sale_items")
-      .select("quantity,sell_price,total_price,total_cost,products(name,category),sales!inner(created_at,status,branch_id,branches(name))")
-      .gte("sales.created_at", fromTs).lte("sales.created_at", toTs)
-      .eq("sales.status", "completed")
-    ),
+  const items = useMemo(() => {
+    const out: Array<{
+      quantity: number;
+      sell_price: number;
+      cost_price: number;
+      total_price: number;
+      total_cost: number;
+      products: { name: string; category: string | null };
+      sales: { created_at: string; status: string; branch_id: string | null; branches: { name: string } | null };
+    }> = [];
+    for (const s of sales ?? []) {
+      for (const it of s.items ?? []) {
+        out.push({
+          quantity: Number(it.quantity),
+          sell_price: Number(it.sell_price),
+          cost_price: Number(it.cost_price),
+          total_price: Number(it.total_price),
+          total_cost: Number(it.total_cost),
+          products: { name: it.product_name, category: it.category },
+          sales: {
+            created_at: s.created_at,
+            status: s.status,
+            branch_id: s.branch_id,
+            branches: s.branches,
+          },
+        });
+      }
+    }
+    return out;
+  }, [sales]);
+
+  const costMovements = useMemo(
+    () =>
+      items.map((it) => ({
+        quantity: it.quantity,
+        cost_price: it.cost_price,
+        products: { name: it.products.name },
+      })),
+    [items]
+  );
+
+  const { data: allPurchases } = useQuery({
+    queryKey: ["report-purchases"],
+    queryFn: listLocalPurchases,
   });
 
-  // Cost breakdown per product via inventory_movements (FIFO batch-level)
-  const { data: costMovements } = useQuery({
-    queryKey: ["report-cost-movements", from, to],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("inventory_movements")
-      .select("product_id,quantity,cost_price,created_at,products(name)")
-      .eq("type", "sale")
-      .gte("created_at", fromTs).lte("created_at", toTs)
-    ),
+  const purchases = useMemo(() => {
+    return (allPurchases ?? []).filter((p) => {
+      const ms = new Date(p.created_at).getTime();
+      return ms >= fromMs && ms <= toMs;
+    });
+  }, [allPurchases, fromMs, toMs]);
+
+  const { data: allCustomers } = useQuery({
+    queryKey: ["customers"],
+    queryFn: listLocalCustomers,
   });
 
-  const { data: purchases } = useQuery({
-    queryKey: ["report-purchases", from, to],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("purchases")
-      .select("quantity,cost_price,total_cost,created_at,products(name),warehouses(name)")
-      .gte("created_at", fromTs).lte("created_at", toTs)
-      .order("created_at", { ascending: false })
-    ),
-  });
-
-  const { data: debtors } = useQuery({
-    queryKey: ["report-debtors"],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("customers").select("id,name,phone,balance").gt("balance", 0).order("balance", { ascending: false })
-    ),
-  });
+  const debtors = useMemo(
+    () =>
+      (allCustomers ?? [])
+        .filter((c) => Number(c.balance) > 0)
+        .sort((a, b) => Number(b.balance) - Number(a.balance)),
+    [allCustomers]
+  );
 
   const { data: stockRows } = useQuery({
     queryKey: ["report-stock"],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("inventory_batches")
-      .select("remaining,cost_price,products(name,category),warehouses(name)")
-      .gt("remaining", 0)
-    ),
+    queryFn: () => listLocalBatches(),
   });
 
-  const { data: topCustomers } = useQuery({
-    queryKey: ["report-top-customers", from, to],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("sales")
-      .select("customer_id,total_sale,profit,remaining_debt,customers(name,phone)")
-      .eq("status", "completed")
-      .gte("created_at", fromTs).lte("created_at", toTs)
-      .not("customer_id", "is", null)
-    ),
-  });
+  const topCustomers = useMemo(
+    () => (sales ?? []).filter((s) => !!s.customer_id),
+    [sales]
+  );
 
   // ---- Aggregations
   const totals = useMemo(() => {
@@ -172,8 +177,14 @@ function ReportsPage() {
       revenue: s.reduce((a, x) => a + Number(x.total_sale), 0),
       cost: s.reduce((a, x) => a + Number(x.total_cost), 0),
       profit: s.reduce((a, x) => a + Number(x.profit), 0),
-      cash: s.filter((x) => x.payment_method === "cash").reduce((a, x) => a + Number(x.amount_paid), 0),
-      click: s.filter((x) => x.payment_method === "click").reduce((a, x) => a + Number(x.amount_paid), 0),
+      cash: s.reduce((a, x) => {
+        if (typeof x.cash_paid === "number") return a + x.cash_paid;
+        return x.payment_method === "cash" ? a + Number(x.amount_paid) : a;
+      }, 0),
+      click: s.reduce((a, x) => {
+        if (typeof x.click_paid === "number") return a + x.click_paid;
+        return x.payment_method === "click" ? a + Number(x.amount_paid) : a;
+      }, 0),
       debt: s.reduce((a, x) => a + Number(x.remaining_debt), 0),
     };
   }, [sales]);
@@ -192,14 +203,18 @@ function ReportsPage() {
   // Daily series for sparkline
   const dailySeries = useMemo(() => {
     const map = new Map<string, number>();
-    const cursor = new Date(from);
-    const end = new Date(to);
-    while (cursor <= end) {
-      map.set(cursor.toISOString().slice(0, 10), 0);
+    const [fy, fm, fd] = from.split("-").map(Number);
+    const [ty, tm, td] = to.split("-").map(Number);
+    const cursor = new Date(fy, fm - 1, fd);
+    const end = new Date(ty, tm - 1, td);
+    let safety = 0;
+    while (cursor <= end && safety < 400) {
+      map.set(localDateISO(cursor), 0);
       cursor.setDate(cursor.getDate() + 1);
+      safety++;
     }
     (sales ?? []).forEach((s) => {
-      const k = String(s.created_at).slice(0, 10);
+      const k = localDateISO(s.created_at);
       if (map.has(k)) map.set(k, (map.get(k) || 0) + Number(s.total_sale));
     });
     return Array.from(map.entries()).map(([day, value]) => ({ day, value }));
@@ -252,8 +267,13 @@ function ReportsPage() {
       ex.cost += Number(s.total_cost);
       ex.debt += Number(s.remaining_debt);
       ex.count += 1;
-      if (s.payment_method === "cash") ex.cash += Number(s.amount_paid);
-      if (s.payment_method === "click") ex.click += Number(s.amount_paid);
+      if (typeof s.cash_paid === "number" || typeof s.click_paid === "number") {
+        ex.cash += Number(s.cash_paid ?? 0);
+        ex.click += Number(s.click_paid ?? 0);
+      } else {
+        if (s.payment_method === "cash") ex.cash += Number(s.amount_paid);
+        if (s.payment_method === "click") ex.click += Number(s.amount_paid);
+      }
       map.set(id, ex);
     });
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);

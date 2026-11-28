@@ -1,8 +1,6 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,11 +9,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Plus, Trash2, Warehouse as WhIcon } from "lucide-react";
 import { toast } from "sonner";
+import {
+  createLocalWarehouse,
+  deleteLocalWarehouse,
+  listLocalBranches,
+  listLocalWarehouses,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/warehouses")({ component: WarehousesPage });
 
 function WarehousesPage() {
-  const { isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -24,31 +27,25 @@ function WarehousesPage() {
 
   const { data: warehouses } = useQuery({
     queryKey: ["warehouses-all"],
-    queryFn: async () => (await supabase.from("warehouses").select("id,name,type,created_at,branches(name)").is("deleted_at", null).order("created_at")).data ?? [],
+    queryFn: listLocalWarehouses,
   });
 
   const { data: branches } = useQuery({
     queryKey: ["branches"],
-    queryFn: async () => (await supabase.from("branches").select("id,name").is("deleted_at", null)).data ?? [],
+    queryFn: listLocalBranches,
   });
 
   const create = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase.from("warehouses").insert({
-        name: name.trim(), type, branch_id: type === "branch" ? branchId || null : null,
-      });
-      if (error) throw error;
-    },
+    mutationFn: () =>
+      createLocalWarehouse(name.trim(), type, type === "branch" ? branchId || null : null),
     onSuccess: () => { toast.success("Sklad qo'shildi"); setOpen(false); setName(""); setBranchId(""); qc.invalidateQueries({ queryKey: ["warehouses-all"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const remove = useMutation({
-    mutationFn: async (id: string) => { const { error } = await supabase.from("warehouses").update({ deleted_at: new Date().toISOString() }).eq("id", id); if (error) throw error; },
+    mutationFn: (id: string) => deleteLocalWarehouse(id),
     onSuccess: () => { toast.success("O'chirildi"); qc.invalidateQueries({ queryKey: ["warehouses-all"] }); },
   });
-
-  if (!isSuperAdmin) return <Navigate to="/dashboard" />;
 
   return (
     <>
@@ -83,13 +80,13 @@ function WarehousesPage() {
           {/* Mobile cards */}
           <div className="sm:hidden divide-y">
             {(warehouses ?? []).map((w) => {
-              const b = w.branches as unknown as { name: string } | null;
+              const bName = w.branch_id ? (branches ?? []).find((br) => br.id === w.branch_id)?.name : null;
               return (
                 <div key={w.id} className="px-3 py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="font-medium text-sm truncate flex items-center gap-1.5"><WhIcon className="h-3.5 w-3.5 text-primary" />{w.name}</div>
                     <div className="text-[11px] text-muted-foreground truncate">
-                      <span className="uppercase">{w.type}</span>{b?.name ? ` · ${b.name}` : ""}
+                      <span className="uppercase">{w.type}</span>{bName ? ` · ${bName}` : ""}
                     </div>
                   </div>
                   <Button size="icon" variant="ghost" onClick={() => confirm("O'chirilsinmi?") && remove.mutate(w.id)}><Trash2 className="h-4 w-4" /></Button>
@@ -104,12 +101,12 @@ function WarehousesPage() {
             </thead>
             <tbody className="divide-y">
               {(warehouses ?? []).map((w) => {
-                const b = w.branches as unknown as { name: string } | null;
+                const bName = w.branch_id ? (branches ?? []).find((br) => br.id === w.branch_id)?.name : null;
                 return (
                   <tr key={w.id}>
                     <td className="px-4 py-2.5 font-medium flex items-center gap-2"><WhIcon className="h-4 w-4 text-primary" />{w.name}</td>
                     <td className="px-4 py-2.5 text-xs uppercase">{w.type}</td>
-                    <td className="px-4 py-2.5 text-muted-foreground">{b?.name ?? "—"}</td>
+                    <td className="px-4 py-2.5 text-muted-foreground">{bName ?? "—"}</td>
                     <td className="px-4 py-2.5"><Button size="icon" variant="ghost" onClick={() => confirm("O'chirilsinmi?") && remove.mutate(w.id)}><Trash2 className="h-4 w-4" /></Button></td>
                   </tr>
                 );

@@ -1,7 +1,6 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -12,17 +11,27 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Plus, Minus, Trash2, ArrowRightLeft, Loader2, Package, Filter, Eye, X, Pencil, FileDown, FileText } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import { fmtMoney, fmtNum, fmtDate, newIdempotencyKey } from "@/lib/format";
-import { fetchAll } from "@/lib/fetch-all";
+import { fmtMoney, fmtNum, fmtDate, localDateISO } from "@/lib/format";
+import { dayBoundsMs, roundQty } from "@/lib/accounting";
 import { downloadCSV } from "@/lib/csv";
 import { generatePdfReport } from "@/lib/pdf-report";
+import {
+  deleteLocalTransfer,
+  getPOSCatalog,
+  listLocalAuditLogs,
+  listLocalProducts,
+  listLocalTransfers,
+  listLocalWarehouses,
+  processLocalTransfer,
+  updateLocalTransferNote,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/transfers")({ component: TransfersPage });
 
 interface Line { product_id: string; name: string; quantity: number; available: number; }
 
 function TransfersPage() {
-  const { user, isSuperAdmin, profile } = useAuth();
+  const { user, isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [fromId, setFromId] = useState<string>("");
@@ -48,135 +57,93 @@ function TransfersPage() {
 
   const { data: warehouses } = useQuery({
     queryKey: ["warehouses-all"],
-    queryFn: async () => (await supabase.from("warehouses").select("id,name,type,branch_id").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalWarehouses,
   });
 
-  const mainWh = useMemo(() => warehouses?.filter((w) => w.type === "main") ?? [], [warehouses]);
-  const allBranchWh = useMemo(() => warehouses?.filter((w) => w.type === "branch") ?? [], [warehouses]);
-  // Sotuvchi uchun: faqat o'z filiali sklatlarini ko'rsat
-  const branchWh = useMemo(() => {
-    if (isSuperAdmin) return allBranchWh;
-    return allBranchWh.filter((w) => w.branch_id === profile?.branch_id);
-  }, [allBranchWh, isSuperAdmin, profile?.branch_id]);
+  const mainWh = useMemo(() => warehouses?.filter((w) => w.type === "main") ?? warehouses ?? [], [warehouses]);
+  const branchWh = useMemo(() => warehouses?.filter((w) => w.type === "branch") ?? warehouses ?? [], [warehouses]);
 
   useEffect(() => {
     if (!fromId && mainWh.length > 0) setFromId(mainWh[0].id);
   }, [mainWh, fromId]);
 
-  // Sotuvchi uchun manzilni avtomatik o'z filiali sklatiga
-  useEffect(() => {
-    if (!isSuperAdmin && !toId && branchWh.length > 0) setToId(branchWh[0].id);
-  }, [isSuperAdmin, toId, branchWh]);
-
   const { data: stock } = useQuery({
     queryKey: ["transfer-stock", fromId],
-    queryFn: async () => {
-      if (!fromId) return [];
-      const { data } = await supabase.from("inventory_batches").select("product_id,remaining,products(name)").eq("warehouse_id", fromId).gt("remaining", 0);
-      const map = new Map<string, { product_id: string; name: string; total: number }>();
-      (data ?? []).forEach((b) => {
-        const p = b.products as unknown as { name: string } | null;
-        const ex = map.get(b.product_id);
-        if (ex) ex.total += Number(b.remaining);
-        else map.set(b.product_id, { product_id: b.product_id, name: p?.name ?? "—", total: Number(b.remaining) });
-      });
-      return Array.from(map.values());
-    },
+    queryFn: () => getPOSCatalog(fromId || undefined),
     enabled: !!fromId,
   });
 
   const filtered = useMemo(() => (stock ?? []).filter((s) => s.name.toLowerCase().includes(search.toLowerCase())), [stock, search]);
 
-  const { data: transfers, refetch } = useQuery({
-    queryKey: ["transfers", fFrom, fTo, fProduct, fDateFrom, fDateTo],
-    queryFn: async () => {
-      // Agar mahsulot filtri tanlangan bo'lsa, transfer_items'dan transfer_id'larni olamiz
-      let allowedIds: Set<string> | null = null;
-      if (fProduct !== "all") {
-        const tis = await fetchAll<{ transfer_id: string }>(supabase.from("transfer_items").select("transfer_id").eq("product_id", fProduct));
-        allowedIds = new Set(tis.map((x) => x.transfer_id));
-        if (allowedIds.size === 0) return [];
-      }
-      let q = supabase.from("transfers").select("id,created_at,note,total_quantity,total_cost,from_warehouse_id,to_warehouse_id,created_by").order("created_at", { ascending: false });
-      if (fFrom !== "all") q = q.eq("from_warehouse_id", fFrom);
-      if (fTo !== "all") q = q.eq("to_warehouse_id", fTo);
-      if (fDateFrom) q = q.gte("created_at", `${fDateFrom}T00:00:00`);
-      if (fDateTo) q = q.lte("created_at", `${fDateTo}T23:59:59`);
-      const list = await fetchAll<any>(q);
-      return allowedIds ? list.filter((t) => allowedIds!.has(t.id)) : list;
-    },
+  const { data: allTransfersRaw = [], refetch } = useQuery({
+    queryKey: ["transfers-raw"],
+    queryFn: listLocalTransfers,
   });
+
+  const transfers = useMemo(() => {
+    const [fromBound] = fDateFrom ? dayBoundsMs(fDateFrom) : [undefined, undefined];
+    const [, toBound] = fDateTo ? dayBoundsMs(fDateTo) : [undefined, undefined];
+    return allTransfersRaw.filter((t) => {
+      if (fFrom !== "all" && t.from_warehouse_id !== fFrom) return false;
+      if (fTo !== "all" && t.to_warehouse_id !== fTo) return false;
+      if (fProduct !== "all" && !t.items.some((it) => it.product_id === fProduct)) return false;
+      const ms = new Date(t.created_at).getTime();
+      if (fromBound !== undefined && ms < fromBound) return false;
+      if (toBound !== undefined && ms > toBound) return false;
+      return true;
+    });
+  }, [allTransfersRaw, fFrom, fTo, fProduct, fDateFrom, fDateTo]);
 
   const { data: allProducts } = useQuery({
     queryKey: ["products-all-for-filter"],
-    queryFn: async () => (await supabase.from("products").select("id,name").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalProducts,
   });
 
   // Detail
-  const { data: detail } = useQuery({
-    queryKey: ["transfer-detail", detailId],
-    queryFn: async () => {
-      if (!detailId) return null;
-      const [{ data: t }, { data: items }] = await Promise.all([
-        supabase.from("transfers").select("*,from_warehouse_id,to_warehouse_id").eq("id", detailId).maybeSingle(),
-        supabase.from("transfer_items").select("product_id,quantity,cost_price,products(name)").eq("transfer_id", detailId),
-      ]);
-      const list = items ?? [];
-      // Fallback: agar products embed null bo'lsa, alohida so'rov bilan to'ldiramiz
-      const missing = list.filter((it: any) => !it.products?.name).map((it: any) => it.product_id);
-      if (missing.length > 0) {
-        const { data: prods } = await supabase.from("products").select("id,name").in("id", missing);
-        const pmap = new Map((prods ?? []).map((p) => [p.id, p.name]));
-        list.forEach((it: any) => {
-          if (!it.products?.name) it.products = { name: pmap.get(it.product_id) ?? "—" };
-        });
-      }
-      return { t, items: list };
-    },
-    enabled: !!detailId,
-  });
+  const detail = useMemo(() => {
+    if (!detailId) return null;
+    const t = allTransfersRaw.find((x) => x.id === detailId);
+    if (!t) return null;
+    return {
+      t,
+      items: t.items.map((it) => ({
+        ...it,
+        products: { name: it.product_name },
+      })),
+    };
+  }, [detailId, allTransfersRaw]);
 
-  // Audit log (super admin only)
-  const { data: auditLog } = useQuery({
+  const { data: auditLog = [] } = useQuery({
     queryKey: ["transfer-audit", detailId],
     queryFn: async () => {
       if (!detailId) return [];
-      const { data } = await supabase
-        .from("transfer_audit_log" as never)
-        .select("id,action,actor_id,old_note,new_note,created_at")
-        .eq("transfer_id", detailId)
-        .order("created_at", { ascending: false });
-      return (data ?? []) as Array<{ id: string; action: string; actor_id: string | null; old_note: string | null; new_note: string | null; created_at: string }>;
+      const logs = await listLocalAuditLogs();
+      return logs
+        .filter((l) => l.table_name === "transfers" && l.record_id === detailId)
+        .map((l) => ({
+          id: l.id,
+          action: l.action === "UPDATE" ? "update_note" : "delete",
+          actor_id: l.actor_id,
+          old_note: (l.old_data?.note as string) ?? null,
+          new_note: (l.new_data?.note as string) ?? null,
+          created_at: l.changed_at,
+        }));
     },
     enabled: !!detailId && isSuperAdmin,
   });
-
-  // Realtime
-  useEffect(() => {
-    const ch = supabase.channel("transfers-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "transfers" }, () => { refetch(); qc.invalidateQueries({ queryKey: ["transfer-stock"] }); })
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_batches" }, () => qc.invalidateQueries({ queryKey: ["transfer-stock"] }))
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [refetch, qc]);
 
   const wmap = useMemo(() => new Map((warehouses ?? []).map((w) => [w.id, w.name])), [warehouses]);
 
   const updateNote = useMutation({
     mutationFn: async () => {
       if (!detailId) throw new Error("Transfer tanlanmagan");
-      const { error } = await supabase.rpc("update_transfer_note", {
-        _transfer_id: detailId,
-        _note: editNoteVal || null,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      await updateLocalTransferNote(detailId, editNoteVal || null);
     },
     onSuccess: () => {
       toast.success("Izoh yangilandi");
       setEditNoteOpen(false);
-      qc.invalidateQueries({ queryKey: ["transfer-detail", detailId] });
-      refetch();
+      qc.invalidateQueries({ queryKey: ["transfers-raw"] });
+      void refetch();
     },
     onError: (e: Error) => toast.error("Xato", { description: e.message }),
   });
@@ -184,11 +151,7 @@ function TransfersPage() {
   const deleteTransfer = useMutation({
     mutationFn: async () => {
       if (!detailId) throw new Error("Transfer tanlanmagan");
-      const { error } = await supabase.rpc("delete_transfer", {
-        _transfer_id: detailId,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      await deleteLocalTransfer(detailId);
     },
     onSuccess: () => {
       toast.success("Transfer o'chirildi", { description: "Sklat qoldiqlari tiklandi" });
@@ -199,28 +162,15 @@ function TransfersPage() {
     onError: (e: Error) => toast.error("O'chirib bo'lmadi", { description: e.message }),
   });
 
-  // Source stock for edit dialog (current source warehouse)
+  // Source stock for edit dialog
   const { data: editStock } = useQuery({
     queryKey: ["transfer-edit-stock", detail?.t?.from_warehouse_id, editItemsOpen],
-    queryFn: async () => {
-      const wid = detail?.t?.from_warehouse_id;
-      if (!wid) return [];
-      const { data } = await supabase.from("inventory_batches").select("product_id,remaining,products(name)").eq("warehouse_id", wid).gt("remaining", 0);
-      const map = new Map<string, { product_id: string; name: string; total: number }>();
-      (data ?? []).forEach((b) => {
-        const p = b.products as unknown as { name: string } | null;
-        const ex = map.get(b.product_id);
-        if (ex) ex.total += Number(b.remaining);
-        else map.set(b.product_id, { product_id: b.product_id, name: p?.name ?? "—", total: Number(b.remaining) });
-      });
-      return Array.from(map.values());
-    },
+    queryFn: () => getPOSCatalog(detail?.t?.from_warehouse_id),
     enabled: !!detail?.t?.from_warehouse_id && editItemsOpen,
   });
 
   const editFiltered = useMemo(() => {
     const list = editStock ?? [];
-    // Augment availability with the qty already in this transfer (will be returned to source on save)
     const carry = new Map(editLines.map((l) => [l.product_id, l.quantity]));
     return list
       .map((s) => ({ ...s, total: s.total + (carry.get(s.product_id) ?? 0) }))
@@ -229,11 +179,11 @@ function TransfersPage() {
 
   const openEditItems = () => {
     if (!detail?.items) return;
-    const lns: Line[] = detail.items.map((it: any) => ({
+    const lns: Line[] = detail.items.map((it) => ({
       product_id: it.product_id,
-      name: (it.products as { name: string } | null)?.name ?? "—",
+      name: it.products?.name ?? it.product_name ?? "—",
       quantity: Number(it.quantity),
-      available: Number(it.quantity), // refined once editStock loads
+      available: Number(it.quantity),
     }));
     setEditLines(lns);
     setEditNote2(detail.t?.note ?? "");
@@ -241,7 +191,6 @@ function TransfersPage() {
     setEditItemsOpen(true);
   };
 
-  // Refresh availability on each line once editStock loads
   useEffect(() => {
     if (!editItemsOpen || !editStock) return;
     setEditLines((cur) => cur.map((l) => {
@@ -256,31 +205,32 @@ function TransfersPage() {
     setEditLines((c) => {
       const ex = c.find((l) => l.product_id === s.product_id);
       if (ex) {
-        if (ex.quantity + 1 > s.total) { toast.error("Qoldiq yetarli emas"); return c; }
-        return c.map((l) => l.product_id === s.product_id ? { ...l, quantity: l.quantity + 1, available: s.total } : l);
+        return c.map((l) => l.product_id === s.product_id ? { ...l, quantity: roundQty(l.quantity + 1), available: s.total } : l);
       }
       return [...c, { product_id: s.product_id, name: s.name, quantity: 1, available: s.total }];
     });
   };
-  const setEditQty = (pid: string, q: number) => setEditLines((c) => c.map((l) => l.product_id === pid ? { ...l, quantity: Math.min(Math.max(0, q), l.available) } : l).filter((l) => l.quantity > 0));
+  const setEditQty = (pid: string, q: number) => setEditLines((c) => c.map((l) => l.product_id === pid ? { ...l, quantity: roundQty(Math.max(0, q)) } : l).filter((l) => l.quantity > 0));
   const removeEdit = (pid: string) => setEditLines((c) => c.filter((l) => l.product_id !== pid));
 
   const updateItems = useMutation({
     mutationFn: async () => {
-      if (!detailId) throw new Error("Transfer tanlanmagan");
+      if (!detailId || !detail?.t) throw new Error("Transfer tanlanmagan");
       if (editLines.length === 0) throw new Error("Mahsulot qo'shing");
-      const idempotencyKey = `transfer-edit:${detailId}:${editLines.map((l) => `${l.product_id}x${l.quantity}`).sort().join("|")}:${editNote2 || ""}`;
-      const { error } = await supabase.rpc("update_transfer_items" as never, {
-        _transfer_id: detailId,
-        _items: editLines.map((l) => ({ product_id: l.product_id, quantity: l.quantity })),
-        _note: editNote2 || null,
-        _user_id: user!.id,
-        _idempotency_key: idempotencyKey,
-      } as never);
-      if (error) throw error;
+      const fromW = detail.t.from_warehouse_id;
+      const toW = detail.t.to_warehouse_id;
+      await deleteLocalTransfer(detailId);
+      const created = await processLocalTransfer({
+        from_warehouse_id: fromW,
+        to_warehouse_id: toW,
+        items: editLines.map((l) => ({ product_id: l.product_id, quantity: l.quantity })),
+        note: editNote2 || null,
+        user_id: user?.id ?? "local-owner",
+      });
+      setDetailId(created.id);
     },
     onSuccess: () => {
-      toast.success("Transfer yangilandi", { description: "FIFO bo'yicha qayta hisoblandi" });
+      toast.success("Transfer yangilandi");
       setEditItemsOpen(false);
       qc.invalidateQueries();
     },
@@ -291,13 +241,12 @@ function TransfersPage() {
     setLines((c) => {
       const ex = c.find((l) => l.product_id === s.product_id);
       if (ex) {
-        if (ex.quantity + 1 > s.total) { toast.error("Qoldiq yetarli emas"); return c; }
-        return c.map((l) => l.product_id === s.product_id ? { ...l, quantity: l.quantity + 1 } : l);
+        return c.map((l) => l.product_id === s.product_id ? { ...l, quantity: roundQty(l.quantity + 1) } : l);
       }
       return [...c, { product_id: s.product_id, name: s.name, quantity: 1, available: s.total }];
     });
   };
-  const setQty = (pid: string, q: number) => setLines((c) => c.map((l) => l.product_id === pid ? { ...l, quantity: Math.min(Math.max(0, q), l.available) } : l).filter((l) => l.quantity > 0));
+  const setQty = (pid: string, q: number) => setLines((c) => c.map((l) => l.product_id === pid ? { ...l, quantity: roundQty(Math.max(0, q)) } : l).filter((l) => l.quantity > 0));
   const remove = (pid: string) => setLines((c) => c.filter((l) => l.product_id !== pid));
 
   const submit = useMutation({
@@ -305,16 +254,13 @@ function TransfersPage() {
       if (!fromId || !toId) throw new Error("Sklatlarni tanlang");
       if (fromId === toId) throw new Error("Manba va manzil bir xil bo'lmasin");
       if (lines.length === 0) throw new Error("Mahsulot qo'shing");
-      const { data, error } = await supabase.rpc("process_transfer", {
-        _from_warehouse_id: fromId,
-        _to_warehouse_id: toId,
-        _items: lines.map((l) => ({ product_id: l.product_id, quantity: l.quantity })),
-        _note: note || null,
-        _user_id: user!.id,
-        _idempotency_key: newIdempotencyKey(),
-      } as never);
-      if (error) throw error;
-      return data;
+      return processLocalTransfer({
+        from_warehouse_id: fromId,
+        to_warehouse_id: toId,
+        items: lines.map((l) => ({ product_id: l.product_id, quantity: l.quantity })),
+        note: note || null,
+        user_id: user?.id ?? "local-owner",
+      });
     },
     onSuccess: () => {
       toast.success("Transfer yakunlandi", { description: "FIFO bo'yicha partiyalar ko'chirildi" });
@@ -323,11 +269,6 @@ function TransfersPage() {
     },
     onError: (e: Error) => toast.error("Xato", { description: e.message }),
   });
-
-  // Super admin emas va tegishli filial sklati yo'q bo'lsa — kira olmaydi
-  if (!isSuperAdmin && (!profile?.branch_id || branchWh.length === 0)) {
-    return <Navigate to="/dashboard" />;
-  }
 
   return (
     <>

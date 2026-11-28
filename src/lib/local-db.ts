@@ -1,0 +1,2610 @@
+import { openDB, type IDBPDatabase } from "idb";
+import { computeCustomerBalance, roundMoney, roundQty, safeNumber } from "./accounting";
+import { getProductUnit, newIdempotencyKey } from "./format";
+
+/**
+ * SavdoPro — Mutlaqo Mustaqil Mahalliy Baza (Sovereign Local-First IndexedDB Engine)
+ * Internet bilan ham, internetsiz ham 100% mustaqil, cheklovlarsiz va xisob-kitobda
+ * mutlaq aniqlik bilan ishlaydi.
+ * Dasturchi: MuzaffarZed
+ */
+
+const DB_NAME = "savdopro-local-sovereign-v1";
+const DB_VERSION = 1;
+
+const STORES = {
+  meta: "meta",
+  branches: "branches",
+  warehouses: "warehouses",
+  products: "products",
+  batches: "batches",
+  overrides: "pricelist_overrides",
+  customers: "customers",
+  shifts: "shifts",
+  sales: "sales",
+  payments: "payments",
+  purchases: "purchases",
+  transfers: "transfers",
+  damages: "damages",
+  audit_logs: "audit_logs",
+  customer_prices: "customer_product_prices",
+} as const;
+
+export interface LocalBranch {
+  id: string;
+  name: string;
+  address: string | null;
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export interface LocalWarehouse {
+  id: string;
+  name: string;
+  type: "main" | "branch";
+  branch_id: string | null;
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export interface LocalProduct {
+  id: string;
+  name: string;
+  category: string | null;
+  barcode: string | null;
+  unit: string | null;
+  sell_price: number;
+  cost_price: number;
+  stock_qty: number;
+  sold_qty: number;
+  pinned: boolean; // ⭐ Belgilangan
+  in_chart: boolean; // 📊 Grafikdagilar
+  sort_order?: number; // Foydalanuvchi qo'lda qotirgan ketma-ketlik
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export interface LocalBatch {
+  id: string;
+  product_id: string;
+  warehouse_id: string;
+  quantity: number;
+  remaining: number;
+  cost_price: number;
+  created_at: string;
+}
+
+export interface LocalPricelistOverride {
+  product_id: string;
+  markup?: number;
+  price?: number;
+  updated_at: string;
+}
+
+export interface LocalCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  image_url: string | null;
+  branch_id: string | null;
+  balance: number;
+  opening_balance: number;
+  credit_limit: number;
+  pinned?: boolean; // Tezkor tanlov uchun ⭐ qotirilgan mijoz
+  created_by?: string | null;
+  worker_name?: string | null;
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export interface SyncNetworkConfig {
+  enabled: boolean;
+  mode: "server" | "supabase";
+  serverUrl: string;
+  networkCode: string;
+  workerId: string;
+  workerName: string;
+  workerRole: "worker" | "boss";
+  branchLabel: string;
+  deviceId: string;
+  autoSync: boolean;
+  lastPushAt: string | null;
+  lastPullAt: string | null;
+  lastSyncError: string | null;
+}
+
+export interface LocalShift {
+  id: string;
+  branch_id: string | null;
+  warehouse_id: string | null;
+  warehouse_name?: string | null;
+  branch_name?: string | null;
+  user_id: string;
+  cashier_name: string;
+  opening_cash: number;
+  expected_cash: number | null;
+  closing_cash: number | null;
+  difference: number | null;
+  total_sales: number;
+  total_cash: number;
+  total_click: number;
+  total_debt: number;
+  sales_count: number;
+  note: string | null;
+  status: "open" | "closed";
+  opened_at: string;
+  closed_at: string | null;
+}
+
+export interface LocalSaleItem {
+  id: string;
+  product_id: string;
+  product_name: string;
+  category: string | null;
+  unit: string;
+  quantity: number;
+  sell_price: number;
+  cost_price: number;
+  total_price: number;
+  total_cost: number;
+}
+
+export interface LocalSale {
+  id: string;
+  branch_id: string | null;
+  warehouse_id: string | null;
+  customer_id: string | null;
+  customer_name?: string | null;
+  branch_name?: string | null;
+  warehouse_name?: string | null;
+  subtotal: number;
+  discount_amount: number;
+  total_sale: number;
+  total_cost: number;
+  profit: number;
+  amount_paid: number;
+  remaining_debt: number;
+  payment_method: "cash" | "click" | "split";
+  cash_paid: number;
+  click_paid: number;
+  status: "completed" | "rolled_back";
+  created_by: string;
+  cashier_name: string;
+  worker_id?: string | null;
+  device_id?: string | null;
+  shift_id: string | null;
+  note: string | null;
+  items: LocalSaleItem[];
+  created_at: string;
+  idempotency_key: string;
+}
+
+export interface LocalPayment {
+  id: string;
+  sale_id: string | null;
+  customer_id: string | null;
+  customer_name?: string | null;
+  branch_id: string | null;
+  shift_id: string | null;
+  amount: number;
+  method: "cash" | "click";
+  note: string | null;
+  created_by: string;
+  worker_id?: string | null;
+  worker_name?: string | null;
+  device_id?: string | null;
+  created_at: string;
+  idempotency_key: string;
+}
+
+export interface LocalPurchase {
+  id: string;
+  product_id: string;
+  product_name: string;
+  product_category?: string | null;
+  warehouse_id: string;
+  warehouse_name: string;
+  batch_id: string;
+  quantity: number;
+  cost_price: number;
+  total_cost: number;
+  note: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface LocalTransfer {
+  id: string;
+  from_warehouse_id: string;
+  to_warehouse_id: string;
+  from_name: string;
+  to_name: string;
+  total_quantity: number;
+  total_cost: number;
+  note: string | null;
+  items: Array<{ product_id: string; product_name: string; quantity: number; cost_price: number }>;
+  created_by: string;
+  created_at: string;
+}
+
+export interface LocalDamage {
+  id: string;
+  warehouse_id: string;
+  warehouse_name: string;
+  product_id: string;
+  product_name: string;
+  quantity: number;
+  cost_price: number;
+  total_cost: number;
+  reason: string;
+  note: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface LocalAuditLog {
+  id: string;
+  table_name: string;
+  record_id: string | null;
+  action: "INSERT" | "UPDATE" | "DELETE";
+  actor_id: string | null;
+  actor_name?: string | null;
+  changed_at: string;
+  old_data: Record<string, unknown> | null;
+  new_data: Record<string, unknown> | null;
+  changed_fields: string[] | null;
+}
+
+export interface LocalCustomerProductPrice {
+  key: string; // `${customer_id}__${product_id}`
+  customer_id: string;
+  product_id: string;
+  sell_price: number;
+  updated_at: string;
+}
+
+let dbPromise: Promise<IDBPDatabase> | null = null;
+let initPromise: Promise<void> | null = null;
+
+function openLocalDB() {
+  if (!dbPromise) {
+    dbPromise = openDB(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        Object.values(STORES).forEach((storeName) => {
+          if (!db.objectStoreNames.contains(storeName)) {
+            const keyPath =
+              storeName === STORES.meta || storeName === STORES.customer_prices
+                ? "key"
+                : storeName === STORES.overrides
+                  ? "product_id"
+                  : "id";
+            db.createObjectStore(storeName, { keyPath });
+          }
+        });
+      },
+    });
+  }
+  return dbPromise;
+}
+
+// ==================== REACTIVE LISTENERS ====================
+
+const changeListeners = new Set<(storeName?: string) => void>();
+export function subscribeLocalDB(fn: (storeName?: string) => void) {
+  changeListeners.add(fn);
+  return () => {
+    changeListeners.delete(fn);
+  };
+}
+function notifyChange(storeName?: string) {
+  changeListeners.forEach((fn) => {
+    try {
+      fn(storeName);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+// ==================== SEEDING & LEGACY CACHE MIGRATION ====================
+
+async function migrateFromLegacyCache(db: IDBPDatabase) {
+  try {
+    const legacyReq = indexedDB.open("savdopro-offline-v2", 1);
+    const legacyData = await new Promise<{
+      warehouses?: Array<{ id: string; name: string; type?: string; branch_id?: string | null }>;
+      customers?: Array<Record<string, unknown>>;
+      stocks?: Array<{ product_id: string; name: string; category?: string | null; total: number; minCost: number; totalValue: number }>;
+    }>((resolve) => {
+      legacyReq.onerror = () => resolve({});
+      legacyReq.onupgradeneeded = () => {
+        // Store didn't exist before; don't create anything empty
+        resolve({});
+      };
+      legacyReq.onsuccess = () => {
+        const ldb = legacyReq.result;
+        if (!ldb.objectStoreNames.contains("catalog-cache")) {
+          ldb.close();
+          resolve({});
+          return;
+        }
+        const tx = ldb.transaction("catalog-cache", "readonly");
+        const store = tx.objectStore("catalog-cache");
+        const reqAll = store.getAll();
+        reqAll.onsuccess = () => {
+          const all = (reqAll.result || []) as Array<{ key: string; data: unknown }>;
+          const out: {
+            warehouses?: Array<{ id: string; name: string; type?: string; branch_id?: string | null }>;
+            customers?: Array<Record<string, unknown>>;
+            stocks?: Array<{ product_id: string; name: string; category?: string | null; total: number; minCost: number; totalValue: number }>;
+          } = {};
+          for (const entry of all) {
+            if (entry.key === "warehouses" && Array.isArray(entry.data)) out.warehouses = entry.data;
+            if (entry.key === "customers" && Array.isArray(entry.data)) out.customers = entry.data;
+            if (entry.key.startsWith("stock_") && Array.isArray(entry.data)) {
+              out.stocks = [...(out.stocks ?? []), ...entry.data];
+            }
+          }
+          ldb.close();
+          resolve(out);
+        };
+        reqAll.onerror = () => {
+          ldb.close();
+          resolve({});
+        };
+      };
+    });
+
+    const now = new Date().toISOString();
+    if (legacyData.warehouses?.length) {
+      const seenBranches = new Set<string>();
+      for (const w of legacyData.warehouses) {
+        const bid = w.branch_id || "default-branch";
+        if (!seenBranches.has(bid)) {
+          seenBranches.add(bid);
+          await db.put(STORES.branches, {
+            id: bid,
+            name: w.name.replace(/\s*ombori$/i, "") || "Asosiy filial",
+            address: null,
+            created_at: now,
+            deleted_at: null,
+          } satisfies LocalBranch);
+        }
+        await db.put(STORES.warehouses, {
+          id: w.id,
+          name: w.name,
+          type: w.type === "main" ? "main" : "branch",
+          branch_id: w.branch_id ?? bid,
+          created_at: now,
+          deleted_at: null,
+        } satisfies LocalWarehouse);
+      }
+    }
+
+    if (legacyData.customers?.length) {
+      for (const c of legacyData.customers) {
+        if (!c.id || !c.name) continue;
+        await db.put(STORES.customers, {
+          id: String(c.id),
+          name: String(c.name),
+          phone: c.phone ? String(c.phone) : null,
+          address: c.address ? String(c.address) : null,
+          latitude: c.latitude != null ? Number(c.latitude) : null,
+          longitude: c.longitude != null ? Number(c.longitude) : null,
+          image_url: c.image_url ? String(c.image_url) : null,
+          branch_id: c.branch_id ? String(c.branch_id) : null,
+          balance: safeNumber(c.balance, 0),
+          opening_balance: safeNumber(c.opening_balance ?? c.balance, 0),
+          credit_limit: safeNumber(c.credit_limit, 0),
+          created_at: c.created_at ? String(c.created_at) : now,
+          deleted_at: null,
+        } satisfies LocalCustomer);
+      }
+    }
+
+    if (legacyData.stocks?.length) {
+      const defaultWh = legacyData.warehouses?.[0]?.id || "default-warehouse";
+      const markupMeta = await db.get(STORES.meta, "default_markup");
+      const markup = safeNumber(markupMeta?.value, 30);
+      for (const s of legacyData.stocks) {
+        const existing = await db.get(STORES.products, s.product_id);
+        const avgCost = s.total > 0 ? s.totalValue / s.total : s.minCost;
+        const estSell = Math.round(avgCost * (1 + markup / 100));
+        if (!existing) {
+          await db.put(STORES.products, {
+            id: s.product_id,
+            name: s.name,
+            category: s.category ?? null,
+            barcode: null,
+            unit: getProductUnit(s.name, s.category),
+            sell_price: estSell,
+            cost_price: Math.round(avgCost),
+            stock_qty: safeNumber(s.total, 0),
+            sold_qty: 0,
+            pinned: false,
+            in_chart: true,
+            created_at: now,
+            deleted_at: null,
+          } satisfies LocalProduct);
+        }
+        if (s.total > 0) {
+          await db.put(STORES.batches, {
+            id: `mig-${s.product_id}-${defaultWh}`,
+            product_id: s.product_id,
+            warehouse_id: defaultWh,
+            quantity: safeNumber(s.total, 0),
+            remaining: safeNumber(s.total, 0),
+            cost_price: safeNumber(avgCost, 0),
+            created_at: now,
+          } satisfies LocalBatch);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: fresh DB works cleanly
+  }
+}
+
+export async function ensureLocalDB(): Promise<IDBPDatabase> {
+  const db = await openLocalDB();
+  if (!initPromise) {
+    initPromise = (async () => {
+      const seeded = await db.get(STORES.meta, "seeded_v1");
+      if (!seeded) {
+        await db.put(STORES.meta, { key: "default_markup", value: 0 });
+        await migrateFromLegacyCache(db);
+        const whs = await db.getAll(STORES.warehouses);
+        const brs = await db.getAll(STORES.branches);
+        const now = new Date().toISOString();
+        if (brs.length === 0) {
+          await db.put(STORES.branches, {
+            id: "default-branch",
+            name: "Asosiy do'kon",
+            address: null,
+            created_at: now,
+            deleted_at: null,
+          } satisfies LocalBranch);
+        }
+        if (whs.length === 0) {
+          await db.put(STORES.warehouses, {
+            id: "default-warehouse",
+            name: "Asosiy ombor",
+            type: "branch",
+            branch_id: brs[0]?.id ?? "default-branch",
+            created_at: now,
+            deleted_at: null,
+          } satisfies LocalWarehouse);
+        }
+        await db.put(STORES.meta, { key: "seeded_v1", value: true, at: now });
+      }
+    })();
+  }
+  await initPromise;
+  return db;
+}
+
+// ==================== META HELPERS ====================
+
+export async function getLocalMeta<T = unknown>(key: string): Promise<T | undefined> {
+  const db = await ensureLocalDB();
+  const row = await db.get(STORES.meta, key);
+  return row?.value as T | undefined;
+}
+
+export async function setLocalMeta(key: string, value: unknown): Promise<void> {
+  const db = await ensureLocalDB();
+  await db.put(STORES.meta, { key, value, updated_at: new Date().toISOString() });
+  notifyChange(STORES.meta);
+}
+
+function stableShortId(prefix: string): string {
+  try {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) {
+      return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+    }
+  } catch {
+    // ignore
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function buildDefaultSyncConfig(): SyncNetworkConfig {
+  const devId =
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("savdopro_device_id") ||
+        (() => {
+          const id = stableShortId("dev");
+          try {
+            localStorage.setItem("savdopro_device_id", id);
+          } catch {
+            // ignore
+          }
+          return id;
+        })()
+      : stableShortId("dev");
+
+  return {
+    enabled: false,
+    mode: "server",
+    serverUrl: "",
+    networkCode: "savdopro-2026",
+    workerId: devId.replace("dev_", "w_"),
+    workerName: "Muzaffar",
+    workerRole: "boss",
+    branchLabel: "Asosiy",
+    deviceId: devId,
+    autoSync: true,
+    lastPushAt: null,
+    lastPullAt: null,
+    lastSyncError: null,
+  };
+}
+
+async function readSyncConfigInternal(db: IDBPDatabase): Promise<SyncNetworkConfig> {
+  const row = await db.get(STORES.meta, "sync_config");
+  const defaults = buildDefaultSyncConfig();
+  if (!row?.value || typeof row.value !== "object") {
+    return defaults;
+  }
+  const saved = row.value as Partial<SyncNetworkConfig>;
+  return {
+    ...defaults,
+    ...saved,
+    workerId: saved.workerId?.trim() || defaults.workerId,
+    workerName: saved.workerName?.trim() || defaults.workerName,
+    deviceId: saved.deviceId?.trim() || defaults.deviceId,
+  };
+}
+
+export async function getSyncNetworkConfig(): Promise<SyncNetworkConfig> {
+  const db = await ensureLocalDB();
+  return readSyncConfigInternal(db);
+}
+
+export async function saveSyncNetworkConfig(
+  patch: Partial<SyncNetworkConfig>
+): Promise<SyncNetworkConfig> {
+  const db = await ensureLocalDB();
+  const prev = await readSyncConfigInternal(db);
+  const next: SyncNetworkConfig = {
+    ...prev,
+    ...patch,
+    serverUrl: (patch.serverUrl !== undefined ? patch.serverUrl : prev.serverUrl).trim().replace(/\/+$/, ""),
+    networkCode: (patch.networkCode !== undefined ? patch.networkCode : prev.networkCode).trim() || "savdopro-2026",
+    workerName: (patch.workerName !== undefined ? patch.workerName : prev.workerName).trim() || prev.workerName,
+    workerId: (patch.workerId !== undefined ? patch.workerId : prev.workerId).trim() || prev.workerId,
+    branchLabel: (patch.branchLabel !== undefined ? patch.branchLabel : prev.branchLabel).trim() || "Asosiy",
+  };
+  await db.put(STORES.meta, {
+    key: "sync_config",
+    value: next,
+    updated_at: new Date().toISOString(),
+  });
+  notifyChange(STORES.meta);
+  return next;
+}
+
+// ==================== AUDIT HELPER ====================
+
+async function logAudit(
+  db: IDBPDatabase,
+  table_name: string,
+  record_id: string | null,
+  action: "INSERT" | "UPDATE" | "DELETE",
+  old_data: Record<string, unknown> | null,
+  new_data: Record<string, unknown> | null,
+  actor_id = "local-owner",
+  actor_name = "Muzaffar"
+) {
+  const changed_fields =
+    old_data && new_data
+      ? Object.keys(new_data).filter((k) => JSON.stringify(old_data[k]) !== JSON.stringify(new_data[k]))
+      : new_data
+        ? Object.keys(new_data)
+        : null;
+  await db.put(STORES.audit_logs, {
+    id: newIdempotencyKey(),
+    table_name,
+    record_id,
+    action,
+    actor_id,
+    actor_name,
+    changed_at: new Date().toISOString(),
+    old_data,
+    new_data,
+    changed_fields,
+  } satisfies LocalAuditLog);
+}
+
+// ==================== BRANCHES & WAREHOUSES ====================
+
+export async function listLocalBranches(): Promise<LocalBranch[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.branches)) as LocalBranch[];
+  return all.filter((b) => !b.deleted_at).sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+export async function createLocalBranch(name: string, address?: string | null): Promise<LocalBranch> {
+  const db = await ensureLocalDB();
+  const now = new Date().toISOString();
+  const branch: LocalBranch = {
+    id: newIdempotencyKey(),
+    name: name.trim(),
+    address: address?.trim() || null,
+    created_at: now,
+    deleted_at: null,
+  };
+  await db.put(STORES.branches, branch);
+  const warehouse: LocalWarehouse = {
+    id: newIdempotencyKey(),
+    name: `${branch.name} ombori`,
+    type: "branch",
+    branch_id: branch.id,
+    created_at: now,
+    deleted_at: null,
+  };
+  await db.put(STORES.warehouses, warehouse);
+  await logAudit(db, "branches", branch.id, "INSERT", null, branch as unknown as Record<string, unknown>);
+  notifyChange(STORES.branches);
+  notifyChange(STORES.warehouses);
+  return branch;
+}
+
+export async function updateLocalBranch(id: string, name: string, address?: string | null): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.branches, id)) as LocalBranch | undefined;
+  if (!prev) throw new Error("Filial topilmadi");
+  const next: LocalBranch = { ...prev, name: name.trim(), address: address?.trim() || null };
+  await db.put(STORES.branches, next);
+  await logAudit(db, "branches", id, "UPDATE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.branches);
+}
+
+export async function deleteLocalBranch(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.branches, id)) as LocalBranch | undefined;
+  if (!prev) return;
+  const next = { ...prev, deleted_at: new Date().toISOString() };
+  await db.put(STORES.branches, next);
+  await logAudit(db, "branches", id, "DELETE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.branches);
+}
+
+export async function listLocalWarehouses(): Promise<LocalWarehouse[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.warehouses)) as LocalWarehouse[];
+  const branches = await listLocalBranches();
+  const bMap = new Map(branches.map((b) => [b.id, b.name]));
+  return all
+    .filter((w) => !w.deleted_at)
+    .map((w) => ({
+      ...w,
+      branches: w.branch_id ? { name: bMap.get(w.branch_id) ?? "—" } : null,
+    }))
+    .sort((a, b) => {
+      if (a.type !== b.type) return a.type === "branch" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+export async function createLocalWarehouse(name: string, type: "main" | "branch", branchId: string | null): Promise<LocalWarehouse> {
+  const db = await ensureLocalDB();
+  const w: LocalWarehouse = {
+    id: newIdempotencyKey(),
+    name: name.trim(),
+    type,
+    branch_id: type === "branch" ? branchId : null,
+    created_at: new Date().toISOString(),
+    deleted_at: null,
+  };
+  await db.put(STORES.warehouses, w);
+  notifyChange(STORES.warehouses);
+  return w;
+}
+
+export async function deleteLocalWarehouse(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.warehouses, id)) as LocalWarehouse | undefined;
+  if (!prev) return;
+  await db.put(STORES.warehouses, { ...prev, deleted_at: new Date().toISOString() });
+  notifyChange(STORES.warehouses);
+}
+
+// ==================== PRICELIST & PRODUCTS ====================
+
+export async function getLocalPricelist(): Promise<{ defaultMarkup: number; overrides: Record<string, { markup?: number; price?: number }> }> {
+  const db = await ensureLocalDB();
+  const mRow = await db.get(STORES.meta, "default_markup");
+  const defaultMarkup = safeNumber(mRow?.value, 0);
+  const ovs = (await db.getAll(STORES.overrides)) as LocalPricelistOverride[];
+  const overrides: Record<string, { markup?: number; price?: number }> = {};
+  for (const o of ovs) {
+    overrides[o.product_id] = { markup: o.markup, price: o.price };
+  }
+  return { defaultMarkup, overrides };
+}
+
+export async function setLocalDefaultMarkup(markup: number): Promise<void> {
+  await setLocalMeta("default_markup", safeNumber(markup, 0));
+  notifyChange(STORES.overrides);
+}
+
+export async function upsertLocalOverride(productId: string, ov: { markup?: number; price?: number }): Promise<void> {
+  const db = await ensureLocalDB();
+  const entry: LocalPricelistOverride = {
+    product_id: productId,
+    markup: ov.markup,
+    price: ov.price,
+    updated_at: new Date().toISOString(),
+  };
+  await db.put(STORES.overrides, entry);
+  // Sync universal sell_price on product directly too if explicit price given
+  if (ov.price !== undefined) {
+    const prod = (await db.get(STORES.products, productId)) as LocalProduct | undefined;
+    if (prod) {
+      await db.put(STORES.products, { ...prod, sell_price: roundMoney(ov.price) });
+      notifyChange(STORES.products);
+    }
+  }
+  notifyChange(STORES.overrides);
+}
+
+export async function deleteLocalOverride(productId: string): Promise<void> {
+  const db = await ensureLocalDB();
+  await db.delete(STORES.overrides, productId);
+  notifyChange(STORES.overrides);
+}
+
+export async function deleteAllLocalOverrides(): Promise<void> {
+  const db = await ensureLocalDB();
+  await db.clear(STORES.overrides);
+  notifyChange(STORES.overrides);
+}
+
+/**
+ * Mahsulotlarning qo'lda qotirilgan ketma-ketligi.
+ * Sotuv soni (sold_qty) ortgani bilan joyi aslo o'zgarib ketmaydi!
+ */
+export function compareProductsOrder(
+  a: { pinned?: boolean; sort_order?: number; created_at?: string; name: string },
+  b: { pinned?: boolean; sort_order?: number; created_at?: string; name: string }
+): number {
+  const aHas = typeof a.sort_order === "number" && Number.isFinite(a.sort_order);
+  const bHas = typeof b.sort_order === "number" && Number.isFinite(b.sort_order);
+  if (aHas && bHas && a.sort_order !== b.sort_order) {
+    return a.sort_order! - b.sort_order!;
+  }
+  if (aHas !== bHas) return aHas ? -1 : 1;
+  if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+  const cmpName = a.name.localeCompare(b.name, "uz", { numeric: true });
+  if (cmpName !== 0) return cmpName;
+  return (a.created_at ?? "").localeCompare(b.created_at ?? "");
+}
+
+export async function listLocalProducts(): Promise<LocalProduct[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.products)) as LocalProduct[];
+  return all.filter((p) => !p.deleted_at).sort(compareProductsOrder);
+}
+
+export async function createLocalProduct(input: {
+  name: string;
+  category?: string | null;
+  barcode?: string | null;
+  unit?: string | null;
+  sell_price?: number;
+  cost_price?: number;
+  pinned?: boolean;
+  in_chart?: boolean;
+  sort_order?: number;
+  initial_stock?: number;
+  warehouse_id?: string;
+}): Promise<LocalProduct> {
+  const db = await ensureLocalDB();
+  const now = new Date().toISOString();
+  const name = input.name.trim();
+  if (!name) throw new Error("Mahsulot nomi bo'sh bo'lmasligi kerak");
+
+  const existing = (await db.getAll(STORES.products)) as LocalProduct[];
+  const maxOrder = existing.reduce(
+    (mx, p) => (typeof p.sort_order === "number" && p.sort_order > mx ? p.sort_order : mx),
+    existing.filter((p) => !p.deleted_at).length
+  );
+
+  const sellPrice = Math.max(0, roundMoney(input.sell_price ?? 0));
+  const costPrice = Math.max(0, roundMoney(input.cost_price ?? 0));
+  const initialStock = safeNumber(input.initial_stock, 0);
+
+  const prod: LocalProduct = {
+    id: newIdempotencyKey(),
+    name,
+    category: input.category?.trim() || null,
+    barcode: input.barcode?.trim() || null,
+    unit: input.unit?.trim() || getProductUnit(name, input.category),
+    sell_price: sellPrice,
+    cost_price: costPrice,
+    stock_qty: initialStock,
+    sold_qty: 0,
+    pinned: input.pinned ?? true, // New user-created products default pinned for quick access
+    in_chart: input.in_chart ?? true,
+    sort_order: typeof input.sort_order === "number" ? input.sort_order : maxOrder + 1,
+    created_at: now,
+    deleted_at: null,
+  };
+  await db.put(STORES.products, prod);
+  if (sellPrice >= 0) {
+    await db.put(STORES.overrides, {
+      product_id: prod.id,
+      price: sellPrice,
+      updated_at: now,
+    } satisfies LocalPricelistOverride);
+  }
+  if (initialStock > 0) {
+    const whs = await listLocalWarehouses();
+    const whId = input.warehouse_id || whs[0]?.id || "default-warehouse";
+    await db.put(STORES.batches, {
+      id: newIdempotencyKey(),
+      product_id: prod.id,
+      warehouse_id: whId,
+      quantity: initialStock,
+      remaining: initialStock,
+      cost_price: costPrice,
+      created_at: now,
+    } satisfies LocalBatch);
+  }
+  await logAudit(db, "products", prod.id, "INSERT", null, prod as unknown as Record<string, unknown>);
+  notifyChange(STORES.products);
+  notifyChange(STORES.overrides);
+  return prod;
+}
+
+export async function updateLocalProduct(
+  id: string,
+  patch: Partial<Omit<LocalProduct, "id" | "created_at">>
+): Promise<LocalProduct> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.products, id)) as LocalProduct | undefined;
+  if (!prev) throw new Error("Mahsulot topilmadi");
+  const next: LocalProduct = {
+    ...prev,
+    ...patch,
+    name: patch.name !== undefined ? patch.name.trim() : prev.name,
+    category: patch.category !== undefined ? (patch.category?.trim() || null) : prev.category,
+    barcode: patch.barcode !== undefined ? (patch.barcode?.trim() || null) : prev.barcode,
+    unit: patch.unit !== undefined ? (patch.unit?.trim() || null) : prev.unit,
+    sell_price: patch.sell_price !== undefined ? Math.max(0, roundMoney(patch.sell_price)) : prev.sell_price,
+    cost_price: patch.cost_price !== undefined ? Math.max(0, roundMoney(patch.cost_price)) : prev.cost_price,
+  };
+  await db.put(STORES.products, next);
+  if (patch.sell_price !== undefined) {
+    await db.put(STORES.overrides, {
+      product_id: id,
+      price: next.sell_price,
+      updated_at: new Date().toISOString(),
+    } satisfies LocalPricelistOverride);
+    notifyChange(STORES.overrides);
+  }
+  await logAudit(db, "products", id, "UPDATE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.products);
+  return next;
+}
+
+export async function deleteLocalProduct(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.products, id)) as LocalProduct | undefined;
+  if (!prev) return;
+  const next: LocalProduct = { ...prev, deleted_at: new Date().toISOString() };
+  await db.put(STORES.products, next);
+  await logAudit(db, "products", id, "DELETE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.products);
+}
+
+/**
+ * Mahsulotlar ketma-ketligini doimiy qotirish (Reorder) —
+ * mavjud sotuvlar, mijozlar va narxlarga mutlaqo tegmasdan tartib raqamini yozadi.
+ */
+export async function reorderLocalProducts(orderedIds: string[]): Promise<void> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.products)) as LocalProduct[];
+  const byId = new Map(all.filter((p) => !p.deleted_at).map((p) => [p.id, p]));
+  const finalIds: string[] = [];
+  const seen = new Set<string>();
+
+  for (const id of orderedIds) {
+    if (byId.has(id) && !seen.has(id)) {
+      seen.add(id);
+      finalIds.push(id);
+    }
+  }
+  const leftovers = Array.from(byId.values())
+    .filter((p) => !seen.has(p.id))
+    .sort(compareProductsOrder);
+  for (const p of leftovers) {
+    finalIds.push(p.id);
+  }
+
+  for (let i = 0; i < finalIds.length; i++) {
+    const prod = byId.get(finalIds[i]);
+    if (!prod) continue;
+    const nextOrder = i + 1;
+    if (prod.sort_order !== nextOrder) {
+      await db.put(STORES.products, { ...prod, sort_order: nextOrder });
+    }
+  }
+
+  await logAudit(db, "products", null, "UPDATE", null, {
+    reordered_count: finalIds.length,
+    order_preview: finalIds.slice(0, 10),
+  });
+  notifyChange(STORES.products);
+}
+
+/**
+ * Ko'p mahsulotlar narxini bitta jadvaldan tezkor yangilash (Batch Price Update).
+ */
+export async function batchUpdateLocalPrices(
+  updates: Array<{ id: string; sell_price: number; cost_price?: number }>
+): Promise<number> {
+  if (!updates.length) return 0;
+  const db = await ensureLocalDB();
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  for (const u of updates) {
+    const prev = (await db.get(STORES.products, u.id)) as LocalProduct | undefined;
+    if (!prev || prev.deleted_at) continue;
+    const nextSell = Math.max(0, roundMoney(u.sell_price));
+    const nextCost =
+      u.cost_price !== undefined ? Math.max(0, roundMoney(u.cost_price)) : prev.cost_price;
+
+    if (prev.sell_price === nextSell && prev.cost_price === nextCost) continue;
+    await db.put(STORES.products, {
+      ...prev,
+      sell_price: nextSell,
+      cost_price: nextCost,
+    });
+    await db.put(STORES.overrides, {
+      product_id: prev.id,
+      price: nextSell,
+      updated_at: now,
+    } satisfies LocalPricelistOverride);
+    updatedCount += 1;
+  }
+
+  if (updatedCount > 0) {
+    await logAudit(db, "products", null, "UPDATE", null, {
+      batch_price_updates: updatedCount,
+    });
+    notifyChange(STORES.products);
+    notifyChange(STORES.overrides);
+  }
+  return updatedCount;
+}
+
+/**
+ * Returns ALL active products for POS — NEVER hides products with 0 stock!
+ * Shows true FIFO batch totals where batches exist, plus unlimited custom selling prices.
+ */
+export async function getPOSCatalog(warehouseId?: string): Promise<
+  Array<{
+    product_id: string;
+    name: string;
+    category: string | null;
+    barcode: string | null;
+    unit: string | null;
+    total: number;
+    sold_qty: number;
+    minCost: number;
+    totalValue: number;
+    sell_price: number;
+    pinned: boolean;
+    in_chart: boolean;
+    sort_order?: number;
+    created_at?: string;
+  }>
+> {
+  const db = await ensureLocalDB();
+  const [products, batches, pricelist] = await Promise.all([
+    listLocalProducts(),
+    db.getAll(STORES.batches) as Promise<LocalBatch[]>,
+    getLocalPricelist(),
+  ]);
+
+  const whBatches = warehouseId ? batches.filter((b) => b.warehouse_id === warehouseId) : batches;
+  const batchMap = new Map<string, { total: number; totalValue: number; minCost: number }>();
+  for (const b of whBatches) {
+    if (b.remaining <= 0) continue;
+    const ex = batchMap.get(b.product_id);
+    if (ex) {
+      ex.total += b.remaining;
+      ex.totalValue += b.remaining * b.cost_price;
+    } else {
+      batchMap.set(b.product_id, {
+        total: b.remaining,
+        totalValue: b.remaining * b.cost_price,
+        minCost: b.cost_price,
+      });
+    }
+  }
+
+  return products.map((p) => {
+    const bm = batchMap.get(p.id);
+    const total = bm ? bm.total : p.stock_qty;
+    const minCost = bm ? bm.minCost : p.cost_price;
+    const totalValue = bm ? bm.totalValue : total > 0 ? total * p.cost_price : 0;
+    const ov = pricelist.overrides[p.id];
+    const sellPrice =
+      ov?.price !== undefined
+        ? roundMoney(ov.price)
+        : p.sell_price > 0
+          ? p.sell_price
+          : Math.round((bm && bm.total > 0 ? bm.totalValue / bm.total : minCost) * (1 + (ov?.markup ?? pricelist.defaultMarkup) / 100));
+
+    return {
+      product_id: p.id,
+      name: p.name,
+      category: p.category,
+      barcode: p.barcode,
+      unit: p.unit,
+      total,
+      sold_qty: p.sold_qty ?? 0,
+      minCost,
+      totalValue,
+      sell_price: sellPrice,
+      pinned: !!p.pinned,
+      in_chart: p.in_chart ?? true,
+      sort_order: p.sort_order,
+      created_at: p.created_at,
+    };
+  });
+}
+
+export async function listLocalBatches(warehouseId?: string) {
+  const db = await ensureLocalDB();
+  const [batches, products, warehouses] = await Promise.all([
+    db.getAll(STORES.batches) as Promise<LocalBatch[]>,
+    listLocalProducts(),
+    listLocalWarehouses(),
+  ]);
+  const pMap = new Map(products.map((p) => [p.id, p]));
+  const wMap = new Map(warehouses.map((w) => [w.id, w]));
+  return batches
+    .filter((b) => b.remaining > 0 && (!warehouseId || warehouseId === "all" || b.warehouse_id === warehouseId))
+    .map((b) => {
+      const pr = pMap.get(b.product_id);
+      const wh = wMap.get(b.warehouse_id);
+      return {
+        ...b,
+        products: pr ? { name: pr.name, category: pr.category, unit: pr.unit } : null,
+        warehouses: wh ? { name: wh.name } : null,
+      };
+    })
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+// ==================== CUSTOMER PRODUCT LAST PRICES ====================
+
+export async function getCustomerLastPrice(customerId: string, productId: string): Promise<number | null> {
+  if (!customerId || customerId === "walkin" || !productId) return null;
+  const db = await ensureLocalDB();
+  const row = (await db.get(STORES.customer_prices, `${customerId}__${productId}`)) as LocalCustomerProductPrice | undefined;
+  return row ? row.sell_price : null;
+}
+
+export async function getAllCustomerLastPrices(customerId: string): Promise<Record<string, number>> {
+  if (!customerId || customerId === "walkin") return {};
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.customer_prices)) as LocalCustomerProductPrice[];
+  const out: Record<string, number> = {};
+  for (const r of all) {
+    if (r.customer_id === customerId) out[r.product_id] = r.sell_price;
+  }
+  return out;
+}
+
+// ==================== CUSTOMERS ====================
+
+export async function listLocalCustomers(): Promise<LocalCustomer[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.customers)) as LocalCustomer[];
+  return all
+    .filter((c) => !c.deleted_at)
+    .sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      return a.name.localeCompare(b.name, "uz", { numeric: true });
+    });
+}
+
+export async function getLocalCustomer(id: string): Promise<LocalCustomer | null> {
+  const db = await ensureLocalDB();
+  const c = (await db.get(STORES.customers, id)) as LocalCustomer | undefined;
+  return c && !c.deleted_at ? c : null;
+}
+
+export async function createLocalCustomer(input: {
+  name: string;
+  phone?: string | null;
+  address?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  image_url?: string | null;
+  branch_id?: string | null;
+  opening_balance?: number;
+  credit_limit?: number;
+}): Promise<LocalCustomer> {
+  const db = await ensureLocalDB();
+  const syncCfg = await readSyncConfigInternal(db);
+  const name = input.name.trim();
+  if (!name) throw new Error("Mijoz ismi kiritilmadi");
+  const op = safeNumber(input.opening_balance, 0);
+  const cust: LocalCustomer = {
+    id: newIdempotencyKey(),
+    name,
+    phone: input.phone?.trim() || null,
+    address: input.address?.trim() || null,
+    latitude: input.latitude ?? null,
+    longitude: input.longitude ?? null,
+    image_url: input.image_url ?? null,
+    branch_id: input.branch_id ?? null,
+    balance: op,
+    opening_balance: op,
+    credit_limit: Math.max(0, safeNumber(input.credit_limit, 0)),
+    created_by: syncCfg.workerId,
+    worker_name: syncCfg.workerName,
+    created_at: new Date().toISOString(),
+    deleted_at: null,
+  };
+  await db.put(STORES.customers, cust);
+  await logAudit(db, "customers", cust.id, "INSERT", null, cust as unknown as Record<string, unknown>, syncCfg.workerId, syncCfg.workerName);
+  notifyChange(STORES.customers);
+  return cust;
+}
+
+export async function updateLocalCustomer(
+  id: string,
+  patch: Partial<Omit<LocalCustomer, "id" | "created_at">>
+): Promise<LocalCustomer> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.customers, id)) as LocalCustomer | undefined;
+  if (!prev) throw new Error("Mijoz topilmadi");
+  const next: LocalCustomer = {
+    ...prev,
+    ...patch,
+    name: patch.name !== undefined ? patch.name.trim() : prev.name,
+  };
+  await db.put(STORES.customers, next);
+  await recalcCustomerBalance(id, db);
+  const fresh = (await db.get(STORES.customers, id)) as LocalCustomer;
+  await logAudit(db, "customers", id, "UPDATE", prev as unknown as Record<string, unknown>, fresh as unknown as Record<string, unknown>);
+  notifyChange(STORES.customers);
+  return fresh;
+}
+
+export async function deleteLocalCustomer(id: string): Promise<"deleted" | "archived"> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.customers, id)) as LocalCustomer | undefined;
+  if (!prev) return "deleted";
+  const allSales = (await db.getAll(STORES.sales)) as LocalSale[];
+  const hasSales = allSales.some((s) => s.customer_id === id);
+  if (hasSales) {
+    await db.put(STORES.customers, { ...prev, deleted_at: new Date().toISOString() });
+    await logAudit(db, "customers", id, "DELETE", prev as unknown as Record<string, unknown>, null);
+    notifyChange(STORES.customers);
+    return "archived";
+  }
+  await db.delete(STORES.customers, id);
+  await logAudit(db, "customers", id, "DELETE", prev as unknown as Record<string, unknown>, null);
+  notifyChange(STORES.customers);
+  return "deleted";
+}
+
+export async function recalcCustomerBalance(customerId: string, existingDb?: IDBPDatabase): Promise<number> {
+  const db = existingDb ?? (await ensureLocalDB());
+  const cust = (await db.get(STORES.customers, customerId)) as LocalCustomer | undefined;
+  if (!cust) return 0;
+
+  const [allSales, allPayments] = await Promise.all([
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+  ]);
+
+  const completedSales = allSales.filter((s) => s.customer_id === customerId && s.status === "completed");
+  const debtOnlyPayments = allPayments.filter((p) => p.customer_id === customerId && !p.sale_id);
+
+  const newBal = computeCustomerBalance({
+    opening_balance: cust.opening_balance,
+    completedSales,
+    debtOnlyPayments,
+  });
+
+  if (cust.balance !== newBal) {
+    await db.put(STORES.customers, { ...cust, balance: newBal });
+    notifyChange(STORES.customers);
+  }
+  return newBal;
+}
+
+// ==================== SHIFTS (SMENA) ====================
+
+export async function listLocalShifts(): Promise<LocalShift[]> {
+  const db = await ensureLocalDB();
+  const [shifts, whs, brs] = await Promise.all([
+    db.getAll(STORES.shifts) as Promise<LocalShift[]>,
+    listLocalWarehouses(),
+    listLocalBranches(),
+  ]);
+  const wMap = new Map(whs.map((w) => [w.id, w.name]));
+  const bMap = new Map(brs.map((b) => [b.id, b.name]));
+  return shifts
+    .map((s) => ({
+      ...s,
+      warehouses: s.warehouse_id ? { name: wMap.get(s.warehouse_id) ?? s.warehouse_name ?? "—" } : null,
+      branches: s.branch_id ? { name: bMap.get(s.branch_id) ?? s.branch_name ?? "—" } : null,
+    }))
+    .sort((a, b) => b.opened_at.localeCompare(a.opened_at));
+}
+
+export async function getLocalOpenShifts(): Promise<LocalShift[]> {
+  const all = await listLocalShifts();
+  return all.filter((s) => s.status === "open");
+}
+
+export async function getLocalActiveShift(warehouseId?: string): Promise<LocalShift | null> {
+  const open = await getLocalOpenShifts();
+  if (warehouseId) return open.find((s) => s.warehouse_id === warehouseId) ?? open[0] ?? null;
+  return open[0] ?? null;
+}
+
+export async function computeShiftLiveStats(shiftId: string, existingDb?: IDBPDatabase) {
+  const db = existingDb ?? (await ensureLocalDB());
+  const [allSales, allPayments] = await Promise.all([
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+  ]);
+  const sales = allSales.filter((s) => s.shift_id === shiftId && s.status === "completed");
+  const debtPays = allPayments.filter((p) => p.shift_id === shiftId && !p.sale_id);
+
+  const cashFromSales = sales.reduce((acc, s) => acc + safeNumber(s.cash_paid, s.payment_method === "cash" ? s.amount_paid : 0), 0);
+  const clickFromSales = sales.reduce((acc, s) => acc + safeNumber(s.click_paid, s.payment_method === "click" ? s.amount_paid : 0), 0);
+  const cashFromDebt = debtPays.filter((p) => p.method === "cash").reduce((acc, p) => acc + safeNumber(p.amount, 0), 0);
+  const clickFromDebt = debtPays.filter((p) => p.method === "click").reduce((acc, p) => acc + safeNumber(p.amount, 0), 0);
+
+  return {
+    count: sales.length,
+    sales: sales.reduce((acc, s) => acc + safeNumber(s.total_sale, 0), 0),
+    cash: cashFromSales + cashFromDebt,
+    click: clickFromSales + clickFromDebt,
+    debt: sales.reduce((acc, s) => acc + safeNumber(s.remaining_debt, 0), 0),
+  };
+}
+
+export async function recalcShiftStats(shiftId: string | null, existingDb?: IDBPDatabase): Promise<void> {
+  if (!shiftId) return;
+  const db = existingDb ?? (await ensureLocalDB());
+  const sh = (await db.get(STORES.shifts, shiftId)) as LocalShift | undefined;
+  if (!sh) return;
+  const stats = await computeShiftLiveStats(shiftId, db);
+  const expected = safeNumber(sh.opening_cash, 0) + stats.cash;
+  const updated: LocalShift = {
+    ...sh,
+    sales_count: stats.count,
+    total_sales: stats.sales,
+    total_cash: stats.cash,
+    total_click: stats.click,
+    total_debt: stats.debt,
+    expected_cash: expected,
+    difference: sh.closing_cash !== null ? sh.closing_cash - expected : sh.difference,
+  };
+  await db.put(STORES.shifts, updated);
+  notifyChange(STORES.shifts);
+}
+
+export async function openLocalShift(input: {
+  warehouse_id: string;
+  branch_id?: string | null;
+  opening_cash?: number;
+  cashier_name?: string;
+  user_id?: string;
+}): Promise<LocalShift> {
+  const db = await ensureLocalDB();
+  const whs = await listLocalWarehouses();
+  const wh = whs.find((w) => w.id === input.warehouse_id) ?? whs[0];
+  const brs = await listLocalBranches();
+  const br = brs.find((b) => b.id === (input.branch_id ?? wh?.branch_id)) ?? brs[0];
+  const sh: LocalShift = {
+    id: newIdempotencyKey(),
+    branch_id: br?.id ?? null,
+    warehouse_id: wh?.id ?? input.warehouse_id,
+    warehouse_name: wh?.name ?? "Asosiy ombor",
+    branch_name: br?.name ?? "Asosiy do'kon",
+    user_id: input.user_id ?? "local-owner",
+    cashier_name: input.cashier_name ?? "Muzaffar",
+    opening_cash: Math.max(0, roundMoney(input.opening_cash ?? 0)),
+    expected_cash: Math.max(0, roundMoney(input.opening_cash ?? 0)),
+    closing_cash: null,
+    difference: null,
+    total_sales: 0,
+    total_cash: 0,
+    total_click: 0,
+    total_debt: 0,
+    sales_count: 0,
+    note: null,
+    status: "open",
+    opened_at: new Date().toISOString(),
+    closed_at: null,
+  };
+  await db.put(STORES.shifts, sh);
+  notifyChange(STORES.shifts);
+  return sh;
+}
+
+export async function closeLocalShift(shiftId: string, closingCash: number, note?: string | null): Promise<LocalShift> {
+  const db = await ensureLocalDB();
+  const sh = (await db.get(STORES.shifts, shiftId)) as LocalShift | undefined;
+  if (!sh) throw new Error("Smena topilmadi");
+  const stats = await computeShiftLiveStats(shiftId, db);
+  const expected = safeNumber(sh.opening_cash, 0) + stats.cash;
+  const closed: LocalShift = {
+    ...sh,
+    status: "closed",
+    closed_at: new Date().toISOString(),
+    closing_cash: roundMoney(closingCash),
+    expected_cash: expected,
+    difference: roundMoney(closingCash) - expected,
+    total_sales: stats.sales,
+    total_cash: stats.cash,
+    total_click: stats.click,
+    total_debt: stats.debt,
+    sales_count: stats.count,
+    note: note?.trim() || null,
+  };
+  await db.put(STORES.shifts, closed);
+  notifyChange(STORES.shifts);
+  return closed;
+}
+
+export async function deleteLocalShift(shiftId: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.shifts, shiftId)) as LocalShift | undefined;
+  await db.delete(STORES.shifts, shiftId);
+  await logAudit(db, "shifts", shiftId, "DELETE", prev as unknown as Record<string, unknown>, null);
+  notifyChange(STORES.shifts);
+}
+
+// ==================== SALES (CHEKSLIZ ERKIN SAVDO) ====================
+
+export interface ProcessLocalSaleInput {
+  branch_id?: string | null;
+  warehouse_id: string;
+  customer_id: string | null; // null means walk-in customer (allowed freely!)
+  items: Array<{
+    product_id: string;
+    quantity: number;
+    sell_price: number;
+    total_price: number;
+  }>;
+  subtotal: number;
+  discount_amount: number;
+  total_sale: number;
+  amount_paid: number;
+  payment_method: "cash" | "click" | "split";
+  cash_paid: number;
+  click_paid: number;
+  remaining_debt: number;
+  user_id?: string;
+  cashier_name?: string;
+  note?: string | null;
+  idempotency_key: string;
+}
+
+async function consumeFifoOrFallback(
+  db: IDBPDatabase,
+  productId: string,
+  warehouseId: string,
+  quantity: number
+): Promise<{ costPricePerUnit: number; totalCost: number }> {
+  const prod = (await db.get(STORES.products, productId)) as LocalProduct | undefined;
+  const fallbackCost = safeNumber(prod?.cost_price, 0);
+  const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+  const matching = allBatches
+    .filter((b) => b.product_id === productId && b.warehouse_id === warehouseId && b.remaining > 0)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+  let remainingNeeded = quantity;
+  let totalCost = 0;
+
+  for (const b of matching) {
+    if (remainingNeeded <= 0) break;
+    const used = Math.min(b.remaining, remainingNeeded);
+    b.remaining = roundQty(b.remaining - used);
+    await db.put(STORES.batches, b);
+    totalCost += used * b.cost_price;
+    remainingNeeded = roundQty(remainingNeeded - used);
+  }
+
+  // Unlimited freedom: any quantity beyond available batches uses fallback cost cleanly without error!
+  if (remainingNeeded > 0) {
+    totalCost += remainingNeeded * fallbackCost;
+  }
+
+  totalCost = Math.round(totalCost);
+  const costPricePerUnit = quantity > 0 ? roundMoney(totalCost / quantity) : fallbackCost;
+
+  if (prod) {
+    await db.put(STORES.products, {
+      ...prod,
+      stock_qty: roundQty(prod.stock_qty - quantity), // Allows negative cleanly!
+      sold_qty: roundQty((prod.sold_qty ?? 0) + quantity),
+    });
+  }
+
+  return { costPricePerUnit, totalCost };
+}
+
+export async function processLocalSale(input: ProcessLocalSaleInput): Promise<LocalSale> {
+  const db = await ensureLocalDB();
+
+  // Idempotency protection — never double charge!
+  const existingSales = (await db.getAll(STORES.sales)) as LocalSale[];
+  const dup = existingSales.find((s) => s.idempotency_key === input.idempotency_key);
+  if (dup) return dup;
+
+  if (!input.items.length) throw new Error("Savat bo'sh");
+  if (!input.customer_id || input.customer_id === "walkin") {
+    throw new Error("Mijoz tanlanishi shart! Mijozsiz sotuv mumkin emas.");
+  }
+
+  const [whs, brs, cust, activeShift, syncCfg] = await Promise.all([
+    listLocalWarehouses(),
+    listLocalBranches(),
+    getLocalCustomer(input.customer_id),
+    getLocalActiveShift(input.warehouse_id),
+    readSyncConfigInternal(db),
+  ]);
+  if (!cust) {
+    throw new Error("Tanlangan mijoz topilmadi");
+  }
+
+  const wh = whs.find((w) => w.id === input.warehouse_id) ?? whs[0];
+  const br = brs.find((b) => b.id === (input.branch_id ?? wh?.branch_id)) ?? brs[0];
+  const now = new Date().toISOString();
+  const saleId = newIdempotencyKey();
+
+  const saleItems: LocalSaleItem[] = [];
+  let totalCost = 0;
+
+  for (const item of input.items) {
+    const qty = roundQty(item.quantity);
+    if (qty <= 0) continue;
+    const prod = (await db.get(STORES.products, item.product_id)) as LocalProduct | undefined;
+    const fifo = await consumeFifoOrFallback(db, item.product_id, wh?.id ?? input.warehouse_id, qty);
+    totalCost += fifo.totalCost;
+
+    saleItems.push({
+      id: newIdempotencyKey(),
+      product_id: item.product_id,
+      product_name: prod?.name ?? "Mahsulot",
+      category: prod?.category ?? null,
+      unit: prod?.unit || getProductUnit(prod?.name, prod?.category),
+      quantity: qty,
+      sell_price: roundMoney(item.sell_price),
+      cost_price: fifo.costPricePerUnit,
+      total_price: roundMoney(item.total_price),
+      total_cost: fifo.totalCost,
+    });
+
+    // Save last custom price per customer (helpful recall on next purchase!)
+    if (cust) {
+      await db.put(STORES.customer_prices, {
+        key: `${cust.id}__${item.product_id}`,
+        customer_id: cust.id,
+        product_id: item.product_id,
+        sell_price: roundMoney(item.sell_price),
+        updated_at: now,
+      } satisfies LocalCustomerProductPrice);
+    }
+  }
+
+  const totalSale = roundMoney(input.total_sale);
+  const amountPaid = roundMoney(input.amount_paid);
+  const remainingDebt = Math.max(0, roundMoney(totalSale - amountPaid));
+
+  const sale: LocalSale = {
+    id: saleId,
+    branch_id: br?.id ?? null,
+    warehouse_id: wh?.id ?? input.warehouse_id,
+    customer_id: cust?.id ?? null,
+    customer_name: cust?.name ?? null,
+    branch_name: br?.name ?? null,
+    warehouse_name: wh?.name ?? null,
+    subtotal: roundMoney(input.subtotal),
+    discount_amount: roundMoney(input.discount_amount),
+    total_sale: totalSale,
+    total_cost: totalCost,
+    profit: roundMoney(totalSale - totalCost),
+    amount_paid: amountPaid,
+    remaining_debt: remainingDebt,
+    payment_method: input.payment_method,
+    cash_paid: roundMoney(input.cash_paid),
+    click_paid: roundMoney(input.click_paid),
+    status: "completed",
+    created_by: syncCfg.workerId || input.user_id || "local-owner",
+    cashier_name: syncCfg.workerName || input.cashier_name || "Muzaffar",
+    worker_id: syncCfg.workerId,
+    device_id: syncCfg.deviceId,
+    shift_id: activeShift?.id ?? null,
+    note: input.note?.trim() || null,
+    items: saleItems,
+    created_at: now,
+    idempotency_key: input.idempotency_key,
+  };
+
+  await db.put(STORES.sales, sale);
+
+  // Record accurate payment rows (handles split cash + click cleanly!)
+  if (sale.cash_paid > 0) {
+    await db.put(STORES.payments, {
+      id: newIdempotencyKey(),
+      sale_id: sale.id,
+      customer_id: sale.customer_id,
+      customer_name: sale.customer_name,
+      branch_id: sale.branch_id,
+      shift_id: sale.shift_id,
+      amount: sale.cash_paid,
+      method: "cash",
+      note: null,
+      created_by: sale.created_by,
+      worker_id: syncCfg.workerId,
+      worker_name: syncCfg.workerName,
+      device_id: syncCfg.deviceId,
+      created_at: now,
+      idempotency_key: `${input.idempotency_key}-cash`,
+    } satisfies LocalPayment);
+  }
+  if (sale.click_paid > 0) {
+    await db.put(STORES.payments, {
+      id: newIdempotencyKey(),
+      sale_id: sale.id,
+      customer_id: sale.customer_id,
+      customer_name: sale.customer_name,
+      branch_id: sale.branch_id,
+      shift_id: sale.shift_id,
+      amount: sale.click_paid,
+      method: "click",
+      note: null,
+      created_by: sale.created_by,
+      worker_id: syncCfg.workerId,
+      worker_name: syncCfg.workerName,
+      device_id: syncCfg.deviceId,
+      created_at: now,
+      idempotency_key: `${input.idempotency_key}-click`,
+    } satisfies LocalPayment);
+  }
+
+  if (sale.customer_id) {
+    await recalcCustomerBalance(sale.customer_id, db);
+  }
+  if (sale.shift_id) {
+    await recalcShiftStats(sale.shift_id, db);
+  }
+
+  await logAudit(db, "sales", sale.id, "INSERT", null, sale as unknown as Record<string, unknown>, syncCfg.workerId, syncCfg.workerName);
+  notifyChange(STORES.sales);
+  notifyChange(STORES.payments);
+  notifyChange(STORES.products);
+  notifyChange(STORES.batches);
+  return sale;
+}
+
+export async function listLocalSales(opts?: {
+  fromTs?: number;
+  toTs?: number;
+  branchId?: string;
+  customerId?: string;
+  shiftId?: string;
+  workerId?: string;
+  includeRolledBack?: boolean;
+}) {
+  const db = await ensureLocalDB();
+  const [sales, customers, branches] = await Promise.all([
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+    db.getAll(STORES.branches) as Promise<LocalBranch[]>,
+  ]);
+  const cMap = new Map(customers.map((c) => [c.id, c]));
+  const bMap = new Map(branches.map((b) => [b.id, b]));
+
+  return sales
+    .filter((s) => {
+      if (!opts?.includeRolledBack && s.status === "rolled_back") return false;
+      const ms = new Date(s.created_at).getTime();
+      if (opts?.fromTs !== undefined && ms < opts.fromTs) return false;
+      if (opts?.toTs !== undefined && ms > opts.toTs) return false;
+      if (opts?.branchId && opts.branchId !== "all" && s.branch_id !== opts.branchId) return false;
+      if (opts?.customerId && s.customer_id !== opts.customerId) return false;
+      if (opts?.shiftId && s.shift_id !== opts.shiftId) return false;
+      if (opts?.workerId && opts.workerId !== "all") {
+        const sid = s.worker_id || s.created_by;
+        if (sid !== opts.workerId) return false;
+      }
+      return true;
+    })
+    .map((s) => {
+      const c = s.customer_id ? cMap.get(s.customer_id) : undefined;
+      const b = s.branch_id ? bMap.get(s.branch_id) : undefined;
+      return {
+        ...s,
+        customers: c ? { id: c.id, name: c.name, phone: c.phone, balance: c.balance } : s.customer_name ? { id: s.customer_id ?? "", name: s.customer_name, phone: null, balance: 0 } : null,
+        branches: b ? { name: b.name } : s.branch_name ? { name: s.branch_name } : null,
+        sale_items: s.items.map((it) => ({
+          ...it,
+          products: { name: it.product_name, category: it.category },
+        })),
+      };
+    })
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function getLocalSale(id: string) {
+  const db = await ensureLocalDB();
+  const sale = (await db.get(STORES.sales, id)) as LocalSale | undefined;
+  if (!sale) return null;
+  const [cust, wh, br] = await Promise.all([
+    sale.customer_id ? getLocalCustomer(sale.customer_id) : Promise.resolve(null),
+    sale.warehouse_id ? (db.get(STORES.warehouses, sale.warehouse_id) as Promise<LocalWarehouse | undefined>) : Promise.resolve(undefined),
+    sale.branch_id ? (db.get(STORES.branches, sale.branch_id) as Promise<LocalBranch | undefined>) : Promise.resolve(undefined),
+  ]);
+  return {
+    ...sale,
+    customers: cust ? { name: cust.name, phone: cust.phone } : sale.customer_name ? { name: sale.customer_name, phone: null } : null,
+    warehouses: wh ? { name: wh.name } : sale.warehouse_name ? { name: sale.warehouse_name } : null,
+    branches: br ? { name: br.name } : sale.branch_name ? { name: sale.branch_name } : null,
+  };
+}
+
+export async function updateLocalSalePayment(
+  saleId: string,
+  amountPaid: number,
+  paymentMethod: "cash" | "click",
+  customerId: string | null
+): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.sales, saleId)) as LocalSale | undefined;
+  if (!prev) throw new Error("Sotuv topilmadi");
+
+  const oldCustomerId = prev.customer_id;
+  const cust = customerId ? await getLocalCustomer(customerId) : null;
+  const paid = Math.max(0, roundMoney(amountPaid));
+  const rem = Math.max(0, roundMoney(prev.total_sale - paid));
+
+  const next: LocalSale = {
+    ...prev,
+    amount_paid: paid,
+    payment_method: paymentMethod,
+    cash_paid: paymentMethod === "cash" ? paid : 0,
+    click_paid: paymentMethod === "click" ? paid : 0,
+    remaining_debt: rem,
+    customer_id: cust?.id ?? null,
+    customer_name: cust?.name ?? null,
+  };
+  await db.put(STORES.sales, next);
+
+  // Replace sale-linked payment rows accurately
+  const allPays = (await db.getAll(STORES.payments)) as LocalPayment[];
+  for (const p of allPays) {
+    if (p.sale_id === saleId) await db.delete(STORES.payments, p.id);
+  }
+  if (paid > 0) {
+    await db.put(STORES.payments, {
+      id: newIdempotencyKey(),
+      sale_id: saleId,
+      customer_id: next.customer_id,
+      customer_name: next.customer_name,
+      branch_id: next.branch_id,
+      shift_id: next.shift_id,
+      amount: paid,
+      method: paymentMethod,
+      note: null,
+      created_by: next.created_by,
+      created_at: next.created_at,
+      idempotency_key: `upd-${saleId}-${Date.now()}`,
+    } satisfies LocalPayment);
+  }
+
+  if (oldCustomerId) await recalcCustomerBalance(oldCustomerId, db);
+  if (next.customer_id && next.customer_id !== oldCustomerId) await recalcCustomerBalance(next.customer_id, db);
+  if (next.shift_id) await recalcShiftStats(next.shift_id, db);
+
+  await logAudit(db, "sales", saleId, "UPDATE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.sales);
+  notifyChange(STORES.payments);
+}
+
+/**
+ * Mijoz biriktirilmagan eski sotuvlarni vaqt bo'yicha tartibda olish.
+ * Har bir sotuv alohida qator sifatida qaytariladi (birlashib ketmaydi).
+ */
+export async function listUnassignedLocalSales(): Promise<LocalSale[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.sales)) as LocalSale[];
+  return all
+    .filter((s) => s.status !== "rolled_back" && !s.customer_id)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/**
+ * Mavjud sotuvga mijoz biriktirish (to'lov summalari va bo'lib to'lashlarni buzmasdan!).
+ * Eski "Mijozsiz" sotuvlarni ajratish va har bir mijozga bog'lash uchun ishlatiladi.
+ */
+export async function assignLocalSaleCustomer(saleId: string, customerId: string): Promise<LocalSale> {
+  if (!customerId || customerId === "walkin") {
+    throw new Error("Haqiqiy mijozni tanlang");
+  }
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.sales, saleId)) as LocalSale | undefined;
+  if (!prev) throw new Error("Sotuv topilmadi");
+  if (prev.status === "rolled_back") throw new Error("Bekor qilingan sotuvni tahrirlab bo'lmaydi");
+
+  const cust = await getLocalCustomer(customerId);
+  if (!cust) throw new Error("Mijoz topilmadi");
+
+  const oldCustomerId = prev.customer_id;
+  const next: LocalSale = {
+    ...prev,
+    customer_id: cust.id,
+    customer_name: cust.name,
+  };
+  await db.put(STORES.sales, next);
+
+  const payments = (await db.getAll(STORES.payments)) as LocalPayment[];
+  for (const p of payments) {
+    if (p.sale_id === saleId) {
+      await db.put(STORES.payments, {
+        ...p,
+        customer_id: cust.id,
+        customer_name: cust.name,
+      });
+    }
+  }
+
+  const now = new Date().toISOString();
+  for (const it of next.items ?? []) {
+    if (it.sell_price > 0) {
+      await db.put(STORES.customer_prices, {
+        key: `${cust.id}__${it.product_id}`,
+        customer_id: cust.id,
+        product_id: it.product_id,
+        sell_price: it.sell_price,
+        updated_at: now,
+      } satisfies LocalCustomerProductPrice);
+    }
+  }
+
+  if (oldCustomerId && oldCustomerId !== cust.id) {
+    await recalcCustomerBalance(oldCustomerId, db);
+  }
+  await recalcCustomerBalance(cust.id, db);
+
+  await logAudit(
+    db,
+    "sales",
+    saleId,
+    "UPDATE",
+    prev as unknown as Record<string, unknown>,
+    next as unknown as Record<string, unknown>
+  );
+  notifyChange(STORES.sales);
+  notifyChange(STORES.payments);
+  notifyChange(STORES.customers);
+  notifyChange(STORES.customer_prices);
+  return next;
+}
+
+export async function updateLocalSaleItems(
+  saleId: string,
+  items: Array<{ product_id: string; quantity: number; sell_price: number }>
+): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.sales, saleId)) as LocalSale | undefined;
+  if (!prev) throw new Error("Sotuv topilmadi");
+
+  // Restore previous product stock/sold stats
+  for (const oldItem of prev.items) {
+    const prod = (await db.get(STORES.products, oldItem.product_id)) as LocalProduct | undefined;
+    if (prod) {
+      await db.put(STORES.products, {
+        ...prod,
+        stock_qty: roundQty(prod.stock_qty + oldItem.quantity),
+        sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - oldItem.quantity)),
+      });
+    }
+  }
+
+  const nextItems: LocalSaleItem[] = [];
+  let totalSale = 0;
+  let totalCost = 0;
+
+  for (const it of items) {
+    const qty = roundQty(it.quantity);
+    if (qty <= 0) continue;
+    const prod = (await db.get(STORES.products, it.product_id)) as LocalProduct | undefined;
+    const sellPrice = Math.max(0, roundMoney(it.sell_price));
+    const costPrice = safeNumber(prod?.cost_price, 0);
+    const linePrice = Math.round(qty * sellPrice);
+    const lineCost = Math.round(qty * costPrice);
+    totalSale += linePrice;
+    totalCost += lineCost;
+
+    nextItems.push({
+      id: newIdempotencyKey(),
+      product_id: it.product_id,
+      product_name: prod?.name ?? "Mahsulot",
+      category: prod?.category ?? null,
+      unit: prod?.unit || getProductUnit(prod?.name, prod?.category),
+      quantity: qty,
+      sell_price: sellPrice,
+      cost_price: costPrice,
+      total_price: linePrice,
+      total_cost: lineCost,
+    });
+
+    if (prod) {
+      await db.put(STORES.products, {
+        ...prod,
+        stock_qty: roundQty(prod.stock_qty - qty),
+        sold_qty: roundQty((prod.sold_qty ?? 0) + qty),
+      });
+    }
+  }
+
+  const next: LocalSale = {
+    ...prev,
+    items: nextItems,
+    subtotal: totalSale,
+    discount_amount: 0,
+    total_sale: totalSale,
+    total_cost: totalCost,
+    profit: totalSale - totalCost,
+    remaining_debt: Math.max(0, totalSale - prev.amount_paid),
+  };
+
+  await db.put(STORES.sales, next);
+  if (next.customer_id) await recalcCustomerBalance(next.customer_id, db);
+  if (next.shift_id) await recalcShiftStats(next.shift_id, db);
+  await logAudit(db, "sales", saleId, "UPDATE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.sales);
+  notifyChange(STORES.products);
+}
+
+export async function rollbackOrDeleteLocalSale(saleId: string, hardDelete = false): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.sales, saleId)) as LocalSale | undefined;
+  if (!prev) return;
+
+  if (prev.status === "completed") {
+    for (const item of prev.items) {
+      const prod = (await db.get(STORES.products, item.product_id)) as LocalProduct | undefined;
+      if (prod) {
+        await db.put(STORES.products, {
+          ...prod,
+          stock_qty: roundQty(prod.stock_qty + item.quantity),
+          sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - item.quantity)),
+        });
+      }
+    }
+  }
+
+  const allPays = (await db.getAll(STORES.payments)) as LocalPayment[];
+  for (const p of allPays) {
+    if (p.sale_id === saleId) await db.delete(STORES.payments, p.id);
+  }
+
+  if (hardDelete) {
+    await db.delete(STORES.sales, saleId);
+  } else {
+    await db.put(STORES.sales, { ...prev, status: "rolled_back" } satisfies LocalSale);
+  }
+
+  if (prev.customer_id) await recalcCustomerBalance(prev.customer_id, db);
+  if (prev.shift_id) await recalcShiftStats(prev.shift_id, db);
+  await logAudit(db, "sales", saleId, "DELETE", prev as unknown as Record<string, unknown>, null);
+  notifyChange(STORES.sales);
+  notifyChange(STORES.payments);
+  notifyChange(STORES.products);
+}
+
+// ==================== DEBT PAYMENTS ====================
+
+export async function processLocalDebtPayment(input: {
+  customer_id: string;
+  amount: number;
+  method: "cash" | "click";
+  note?: string | null;
+  user_id?: string;
+  idempotency_key: string;
+}): Promise<LocalPayment> {
+  const db = await ensureLocalDB();
+  const [allPays, syncCfg] = await Promise.all([
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+    readSyncConfigInternal(db),
+  ]);
+  const dup = allPays.find((p) => p.idempotency_key === input.idempotency_key);
+  if (dup) return dup;
+
+  const cust = await getLocalCustomer(input.customer_id);
+  const activeShift = await getLocalActiveShift();
+
+  const payment: LocalPayment = {
+    id: newIdempotencyKey(),
+    sale_id: null,
+    customer_id: input.customer_id,
+    customer_name: cust?.name ?? null,
+    branch_id: cust?.branch_id ?? activeShift?.branch_id ?? null,
+    shift_id: activeShift?.id ?? null,
+    amount: Math.max(0, roundMoney(input.amount)),
+    method: input.method,
+    note: input.note?.trim() || null,
+    created_by: syncCfg.workerId || input.user_id || "local-owner",
+    worker_id: syncCfg.workerId,
+    worker_name: syncCfg.workerName,
+    device_id: syncCfg.deviceId,
+    created_at: new Date().toISOString(),
+    idempotency_key: input.idempotency_key,
+  };
+
+  await db.put(STORES.payments, payment);
+  await recalcCustomerBalance(input.customer_id, db);
+  if (payment.shift_id) await recalcShiftStats(payment.shift_id, db);
+  await logAudit(db, "payments", payment.id, "INSERT", null, payment as unknown as Record<string, unknown>, syncCfg.workerId, syncCfg.workerName);
+  notifyChange(STORES.payments);
+  return payment;
+}
+
+export async function listLocalPayments(opts?: { customerId?: string; fromTs?: number; toTs?: number }) {
+  const db = await ensureLocalDB();
+  const [payments, customers, sales] = await Promise.all([
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+    db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+  ]);
+  const cMap = new Map(customers.map((c) => [c.id, c]));
+  const sMap = new Map(sales.map((s) => [s.id, s]));
+
+  return payments
+    .filter((p) => {
+      if (opts?.customerId && p.customer_id !== opts.customerId) return false;
+      const ms = new Date(p.created_at).getTime();
+      if (opts?.fromTs !== undefined && ms < opts.fromTs) return false;
+      if (opts?.toTs !== undefined && ms > opts.toTs) return false;
+      return true;
+    })
+    .map((p) => {
+      const c = p.customer_id ? cMap.get(p.customer_id) : undefined;
+      const s = p.sale_id ? sMap.get(p.sale_id) : undefined;
+      return {
+        ...p,
+        customers: c ? { id: c.id, name: c.name, balance: c.balance, branch_id: c.branch_id } : p.customer_name ? { id: p.customer_id ?? "", name: p.customer_name, balance: 0, branch_id: p.branch_id } : null,
+        sales: s ? { customer_id: s.customer_id, branch_id: s.branch_id } : null,
+      };
+    })
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function updateLocalDebtPayment(paymentId: string, amount: number, method: "cash" | "click", note?: string | null): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.payments, paymentId)) as LocalPayment | undefined;
+  if (!prev) throw new Error("To'lov topilmadi");
+  const next: LocalPayment = {
+    ...prev,
+    amount: Math.max(0, roundMoney(amount)),
+    method,
+    note: note?.trim() || null,
+  };
+  await db.put(STORES.payments, next);
+  if (prev.customer_id) await recalcCustomerBalance(prev.customer_id, db);
+  if (prev.shift_id) await recalcShiftStats(prev.shift_id, db);
+  await logAudit(db, "payments", paymentId, "UPDATE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+  notifyChange(STORES.payments);
+}
+
+export async function deleteLocalDebtPayment(paymentId: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.payments, paymentId)) as LocalPayment | undefined;
+  if (!prev) return;
+  await db.delete(STORES.payments, paymentId);
+  if (prev.customer_id) await recalcCustomerBalance(prev.customer_id, db);
+  if (prev.shift_id) await recalcShiftStats(prev.shift_id, db);
+  await logAudit(db, "payments", paymentId, "DELETE", prev as unknown as Record<string, unknown>, null);
+  notifyChange(STORES.payments);
+}
+
+// ==================== PURCHASES, TRANSFERS, DAMAGES, AUDIT ====================
+
+export async function listLocalPurchases() {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.purchases)) as LocalPurchase[];
+  return all
+    .map((p) => ({
+      ...p,
+      products: { name: p.product_name, category: p.product_category ?? null },
+      warehouses: { name: p.warehouse_name },
+    }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function processLocalPurchase(input: {
+  product_id: string;
+  warehouse_id: string;
+  quantity: number;
+  cost_price: number;
+  note?: string | null;
+  user_id?: string;
+}): Promise<LocalPurchase> {
+  const db = await ensureLocalDB();
+  const prod = (await db.get(STORES.products, input.product_id)) as LocalProduct | undefined;
+  const wh = (await db.get(STORES.warehouses, input.warehouse_id)) as LocalWarehouse | undefined;
+  const qty = roundQty(input.quantity);
+  const cost = Math.max(0, roundMoney(input.cost_price));
+  if (qty <= 0) throw new Error("Miqdor 0 dan katta bo'lishi kerak");
+
+  const now = new Date().toISOString();
+  const batchId = newIdempotencyKey();
+  await db.put(STORES.batches, {
+    id: batchId,
+    product_id: input.product_id,
+    warehouse_id: input.warehouse_id,
+    quantity: qty,
+    remaining: qty,
+    cost_price: cost,
+    created_at: now,
+  } satisfies LocalBatch);
+
+  if (prod) {
+    await db.put(STORES.products, {
+      ...prod,
+      cost_price: cost,
+      stock_qty: roundQty(prod.stock_qty + qty),
+    });
+  }
+
+  const pur: LocalPurchase = {
+    id: newIdempotencyKey(),
+    product_id: input.product_id,
+    product_name: prod?.name ?? "—",
+    product_category: prod?.category ?? null,
+    warehouse_id: input.warehouse_id,
+    warehouse_name: wh?.name ?? "—",
+    batch_id: batchId,
+    quantity: qty,
+    cost_price: cost,
+    total_cost: Math.round(qty * cost),
+    note: input.note?.trim() || null,
+    created_by: input.user_id ?? "local-owner",
+    created_at: now,
+  };
+  await db.put(STORES.purchases, pur);
+  notifyChange(STORES.purchases);
+  notifyChange(STORES.batches);
+  notifyChange(STORES.products);
+  return pur;
+}
+
+export async function updateLocalPurchase(id: string, quantity: number, costPrice: number, note?: string | null): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.purchases, id)) as LocalPurchase | undefined;
+  if (!prev) throw new Error("Xarid topilmadi");
+  const qty = roundQty(quantity);
+  const cost = Math.max(0, roundMoney(costPrice));
+  const diff = roundQty(qty - prev.quantity);
+
+  const batch = (await db.get(STORES.batches, prev.batch_id)) as LocalBatch | undefined;
+  if (batch) {
+    await db.put(STORES.batches, {
+      ...batch,
+      quantity: qty,
+      remaining: Math.max(0, roundQty(batch.remaining + diff)),
+      cost_price: cost,
+    });
+  }
+  const prod = (await db.get(STORES.products, prev.product_id)) as LocalProduct | undefined;
+  if (prod) {
+    await db.put(STORES.products, {
+      ...prod,
+      cost_price: cost,
+      stock_qty: roundQty(prod.stock_qty + diff),
+    });
+  }
+  await db.put(STORES.purchases, {
+    ...prev,
+    quantity: qty,
+    cost_price: cost,
+    total_cost: Math.round(qty * cost),
+    note: note?.trim() || null,
+  } satisfies LocalPurchase);
+  notifyChange(STORES.purchases);
+  notifyChange(STORES.batches);
+  notifyChange(STORES.products);
+}
+
+export async function deleteLocalPurchase(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.purchases, id)) as LocalPurchase | undefined;
+  if (!prev) return;
+  await db.delete(STORES.batches, prev.batch_id);
+  const prod = (await db.get(STORES.products, prev.product_id)) as LocalProduct | undefined;
+  if (prod) {
+    await db.put(STORES.products, {
+      ...prod,
+      stock_qty: roundQty(prod.stock_qty - prev.quantity),
+    });
+  }
+  await db.delete(STORES.purchases, id);
+  notifyChange(STORES.purchases);
+  notifyChange(STORES.batches);
+  notifyChange(STORES.products);
+}
+
+export async function listLocalTransfers(): Promise<LocalTransfer[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.transfers)) as LocalTransfer[];
+  return all.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function processLocalTransfer(input: {
+  from_warehouse_id: string;
+  to_warehouse_id: string;
+  items: Array<{ product_id: string; quantity: number }>;
+  note?: string | null;
+  user_id?: string;
+}): Promise<LocalTransfer> {
+  const db = await ensureLocalDB();
+  const whs = await listLocalWarehouses();
+  const fromW = whs.find((w) => w.id === input.from_warehouse_id);
+  const toW = whs.find((w) => w.id === input.to_warehouse_id);
+  const now = new Date().toISOString();
+
+  const outItems: LocalTransfer["items"] = [];
+  let totalQty = 0;
+  let totalCost = 0;
+
+  for (const it of input.items) {
+    const qty = roundQty(it.quantity);
+    if (qty <= 0) continue;
+    const prod = (await db.get(STORES.products, it.product_id)) as LocalProduct | undefined;
+    const cost = safeNumber(prod?.cost_price, 0);
+    // Deduct from source warehouse batches, add batch to target warehouse
+    const batches = (await db.getAll(STORES.batches)) as LocalBatch[];
+    let rem = qty;
+    let itemCostSum = 0;
+    for (const b of batches.filter((x) => x.product_id === it.product_id && x.warehouse_id === input.from_warehouse_id && x.remaining > 0)) {
+      if (rem <= 0) break;
+      const used = Math.min(b.remaining, rem);
+      b.remaining = roundQty(b.remaining - used);
+      await db.put(STORES.batches, b);
+      itemCostSum += used * b.cost_price;
+      rem = roundQty(rem - used);
+    }
+    if (rem > 0) itemCostSum += rem * cost;
+
+    const unitCost = qty > 0 ? roundMoney(itemCostSum / qty) : cost;
+    await db.put(STORES.batches, {
+      id: newIdempotencyKey(),
+      product_id: it.product_id,
+      warehouse_id: input.to_warehouse_id,
+      quantity: qty,
+      remaining: qty,
+      cost_price: unitCost,
+      created_at: now,
+    } satisfies LocalBatch);
+
+    outItems.push({ product_id: it.product_id, product_name: prod?.name ?? "—", quantity: qty, cost_price: unitCost });
+    totalQty += qty;
+    totalCost += Math.round(itemCostSum);
+  }
+
+  const tr: LocalTransfer = {
+    id: newIdempotencyKey(),
+    from_warehouse_id: input.from_warehouse_id,
+    to_warehouse_id: input.to_warehouse_id,
+    from_name: fromW?.name ?? "—",
+    to_name: toW?.name ?? "—",
+    total_quantity: totalQty,
+    total_cost: totalCost,
+    note: input.note?.trim() || null,
+    items: outItems,
+    created_by: input.user_id ?? "local-owner",
+    created_at: now,
+  };
+  await db.put(STORES.transfers, tr);
+  notifyChange(STORES.transfers);
+  notifyChange(STORES.batches);
+  return tr;
+}
+
+export async function updateLocalTransferNote(id: string, note: string | null): Promise<void> {
+  const db = await ensureLocalDB();
+  const tr = (await db.get(STORES.transfers, id)) as LocalTransfer | undefined;
+  if (!tr) throw new Error("Transfer topilmadi");
+  await db.put(STORES.transfers, { ...tr, note: note?.trim() || null });
+  notifyChange(STORES.transfers);
+}
+
+export async function deleteLocalTransfer(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const tr = (await db.get(STORES.transfers, id)) as LocalTransfer | undefined;
+  if (!tr) return;
+  for (const it of tr.items) {
+    await db.put(STORES.batches, {
+      id: newIdempotencyKey(),
+      product_id: it.product_id,
+      warehouse_id: tr.from_warehouse_id,
+      quantity: it.quantity,
+      remaining: it.quantity,
+      cost_price: it.cost_price,
+      created_at: new Date().toISOString(),
+    } satisfies LocalBatch);
+  }
+  await db.delete(STORES.transfers, id);
+  notifyChange(STORES.transfers);
+  notifyChange(STORES.batches);
+}
+
+export async function listLocalDamages() {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.damages)) as LocalDamage[];
+  return all
+    .map((d) => ({
+      ...d,
+      products: { name: d.product_name },
+      warehouses: { name: d.warehouse_name },
+    }))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function processLocalDamage(input: {
+  warehouse_id: string;
+  product_id: string;
+  quantity: number;
+  reason: string;
+  note?: string | null;
+  user_id?: string;
+}): Promise<LocalDamage> {
+  const db = await ensureLocalDB();
+  const prod = (await db.get(STORES.products, input.product_id)) as LocalProduct | undefined;
+  const wh = (await db.get(STORES.warehouses, input.warehouse_id)) as LocalWarehouse | undefined;
+  const qty = roundQty(input.quantity);
+  const cost = safeNumber(prod?.cost_price, 0);
+
+  if (prod) {
+    await db.put(STORES.products, {
+      ...prod,
+      stock_qty: roundQty(prod.stock_qty - qty),
+    });
+  }
+
+  const dmg: LocalDamage = {
+    id: newIdempotencyKey(),
+    warehouse_id: input.warehouse_id,
+    warehouse_name: wh?.name ?? "—",
+    product_id: input.product_id,
+    product_name: prod?.name ?? "—",
+    quantity: qty,
+    cost_price: cost,
+    total_cost: Math.round(qty * cost),
+    reason: input.reason,
+    note: input.note?.trim() || null,
+    created_by: input.user_id ?? "local-owner",
+    created_at: new Date().toISOString(),
+  };
+  await db.put(STORES.damages, dmg);
+  notifyChange(STORES.damages);
+  notifyChange(STORES.products);
+  return dmg;
+}
+
+export async function deleteLocalDamage(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.damages, id)) as LocalDamage | undefined;
+  if (!prev) return;
+  const prod = (await db.get(STORES.products, prev.product_id)) as LocalProduct | undefined;
+  if (prod) {
+    await db.put(STORES.products, { ...prod, stock_qty: roundQty(prod.stock_qty + prev.quantity) });
+  }
+  await db.delete(STORES.damages, id);
+  notifyChange(STORES.damages);
+  notifyChange(STORES.products);
+}
+
+export async function updateLocalDamage(
+  id: string,
+  quantity: number,
+  reason: string,
+  note?: string | null
+): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.damages, id)) as LocalDamage | undefined;
+  if (!prev) throw new Error("Yozuv topilmadi");
+  const nextQty = roundQty(quantity);
+  const diff = roundQty(nextQty - prev.quantity);
+  const prod = (await db.get(STORES.products, prev.product_id)) as LocalProduct | undefined;
+  if (prod && diff !== 0) {
+    await db.put(STORES.products, { ...prod, stock_qty: roundQty(prod.stock_qty - diff) });
+  }
+  await db.put(STORES.damages, {
+    ...prev,
+    quantity: nextQty,
+    total_cost: Math.round(nextQty * prev.cost_price),
+    reason,
+    note: note?.trim() || null,
+  });
+  notifyChange(STORES.damages);
+  notifyChange(STORES.products);
+}
+
+export async function listLocalAuditLogs(): Promise<LocalAuditLog[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.audit_logs)) as LocalAuditLog[];
+  return all.sort((a, b) => b.changed_at.localeCompare(a.changed_at));
+}
+
+// ==================== BACKUP, RESTORE & BULK REPLACE (CLOUD IMPORT) ====================
+
+export interface SavdoProBackupBundle {
+  version: "savdopro-local-backup-v1";
+  exported_at: string;
+  author: "MuzaffarZed";
+  data: {
+    meta: Array<{ key: string; value: unknown }>;
+    branches: LocalBranch[];
+    warehouses: LocalWarehouse[];
+    products: LocalProduct[];
+    batches: LocalBatch[];
+    overrides: LocalPricelistOverride[];
+    customers: LocalCustomer[];
+    shifts: LocalShift[];
+    sales: LocalSale[];
+    payments: LocalPayment[];
+    purchases: LocalPurchase[];
+    transfers: LocalTransfer[];
+    damages: LocalDamage[];
+    customer_prices: LocalCustomerProductPrice[];
+  };
+}
+
+export async function exportFullBackup(): Promise<SavdoProBackupBundle> {
+  const db = await ensureLocalDB();
+  const exportedAt = new Date().toISOString();
+  await db.put(STORES.meta, { key: "last_backup_at", value: exportedAt });
+  notifyChange(STORES.meta);
+  return {
+    version: "savdopro-local-backup-v1",
+    exported_at: exportedAt,
+    author: "MuzaffarZed",
+    data: {
+      meta: await db.getAll(STORES.meta),
+      branches: await db.getAll(STORES.branches),
+      warehouses: await db.getAll(STORES.warehouses),
+      products: await db.getAll(STORES.products),
+      batches: await db.getAll(STORES.batches),
+      overrides: await db.getAll(STORES.overrides),
+      customers: await db.getAll(STORES.customers),
+      shifts: await db.getAll(STORES.shifts),
+      sales: await db.getAll(STORES.sales),
+      payments: await db.getAll(STORES.payments),
+      purchases: await db.getAll(STORES.purchases),
+      transfers: await db.getAll(STORES.transfers),
+      damages: await db.getAll(STORES.damages),
+      customer_prices: await db.getAll(STORES.customer_prices),
+    },
+  };
+}
+
+export async function restoreFullBackup(bundle: SavdoProBackupBundle, mode: "replace" | "merge" = "merge"): Promise<{ counts: Record<string, number> }> {
+  if (!bundle || bundle.version !== "savdopro-local-backup-v1" || !bundle.data) {
+    throw new Error("Noto'g'ri zaxira fayl formati");
+  }
+  const db = await ensureLocalDB();
+
+  const entries: Array<[string, unknown[]]> = [
+    [STORES.meta, bundle.data.meta ?? []],
+    [STORES.branches, bundle.data.branches ?? []],
+    [STORES.warehouses, bundle.data.warehouses ?? []],
+    [STORES.products, bundle.data.products ?? []],
+    [STORES.batches, bundle.data.batches ?? []],
+    [STORES.overrides, bundle.data.overrides ?? []],
+    [STORES.customers, bundle.data.customers ?? []],
+    [STORES.shifts, bundle.data.shifts ?? []],
+    [STORES.sales, bundle.data.sales ?? []],
+    [STORES.payments, bundle.data.payments ?? []],
+    [STORES.purchases, bundle.data.purchases ?? []],
+    [STORES.transfers, bundle.data.transfers ?? []],
+    [STORES.damages, bundle.data.damages ?? []],
+    [STORES.customer_prices, bundle.data.customer_prices ?? []],
+  ];
+
+  const counts: Record<string, number> = {};
+  for (const [storeName, rows] of entries) {
+    if (mode === "replace" && storeName !== STORES.meta) {
+      await db.clear(storeName);
+    }
+    for (const row of rows) {
+      await db.put(storeName, row);
+    }
+    counts[storeName] = rows.length;
+  }
+
+  await db.put(STORES.meta, { key: "seeded_v1", value: true, at: new Date().toISOString() });
+  notifyChange();
+  return { counts };
+}
+
+export async function getLocalDBStats() {
+  const db = await ensureLocalDB();
+  const [products, customers, sales, payments, shifts] = await Promise.all([
+    listLocalProducts(),
+    listLocalCustomers(),
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+    db.getAll(STORES.shifts) as Promise<LocalShift[]>,
+  ]);
+  const [lastImport, lastBackupAt] = await Promise.all([
+    getLocalMeta<string>("cloud_imported_at"),
+    getLocalMeta<string>("last_backup_at"),
+  ]);
+  return {
+    productsCount: products.length,
+    pinnedCount: products.filter((p) => p.pinned).length,
+    customersCount: customers.length,
+    salesCount: sales.filter((s) => s.status === "completed").length,
+    paymentsCount: payments.length,
+    shiftsCount: shifts.length,
+    lastImport: lastImport ?? null,
+    lastBackupAt: lastBackupAt ?? null,
+  };
+}
+
+// ==================== MULTI-WORKER SYNC OUTBOX & CATALOG MERGE ====================
+
+export async function getSyncedKeysMap(): Promise<Record<string, string>> {
+  const map = await getLocalMeta<Record<string, string>>("synced_keys_v1");
+  return map && typeof map === "object" ? map : {};
+}
+
+export async function markSyncKeysDone(keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  const db = await ensureLocalDB();
+  const prev = await getSyncedKeysMap();
+  const now = new Date().toISOString();
+  const next = { ...prev };
+  for (const k of keys) {
+    if (k) next[k] = now;
+  }
+  await db.put(STORES.meta, { key: "synced_keys_v1", value: next, updated_at: now });
+  notifyChange(STORES.meta);
+}
+
+export async function clearSyncedKeysMap(): Promise<void> {
+  const db = await ensureLocalDB();
+  await db.put(STORES.meta, { key: "synced_keys_v1", value: {}, updated_at: new Date().toISOString() });
+  notifyChange(STORES.meta);
+}
+
+export async function getSyncOutboxPayload(includeAll = false): Promise<{
+  config: SyncNetworkConfig;
+  products: LocalProduct[];
+  customers: LocalCustomer[];
+  sales: LocalSale[];
+  payments: LocalPayment[];
+  pendingCount: number;
+}> {
+  const db = await ensureLocalDB();
+  const [config, syncedMap, productsAll, customersAll, salesAll, paymentsAll] = await Promise.all([
+    readSyncConfigInternal(db),
+    getSyncedKeysMap(),
+    db.getAll(STORES.products) as Promise<LocalProduct[]>,
+    db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+  ]);
+
+  const unsyncedSales = salesAll.filter((s) => {
+    const k = `sale:${s.idempotency_key || s.id}:${s.status}`;
+    return includeAll || !syncedMap[k];
+  });
+
+  const unsyncedPayments = paymentsAll.filter((p) => {
+    if (p.sale_id) return false; // Sale-linked payments ship inside sales/standalone seamlessly; push debt-only separately + all on full sync
+    const k = `pay:${p.idempotency_key || p.id}`;
+    return includeAll || !syncedMap[k];
+  });
+
+  // Also include sale-linked payments so server has exact timestamps/methods
+  const saleLinkedPayments = paymentsAll.filter((p) => {
+    if (!p.sale_id) return false;
+    const k = `pay:${p.idempotency_key || p.id}`;
+    return includeAll || !syncedMap[k];
+  });
+
+  const activeProducts = productsAll.filter((p) => !p.deleted_at);
+  const activeCustomers = customersAll.filter((c) => !c.deleted_at);
+
+  return {
+    config,
+    products: activeProducts,
+    customers: activeCustomers,
+    sales: unsyncedSales,
+    payments: [...unsyncedPayments, ...saleLinkedPayments],
+    pendingCount: unsyncedSales.length + unsyncedPayments.length,
+  };
+}
+
+export async function applySyncedCatalogFromServer(payload: {
+  products?: Partial<LocalProduct>[];
+  customers?: Partial<LocalCustomer>[];
+}): Promise<{ productsMerged: number; customersMerged: number }> {
+  const db = await ensureLocalDB();
+  const now = new Date().toISOString();
+  let productsMerged = 0;
+  let customersMerged = 0;
+
+  if (Array.isArray(payload.products)) {
+    for (const rp of payload.products) {
+      if (!rp?.id || !rp.name) continue;
+      const existing = (await db.get(STORES.products, rp.id)) as LocalProduct | undefined;
+      if (!existing) {
+        await db.put(STORES.products, {
+          id: rp.id,
+          name: rp.name,
+          category: rp.category ?? null,
+          barcode: rp.barcode ?? null,
+          unit: rp.unit ?? "dona",
+          sell_price: safeNumber(rp.sell_price, 0),
+          cost_price: safeNumber(rp.cost_price, 0),
+          stock_qty: safeNumber(rp.stock_qty, 0),
+          sold_qty: safeNumber(rp.sold_qty, 0),
+          pinned: rp.pinned ?? true,
+          in_chart: rp.in_chart ?? true,
+          sort_order: rp.sort_order,
+          created_at: rp.created_at ?? now,
+          deleted_at: rp.deleted_at ?? null,
+        } satisfies LocalProduct);
+        productsMerged += 1;
+      }
+    }
+  }
+
+  if (Array.isArray(payload.customers)) {
+    for (const rc of payload.customers) {
+      if (!rc?.id || !rc.name) continue;
+      const existing = (await db.get(STORES.customers, rc.id)) as LocalCustomer | undefined;
+      if (!existing) {
+        await db.put(STORES.customers, {
+          id: rc.id,
+          name: rc.name,
+          phone: rc.phone ?? null,
+          address: rc.address ?? null,
+          latitude: rc.latitude ?? null,
+          longitude: rc.longitude ?? null,
+          image_url: rc.image_url ?? null,
+          branch_id: rc.branch_id ?? null,
+          balance: safeNumber(rc.balance, 0),
+          opening_balance: safeNumber(rc.opening_balance, 0),
+          credit_limit: safeNumber(rc.credit_limit, 0),
+          pinned: rc.pinned ?? false,
+          created_by: rc.created_by ?? null,
+          worker_name: rc.worker_name ?? null,
+          created_at: rc.created_at ?? now,
+          deleted_at: rc.deleted_at ?? null,
+        } satisfies LocalCustomer);
+        customersMerged += 1;
+      }
+    }
+  }
+
+  if (productsMerged > 0) notifyChange(STORES.products);
+  if (customersMerged > 0) notifyChange(STORES.customers);
+  return { productsMerged, customersMerged };
+}

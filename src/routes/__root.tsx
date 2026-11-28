@@ -5,23 +5,23 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
 import { PwaInstallPrompt } from "@/components/pwa-prompt";
 import { TelegramBotSyncListener } from "@/components/layout/TelegramBotSyncListener";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 function NotFoundComponent() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-7xl font-bold text-foreground">404</h1>
-        <h2 className="mt-4 text-xl font-semibold text-foreground">Page not found</h2>
+        <h2 className="mt-4 text-xl font-semibold text-foreground">Sahifa topilmadi</h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          The page you're looking for doesn't exist or has been moved.
+          So'ralgan sahifa topilmadi yoki ko'chirilgan.
         </p>
         <div className="mt-6">
           <Link
-            to="/"
+            to="/pos"
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Go home
+            Bosh sahifaga qaytish
           </Link>
         </div>
       </div>
@@ -34,8 +34,8 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" },
-      { title: "SavdoPro — Kassa & POS ERP" },
-      { name: "description", content: "SavdoPro: Tezkor savdo, nasiya hisobi, FIFO ombor va ko'p filialli professional ERP." },
+      { title: "SavdoPro — Mustaqil Kassa & POS ERP" },
+      { name: "description", content: "SavdoPro: Mustaqil oflayn va onlayn savdo, erkin narxlar, cheksiz mahsulotlar va nasiya hisobi." },
       { name: "author", content: "SavdoPro — MuzaffarZed" },
       { name: "theme-color", content: "#090D16" },
       { name: "mobile-web-app-capable", content: "yes" },
@@ -43,22 +43,11 @@ export const Route = createRootRoute({
       { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
       { name: "apple-mobile-web-app-title", content: "SavdoPro" },
       { name: "application-name", content: "SavdoPro" },
-      { property: "og:title", content: "SavdoPro — Kassa & POS ERP" },
-      { property: "og:description", content: "SavdoPro: Tezkor savdo, nasiya hisobi, FIFO ombor va ko'p filialli professional ERP." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-      { name: "twitter:title", content: "Nexus ERP — Multi-branch POS & Inventory" },
-      { name: "twitter:description", content: "Production-grade ERP/POS with FIFO inventory, multi-branch, CRM and analytics." },
-      { property: "og:image", content: "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/6e1fb677-3529-4150-9c6c-47dadea9d7c2/id-preview-0ba25ea0--2c8d10a8-2590-4a42-bcf8-518bdef8533e.lovable.app-1777577670648.png" },
-      { name: "twitter:image", content: "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/6e1fb677-3529-4150-9c6c-47dadea9d7c2/id-preview-0ba25ea0--2c8d10a8-2590-4a42-bcf8-518bdef8533e.lovable.app-1777577670648.png" },
     ],
     links: [
       { rel: "manifest", href: "/manifest.json" },
       { rel: "icon", type: "image/png", href: "/favicon.png" },
       { rel: "apple-touch-icon", href: "/savdopro_logo.png" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" },
       {
         rel: "stylesheet",
         href: appCss,
@@ -72,7 +61,7 @@ export const Route = createRootRoute({
 
 function RootShell({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark">
+    <html lang="uz" className="dark">
       <head>
         <HeadContent />
       </head>
@@ -85,14 +74,28 @@ function RootShell({ children }: { children: React.ReactNode }) {
 }
 
 function RootComponent() {
-  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false } } }));
+  const [mounted, setMounted] = useState(false);
+  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, refetchOnWindowFocus: false, retry: false } } }));
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   return (
     <QueryClientProvider client={qc}>
       <AuthProvider>
-        <Outlet />
-        <TelegramBotSyncListener />
-        <PwaInstallPrompt />
-        <Toaster richColors theme="dark" position="top-right" />
+        {mounted ? (
+          <>
+            <Outlet />
+            <TelegramBotSyncListener />
+            <PwaInstallPrompt />
+            <Toaster richColors theme="dark" position="top-right" />
+          </>
+        ) : (
+          <div className="flex min-h-screen items-center justify-center bg-background">
+            <div className="h-7 w-7 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+          </div>
+        )}
       </AuthProvider>
     </QueryClientProvider>
   );

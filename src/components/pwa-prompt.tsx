@@ -21,6 +21,19 @@ export function PwaInstallPrompt() {
 
     if (isInStandalone) {
       setIsStandalone(true);
+      // Native APK WebView serves bundles from local assets/www; clear any legacy Service Worker caches from v1.x
+      if (typeof (window as unknown as { SavdoProNative?: unknown }).SavdoProNative !== "undefined") {
+        if ("serviceWorker" in navigator) {
+          void navigator.serviceWorker.getRegistrations().then((regs) => {
+            regs.forEach((r) => void r.unregister());
+          }).catch(() => {});
+        }
+        if ("caches" in window) {
+          void caches.keys().then((keys) => {
+            keys.forEach((k) => void caches.delete(k));
+          }).catch(() => {});
+        }
+      }
       return;
     }
 

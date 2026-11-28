@@ -1,7 +1,43 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  createLocalCustomer,
+  deleteLocalCustomer,
+  deleteLocalDebtPayment,
+  listLocalCustomers,
+  listLocalPayments,
+  listLocalSales,
+  processLocalDebtPayment,
+  rollbackOrDeleteLocalSale,
+  updateLocalCustomer,
+  updateLocalDebtPayment,
+} from "@/lib/local-db";
+
+async function compressImageToDataUrl(file: File, maxSize = 480): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Faylni o'qib bo'lmadi"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Rasm formati noto'g'ri"));
+      img.onload = () => {
+        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return reject(new Error("Canvas ishlamadi"));
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -51,6 +87,7 @@ import {
   CheckCircle2,
   Printer,
   QrCode,
+  Star,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -79,11 +116,6 @@ import {
   getCustomerTelegramChatId,
   loadNasiyaSettings,
 } from "@/lib/nasiya-notify";
-import {
-  enqueueDebtPayment,
-  applyLocalOptimisticDebtPayment,
-  type QueuedDebtPayment,
-} from "@/lib/offline-store";
 import { printDebtPaymentReceipt, printAktSverka } from "@/lib/receipt";
 import { smartSearchMatch, matchPhone } from "@/lib/search-utils";
 const LocationPicker = lazy(() =>
@@ -100,7 +132,7 @@ function mapsUrl(lat: number, lng: number) {
 }
 
 function CustomersPage() {
-  const { profile, isSuperAdmin, user } = useAuth();
+  const { profile, isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -180,31 +212,25 @@ function CustomersPage() {
 
   const { data: customers } = useQuery({
     queryKey: ["customers"],
-    queryFn: async () =>
-      (await supabase.from("customers").select("*").is("deleted_at", null).order("name")).data ??
-      [],
+    queryFn: listLocalCustomers,
   });
 
   const create = useMutation({
     mutationFn: async () => {
-      const branch_id = isSuperAdmin ? null : (profile?.branch_id ?? null);
       const opening = Number(openingBalance);
       const balance = Number.isFinite(opening) && opening !== 0 ? opening : 0;
       const limit = Number(creditLimit);
       const credit_limit = Number.isFinite(limit) && limit > 0 ? limit : 0;
-      const { error } = await supabase.from("customers").insert({
+      await createLocalCustomer({
         name: name.trim(),
         phone: phone.trim() || null,
         address: address.trim() || null,
         latitude: createLat,
         longitude: createLng,
         image_url: createImageUrl,
-        branch_id,
-        balance,
         opening_balance: balance,
         credit_limit,
       });
-      if (error) throw error;
     },
     onSuccess: () => {
       toast.success("Mijoz qo'shildi");
@@ -231,35 +257,20 @@ function CustomersPage() {
       const lng = editCustomer.lng.trim() ? Number(editCustomer.lng) : null;
       if ((lat !== null && Number.isNaN(lat)) || (lng !== null && Number.isNaN(lng)))
         throw new Error("Lokatsiya raqam bo'lishi kerak");
-      const payload: {
-        name: string;
-        phone: string | null;
-        address: string | null;
-        latitude: number | null;
-        longitude: number | null;
-        image_url: string | null;
-        opening_balance?: number;
-        credit_limit?: number;
-      } = {
+      const limit = Number(editCustomer.creditLimit);
+      const op = Number(editCustomer.balance);
+      if (isSuperAdmin && !Number.isFinite(op)) throw new Error("Boshlang'ich qarz noto'g'ri");
+
+      await updateLocalCustomer(editCustomer.id, {
         name: trimmedName,
         phone: editCustomer.phone.trim() || null,
         address: editCustomer.address.trim() || null,
         latitude: lat,
         longitude: lng,
         image_url: editCustomer.imageUrl,
-      };
-      const limit = Number(editCustomer.creditLimit);
-      payload.credit_limit = Number.isFinite(limit) && limit > 0 ? limit : 0;
-      if (isSuperAdmin) {
-        const op = Number(editCustomer.balance);
-        if (!Number.isFinite(op)) throw new Error("Boshlang'ich qarz noto'g'ri");
-        payload.opening_balance = op;
-      }
-      const { error } = await supabase.from("customers").update(payload).eq("id", editCustomer.id);
-      if (error) throw error;
-      if (isSuperAdmin) {
-        await supabase.rpc("recalc_customer_balance" as never, { _customer_id: editCustomer.id } as never);
-      }
+        credit_limit: Number.isFinite(limit) && limit > 0 ? limit : 0,
+        ...(isSuperAdmin ? { opening_balance: op } : {}),
+      });
     },
     onSuccess: () => {
       toast.success("Mijoz yangilandi");
@@ -298,15 +309,9 @@ function CustomersPage() {
     if (!editCustomer) return;
     setUploading(true);
     try {
-      const ext = file.name.split(".").pop() || "jpg";
-      const path = `${editCustomer.id}/${Date.now()}.${ext}`;
-      const { error: upErr } = await supabase.storage
-        .from("customer-images")
-        .upload(path, file, { upsert: true, contentType: file.type });
-      if (upErr) throw upErr;
-      const { data } = supabase.storage.from("customer-images").getPublicUrl(path);
-      setEditCustomer((prev) => (prev ? { ...prev, imageUrl: data.publicUrl } : prev));
-      toast.success("Rasm yuklandi");
+      const dataUrl = await compressImageToDataUrl(file);
+      setEditCustomer((prev) => (prev ? { ...prev, imageUrl: dataUrl } : prev));
+      toast.success("Rasm lokal saqlandi");
     } catch (e) {
       toast.error("Rasm yuklanmadi", { description: (e as Error).message });
     } finally {
@@ -317,15 +322,9 @@ function CustomersPage() {
   async function uploadImageForCreate(file: File) {
     setCreateUploading(true);
     try {
-      const ext = file.name.split(".").pop() || "jpg";
-      const path = `new/${crypto.randomUUID()}.${ext}`;
-      const { error: upErr } = await supabase.storage
-        .from("customer-images")
-        .upload(path, file, { upsert: false, contentType: file.type });
-      if (upErr) throw upErr;
-      const { data } = supabase.storage.from("customer-images").getPublicUrl(path);
-      setCreateImageUrl(data.publicUrl);
-      toast.success("Rasm yuklandi");
+      const dataUrl = await compressImageToDataUrl(file);
+      setCreateImageUrl(dataUrl);
+      toast.success("Rasm lokal saqlandi");
     } catch (e) {
       toast.error("Rasm yuklanmadi", { description: (e as Error).message });
     } finally {
@@ -334,14 +333,7 @@ function CustomersPage() {
   }
 
   const remove = useMutation({
-    mutationFn: async (id: string) => {
-      const { data, error } = await supabase.rpc("delete_customer", {
-        _customer_id: id,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
-      return data as unknown as string;
-    },
+    mutationFn: (id: string) => deleteLocalCustomer(id),
     onSuccess: (result) => {
       toast.success(
         result === "deleted" ? "Mijoz butunlay o'chirildi" : "Mijoz arxivlandi (tarixi saqlandi)",
@@ -356,57 +348,23 @@ function CustomersPage() {
       if (!payCustomer) throw new Error("Mijoz tanlanmagan");
       const amt = Number(payAmount);
       if (!(amt > 0)) throw new Error("Summa to'g'ri kiritilmagan");
-      const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
-
-      const qItem: QueuedDebtPayment = {
-        id: payIdemKey,
-        created_at: Date.now(),
-        payload: {
-          _customer_id: payCustomer.id,
-          _amount: amt,
-          _method: payMethod,
-          _note: payNote || null,
-          _user_id: user!.id,
-          _idempotency_key: payIdemKey,
-        },
-        status: "pending",
-        attempts: 0,
-      };
-
-      if (!isOnline) {
-        await enqueueDebtPayment(qItem);
-        await applyLocalOptimisticDebtPayment(payCustomer.id, amt);
-        return { offline: true };
-      }
-
-      try {
-        const { error } = await supabase.rpc("process_debt_payment", qItem.payload as never);
-        if (error) throw error;
-        return { offline: false };
-      } catch (err: unknown) {
-        const msg = String((err as Error)?.message ?? err).toLowerCase();
-        if (!navigator.onLine || msg.includes("failed to fetch") || msg.includes("network")) {
-          await enqueueDebtPayment(qItem);
-          await applyLocalOptimisticDebtPayment(payCustomer.id, amt);
-          return { offline: true };
-        }
-        throw err;
-      }
+      await processLocalDebtPayment({
+        customer_id: payCustomer.id,
+        amount: amt,
+        method: payMethod,
+        note: payNote || null,
+        idempotency_key: payIdemKey || newIdempotencyKey(),
+      });
+      return { offline: false };
     },
-    onSuccess: (res) => {
+    onSuccess: () => {
       if (payCustomer) {
         const amt = Number(payAmount);
         const prevDebt = Number(payCustomer.balance || 0);
         const finalDebt = Math.max(0, prevDebt - amt);
         const debtCleared = Math.min(prevDebt, amt);
 
-        if (res?.offline) {
-          toast.success("Oflayn to'lov saqlandi", {
-            description: "Aloqa tiklanganda avtomatik serverga yuboriladi",
-          });
-        } else {
-          toast.success("To'lov qabul qilindi");
-        }
+        toast.success("To'lov qabul qilindi");
 
         // Telegram Engine v2 (Xusniddin 2002 Section 5 Exact Template)
         void (async () => {
@@ -465,7 +423,7 @@ function CustomersPage() {
           paymentNo: payIdemKey,
           note: payNote || undefined,
           date: new Date(),
-          isOffline: !!res?.offline,
+          isOffline: false,
         });
       }
 
@@ -483,16 +441,8 @@ function CustomersPage() {
     queryKey: ["akt-sales", aktSverkaCustomer?.id],
     queryFn: async () => {
       if (!aktSverkaCustomer) return [];
-      return (
-        (
-          await supabase
-            .from("sales")
-            .select("id,total_sale,amount_paid,remaining_debt,created_at,status")
-            .eq("customer_id", aktSverkaCustomer.id)
-            .is("deleted_at", null)
-            .order("created_at", { ascending: true })
-        ).data ?? []
-      );
+      const list = await listLocalSales({ customerId: aktSverkaCustomer.id });
+      return [...list].reverse();
     },
     enabled: !!aktSverkaCustomer,
   });
@@ -501,16 +451,8 @@ function CustomersPage() {
     queryKey: ["akt-payments", aktSverkaCustomer?.id],
     queryFn: async () => {
       if (!aktSverkaCustomer) return [];
-      return (
-        (
-          await supabase
-            .from("payments")
-            .select("id,amount,method,note,created_at,sale_id")
-            .eq("customer_id", aktSverkaCustomer.id)
-            .is("deleted_at", null)
-            .order("created_at", { ascending: true })
-        ).data ?? []
-      );
+      const list = await listLocalPayments({ customerId: aktSverkaCustomer.id });
+      return [...list].reverse();
     },
     enabled: !!aktSverkaCustomer,
   });
@@ -641,16 +583,7 @@ function CustomersPage() {
     queryKey: ["customer-payments", payCustomer?.id],
     queryFn: async () => {
       if (!payCustomer) return [];
-      return (
-        (
-          await supabase
-            .from("payments")
-            .select("id,amount,method,note,created_at")
-            .eq("customer_id", payCustomer.id)
-            .order("created_at", { ascending: false })
-            .limit(20)
-        ).data ?? []
-      );
+      return (await listLocalPayments({ customerId: payCustomer.id })).slice(0, 20);
     },
     enabled: !!payCustomer,
   });
@@ -660,53 +593,25 @@ function CustomersPage() {
   const { data: quickSales } = useQuery({
     queryKey: ["quick-sales", quickId],
     queryFn: async () =>
-      (
-        await supabase
-          .from("sales")
-          .select(
-            "id,total_sale,amount_paid,remaining_debt,payment_method,status,created_at,sale_items(quantity,total_price,products(name))",
-          )
-          .eq("customer_id", quickId!)
-          .order("created_at", { ascending: false })
-          .limit(10)
-      ).data ?? [],
+      (await listLocalSales({ customerId: quickId!, includeRolledBack: true })).slice(0, 10),
     enabled: !!quickId,
   });
   const { data: quickPayments } = useQuery({
     queryKey: ["quick-payments", quickId],
     queryFn: async () =>
-      (
-        await supabase
-          .from("payments")
-          .select("id,amount,method,note,sale_id,created_at")
-          .eq("customer_id", quickId!)
-          .order("created_at", { ascending: false })
-          .limit(10)
-      ).data ?? [],
+      (await listLocalPayments({ customerId: quickId! })).slice(0, 10),
     enabled: !!quickId,
   });
 
   const updatePay = useMutation({
     mutationFn: async () => {
       if (!editPay) return;
-      const { error } = await supabase
-        .from("payments")
-        .update({
-          amount: Number(editPay.amount),
-          note: editPay.note || null,
-          method: editPay.method,
-        })
-        .eq("id", editPay.id);
-      if (error) throw error;
-      // Find which customer this payment belongs to and recompute their balance
-      const { data: pay } = await supabase
-        .from("payments")
-        .select("customer_id,sale_id")
-        .eq("id", editPay.id)
-        .maybeSingle();
-      const cid = pay?.customer_id ?? quickId;
-      if (cid)
-        await supabase.rpc("recalc_customer_balance" as never, { _customer_id: cid } as never);
+      await updateLocalDebtPayment(
+        editPay.id,
+        Number(editPay.amount),
+        (editPay.method as "cash" | "click") || "cash",
+        editPay.note || null
+      );
     },
     onSuccess: () => {
       toast.success("To'lov yangilandi, qarz qoldig'i qayta hisoblandi");
@@ -717,13 +622,7 @@ function CustomersPage() {
   });
 
   const deletePay = useMutation({
-    mutationFn: async (pid: string) => {
-      const { error } = await supabase.rpc("delete_payment", {
-        _payment_id: pid,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
-    },
+    mutationFn: (pid: string) => deleteLocalDebtPayment(pid),
     onSuccess: () => {
       toast.success("O'chirildi, qarz qoldig'i qayta hisoblandi");
       qc.invalidateQueries();
@@ -732,13 +631,7 @@ function CustomersPage() {
   });
 
   const rollbackSale = useMutation({
-    mutationFn: async (sid: string) => {
-      const { error } = await supabase.rpc("rollback_sale", {
-        _sale_id: sid,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
-    },
+    mutationFn: (sid: string) => rollbackOrDeleteLocalSale(sid, false),
     onSuccess: () => {
       toast.success("Sotuv bekor qilindi");
       qc.invalidateQueries();
@@ -766,15 +659,9 @@ function CustomersPage() {
   const { data: lastSales } = useQuery({
     queryKey: ["customers-last-sale"],
     queryFn: async () => {
-      const { data } = await supabase
-        .from("sales")
-        .select("customer_id,created_at")
-        .not("customer_id", "is", null)
-        .eq("status", "completed")
-        .order("created_at", { ascending: false })
-        .limit(5000);
+      const data = await listLocalSales();
       const map = new Map<string, string>();
-      (data ?? []).forEach((s) => {
+      data.forEach((s) => {
         if (s.customer_id && !map.has(s.customer_id)) map.set(s.customer_id, s.created_at);
       });
       return map;
@@ -796,17 +683,9 @@ function CustomersPage() {
   const { data: lastSaleByCustomer } = useQuery({
     queryKey: ["customers-last-sale-items"],
     queryFn: async () => {
-      const { data } = await supabase
-        .from("sales")
-        .select(
-          "id,customer_id,total_sale,created_at,sale_items(quantity,total_price,products(name))",
-        )
-        .not("customer_id", "is", null)
-        .eq("status", "completed")
-        .order("created_at", { ascending: false })
-        .limit(500);
+      const data = await listLocalSales();
       const map = new Map<string, RecentSale>();
-      ((data ?? []) as unknown as RecentSale[]).forEach((s) => {
+      (data as unknown as RecentSale[]).forEach((s) => {
         if (s.customer_id && !map.has(s.customer_id)) map.set(s.customer_id, s);
       });
       return map;
@@ -1160,7 +1039,22 @@ function CustomersPage() {
                   </div>
 
                   {/* Quick action buttons */}
-                  <div className="shrink-0 flex items-center gap-1.5">
+                  <div className="shrink-0 flex items-center gap-1">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void updateLocalCustomer(c.id, { pinned: !c.pinned }).then(() => qc.invalidateQueries());
+                      }}
+                      className={cn(
+                        "inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors",
+                        c.pinned
+                          ? "border-amber-500/40 bg-amber-500/15 text-amber-400"
+                          : "border-border/60 bg-background/50 text-muted-foreground"
+                      )}
+                      title={c.pinned ? "Sevimlidan olish" : "Tepaga qotirish ⭐"}
+                    >
+                      <Star className={cn("h-3.5 w-3.5", c.pinned && "fill-amber-400")} />
+                    </button>
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1293,6 +1187,15 @@ function CustomersPage() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-1">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className={cn("h-7 w-7 rounded-lg", c.pinned ? "text-amber-400" : "text-muted-foreground")}
+                            onClick={() => void updateLocalCustomer(c.id, { pinned: !c.pinned }).then(() => qc.invalidateQueries())}
+                            title={c.pinned ? "Sevimlidan olish" : "Tepaga qotirish ⭐"}
+                          >
+                            <Star className={cn("h-3.5 w-3.5", c.pinned && "fill-amber-400")} />
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"

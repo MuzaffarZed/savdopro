@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { useOpenShifts } from "@/lib/use-active-shift";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -15,8 +14,15 @@ import { Clock, Play, Square, Banknote, CreditCard, AlertCircle, ShoppingCart, C
 import { toast } from "sonner";
 import { fmtMoney, fmtDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { fetchAll } from "@/lib/fetch-all";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import {
+  closeLocalShift,
+  computeShiftLiveStats,
+  deleteLocalShift,
+  listLocalShifts,
+  listLocalWarehouses,
+  openLocalShift,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/shifts")({ component: ShiftsPage });
 
@@ -36,63 +42,15 @@ function ShiftsPage() {
 
   const { data: warehouses } = useQuery({
     queryKey: ["warehouses-shift"],
-    queryFn: async () => {
-      let q = supabase.from("warehouses").select("id,name,branch_id,type").is("deleted_at", null).eq("type", "branch");
-      if (!isSuperAdmin && profile?.branch_id) q = q.eq("branch_id", profile.branch_id);
-      return (await q).data ?? [];
-    },
+    queryFn: listLocalWarehouses,
   });
 
   const { data: shifts } = useQuery({
-    queryKey: ["shifts-history", user?.id, profile?.branch_id, isSuperAdmin],
-    queryFn: async () => {
-      let q = supabase.from("shifts").select("*").order("opened_at", { ascending: false });
-      // Sotuvchi ham o'z filialidagi barcha smenalarni ko'rsin (admin tomonidan u uchun ochilgan)
-      if (!isSuperAdmin && profile?.branch_id) q = q.eq("branch_id", profile.branch_id);
-      const rows = await fetchAll<any>(q);
-      const warehouseIds = Array.from(new Set(rows.map((r: any) => r.warehouse_id).filter(Boolean))) as string[];
-      const branchIds = Array.from(new Set(rows.map((r: any) => r.branch_id).filter(Boolean))) as string[];
-      const [{ data: whs }, { data: brs }] = await Promise.all([
-        warehouseIds.length ? supabase.from("warehouses").select("id,name").in("id", warehouseIds) : Promise.resolve({ data: [] }),
-        branchIds.length ? supabase.from("branches").select("id,name").in("id", branchIds) : Promise.resolve({ data: [] }),
-      ]);
-      const warehouseMap = new Map((whs ?? []).map((w) => [w.id, w.name]));
-      const branchMap = new Map((brs ?? []).map((b) => [b.id, b.name]));
-      // Fetch cashier names separately (profiles RLS now allows reading names)
-      const userIds = Array.from(new Set(rows.map((r: any) => r.user_id).filter(Boolean))) as string[];
-      let nameMap = new Map<string, string>();
-      if (userIds.length > 0) {
-        const { data: profs } = await supabase.from("profiles").select("id,name").in("id", userIds);
-        nameMap = new Map((profs ?? []).map((p) => [p.id, p.name]));
-      }
-      return rows.map((r: any) => ({
-        ...r,
-        cashier_name: nameMap.get(r.user_id) ?? "—",
-        warehouses: r.warehouse_id ? { name: warehouseMap.get(r.warehouse_id) ?? "—" } : null,
-        branches: r.branch_id ? { name: branchMap.get(r.branch_id) ?? "—" } : null,
-      }));
-    },
-    enabled: !!user,
+    queryKey: ["shifts-history"],
+    queryFn: listLocalShifts,
   });
 
-  // Live aggregates for any shift (used in close dialog and open shift cards)
-  const fetchLive = async (shiftId: string) => {
-      const [s, p] = await Promise.all([
-        supabase.from("sales").select("total_sale,amount_paid,remaining_debt,payment_method").eq("shift_id", shiftId).eq("status", "completed"),
-        supabase.from("payments").select("amount,method,sale_id").eq("shift_id", shiftId),
-      ]);
-      const sales = s.data ?? [];
-      const debtPays = (p.data ?? []).filter((x) => !x.sale_id);
-      return {
-        count: sales.length,
-        sales: sales.reduce((a, x) => a + Number(x.total_sale), 0),
-        cash: sales.filter((x) => x.payment_method === "cash").reduce((a, x) => a + Number(x.amount_paid), 0)
-          + debtPays.filter((x) => x.method === "cash").reduce((a, x) => a + Number(x.amount), 0),
-        click: sales.filter((x) => x.payment_method === "click").reduce((a, x) => a + Number(x.amount_paid), 0)
-          + debtPays.filter((x) => x.method === "click").reduce((a, x) => a + Number(x.amount), 0),
-        debt: sales.reduce((a, x) => a + Number(x.remaining_debt), 0),
-      };
-  };
+  const fetchLive = (shiftId: string) => computeShiftLiveStats(shiftId);
 
   const { data: liveByShift } = useQuery({
     queryKey: ["shift-live-multi", (openShifts ?? []).map((s) => s.id).join(",")],
@@ -104,18 +62,19 @@ function ShiftsPage() {
       return map;
     },
     enabled: (openShifts?.length ?? 0) > 0,
-    refetchInterval: 5000,
   });
 
   const openShift = useMutation({
     mutationFn: async () => {
-      const wh = warehouses?.find((w) => w.id === warehouseId);
+      const wh = warehouses?.find((w) => w.id === warehouseId) ?? warehouses?.[0];
       if (!wh) throw new Error("Sklad tanlang");
-      const { error } = await supabase.rpc("open_shift", {
-        _branch_id: wh.branch_id, _warehouse_id: wh.id,
-        _opening_cash: Number(openingCash || 0), _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      await openLocalShift({
+        branch_id: wh.branch_id ?? null,
+        warehouse_id: wh.id,
+        opening_cash: Number(openingCash || 0),
+        user_id: user?.id ?? "local-owner",
+        cashier_name: profile?.name ?? "Egasi",
+      });
     },
     onSuccess: () => { toast.success("Smena ochildi"); setOpenDlg(false); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
@@ -125,21 +84,14 @@ function ShiftsPage() {
     mutationFn: async () => {
       const target = closingShift;
       if (!target) throw new Error("Smena tanlanmagan");
-      const { error } = await supabase.rpc("close_shift", {
-        _shift_id: target.id, _closing_cash: Number(closingCash || 0),
-        _note: note || null, _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      await closeLocalShift(target.id, Number(closingCash || 0), note || null);
     },
     onSuccess: () => { toast.success("Smena yopildi"); setCloseDlg(false); setClosingCash(""); setNote(""); setClosingShift(null); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const deleteShift = useMutation({
-    mutationFn: async (shiftId: string) => {
-      const { error } = await supabase.rpc("delete_shift", { _shift_id: shiftId, _user_id: user!.id } as never);
-      if (error) throw error;
-    },
+    mutationFn: (shiftId: string) => deleteLocalShift(shiftId),
     onSuccess: () => { toast.success("Smena o'chirildi"); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -154,18 +106,6 @@ function ShiftsPage() {
     });
     return Array.from(map.entries());
   })();
-
-  // Realtime — admin/sotuvchi sinxron
-  useEffect(() => {
-    const ch = supabase.channel("shifts-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "shifts" }, () => {
-        qc.invalidateQueries({ queryKey: ["shifts-history"] });
-        qc.invalidateQueries({ queryKey: ["open-shifts"] });
-        qc.invalidateQueries({ queryKey: ["active-shift"] });
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [qc]);
 
   const closingLive = closingShift ? liveByShift?.[closingShift.id] : null;
   const expectedCash = closingShift ? Number(closingShift.opening_cash) + (closingLive?.cash ?? 0) : 0;
@@ -191,7 +131,7 @@ function ShiftsPage() {
             disabled={!firstOpenShift}
             onClick={() => {
               if (!firstOpenShift) return;
-              const wh = (firstOpenShift.warehouses as unknown as { name: string } | null)?.name ?? "—";
+              const wh = firstOpenShift.warehouse_name ?? "—";
               openCloseDialog({ id: firstOpenShift.id, opening_cash: Number(firstOpenShift.opening_cash), warehouse_name: wh });
             }}
             className="w-full sm:w-auto"
@@ -205,7 +145,7 @@ function ShiftsPage() {
         {(openShifts?.length ?? 0) > 0 ? (
           <div className="space-y-3">
             {(openShifts ?? []).map((sh) => {
-              const wh = (sh.warehouses as unknown as { name: string } | null)?.name ?? "—";
+              const wh = sh.warehouse_name ?? "—";
               const stats = liveByShift?.[sh.id];
               const exp = Number(sh.opening_cash) + (stats?.cash ?? 0);
               return (

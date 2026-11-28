@@ -55,8 +55,27 @@ function DefaultErrorComponent({ error, reset }: { error: Error; reset: () => vo
 }
 
 export const getRouter = () => {
+  if (typeof window !== "undefined") {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      const restored = p.get("_sp_r");
+      if (restored && restored.startsWith("/")) {
+        window.history.replaceState(null, "", restored);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const basepath =
+    typeof window !== "undefined" &&
+    (window.location.pathname === "/savdopro" || window.location.pathname.startsWith("/savdopro/"))
+      ? "/savdopro"
+      : undefined;
+
   const router = createRouter({
     routeTree,
+    basepath,
     context: {},
     scrollRestoration: true,
     defaultPreloadStaleTime: 0,

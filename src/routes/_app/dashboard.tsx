@@ -1,221 +1,439 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+} from "recharts";
+import {
+  ArrowRight,
+  ShoppingCart,
+  TrendingUp,
+  Users,
+  Wallet,
+  Star,
+  Flame,
+  BarChart3,
+  Clock,
+  ShieldCheck,
+  Download,
+} from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { StatCard } from "@/components/layout/StatCard";
-import { fmtMoney, fmtDate, getProductUnit } from "@/lib/format";
-import { Banknote, CreditCard, ShoppingCart, TrendingUp, Users, Boxes, Radio, Building2 } from "lucide-react";
-import { Link } from "@tanstack/react-router";
-import { useAuth } from "@/lib/auth-context";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { fetchAll } from "@/lib/fetch-all";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { dayBoundsMs, roundQty } from "@/lib/accounting";
+import { fmtDate, fmtMoney, fmtNum, localDateISO } from "@/lib/format";
+import {
+  compareProductsOrder,
+  exportFullBackup,
+  getLocalDBStats,
+  getPOSCatalog,
+  listLocalBranches,
+  listLocalCustomers,
+  listLocalPayments,
+  listLocalSales,
+} from "@/lib/local-db";
+import { saveExportBlob } from "@/lib/native-bridge";
+import { toast } from "sonner";
+import { useActiveShift } from "@/lib/use-active-shift";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/_app/dashboard")({ component: Dashboard });
+export const Route = createFileRoute("/_app/dashboard")({
+  component: DashboardPage,
+});
 
-interface SaleItemPreview { quantity: number | string; products: { name: string } | null }
-interface SaleRow { id: string; branch_id?: string | null; branches?: { name: string } | null; customers?: { name: string } | null; sale_items?: SaleItemPreview[] | null; total_sale: number | string; profit: number | string; amount_paid: number | string; payment_method: string | null; created_at: string; status: string; }
+export function DashboardPage() {
+  const [prodTab, setProdTab] = useState<"sold" | "pinned" | "chart">("sold");
 
-function Dashboard() {
-  const { profile, isSuperAdmin } = useAuth();
-  const qc = useQueryClient();
+  const today = localDateISO();
+  const yesterday = localDateISO(undefined, -1);
+  const [todayFrom, todayTo] = useMemo(() => dayBoundsMs(today), [today]);
+  const [yestFrom, yestTo] = useMemo(() => dayBoundsMs(yesterday), [yesterday]);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["dashboard", profile?.branch_id, isSuperAdmin],
-    queryFn: async () => {
-      // Only count sales from currently OPEN shifts. When all shifts are closed, totals are 0.
-      let openShiftsQ = supabase.from("shifts").select("id,branch_id").eq("status", "open");
-      if (!isSuperAdmin && profile?.branch_id) openShiftsQ = openShiftsQ.eq("branch_id", profile.branch_id);
-      const { data: openShifts } = await openShiftsQ;
-      const openShiftIds = (openShifts ?? []).map((s) => s.id);
+  const { data: activeShift } = useActiveShift();
 
-      let list: SaleRow[] = [];
-      if (openShiftIds.length > 0) {
-        let salesQ = supabase.from("sales").select("total_sale,profit,amount_paid,payment_method,created_at,id,status,branch_id,branches(name),customers(name),sale_items(quantity,products(name))").in("shift_id", openShiftIds).eq("status", "completed").order("created_at", { ascending: false });
-        if (!isSuperAdmin && profile?.branch_id) salesQ = salesQ.eq("branch_id", profile.branch_id);
-        list = await fetchAll<SaleRow>(salesQ);
-      }
-      const totalRevenue = list.reduce((a, s) => a + Number(s.total_sale), 0);
-      const totalProfit = list.reduce((a, s) => a + Number(s.profit), 0);
-      const cash = list.filter((s) => s.payment_method === "cash").reduce((a, s) => a + Number(s.amount_paid), 0);
-      const click = list.filter((s) => s.payment_method === "click").reduce((a, s) => a + Number(s.amount_paid), 0);
-
-      // Per-branch breakdown
-      const branchMap = new Map<string, { name: string; revenue: number; profit: number; count: number }>();
-      list.forEach((s) => {
-        const id = s.branch_id ?? "—";
-        const ex = branchMap.get(id) ?? { name: s.branches?.name ?? "—", revenue: 0, profit: 0, count: 0 };
-        ex.revenue += Number(s.total_sale);
-        ex.profit += Number(s.profit);
-        ex.count += 1;
-        branchMap.set(id, ex);
-      });
-      const branchStats = Array.from(branchMap.values()).sort((a, b) => b.revenue - a.revenue);
-
-      // Hourly aggregation for today (00 - 23)
-      const byHour = new Map<number, { day: string; revenue: number; profit: number }>();
-      for (let h = 0; h < 24; h++) {
-        byHour.set(h, { day: `${String(h).padStart(2, "0")}:00`, revenue: 0, profit: 0 });
-      }
-      list.forEach((s) => {
-        const h = new Date(s.created_at).getHours();
-        const e = byHour.get(h);
-        if (e) { e.revenue += Number(s.total_sale); e.profit += Number(s.profit); }
-      });
-      const series = Array.from(byHour.values());
-
-      const [{ count: customerCount }, { count: batchCount }, debt] = await Promise.all([
-        supabase.from("customers").select("*", { count: "exact", head: true }).is("deleted_at", null),
-        supabase.from("inventory_batches").select("*", { count: "exact", head: true }).gt("remaining", 0),
-        fetchAll<{ balance: number | string }>(supabase.from("customers").select("balance").is("deleted_at", null)),
-      ]);
-      const totalDebt = debt.reduce((a, c) => a + Number(c.balance), 0);
-
-      return { totalRevenue, totalProfit, cash, click, salesCount: list.length, customerCount: customerCount ?? 0, batchCount: batchCount ?? 0, totalDebt, recent: list.slice(0, 8), series, branchStats };
-    },
+  const { data: todaySales = [] } = useQuery({
+    queryKey: ["dash-sales-today", today],
+    queryFn: () => listLocalSales({ fromTs: todayFrom, toTs: todayTo }),
   });
 
-  // Realtime: invalidate dashboard on any sale or batch change
-  useEffect(() => {
-    const ch = supabase.channel("dashboard-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "sales" }, () => qc.invalidateQueries({ queryKey: ["dashboard"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "payments" }, () => qc.invalidateQueries({ queryKey: ["dashboard"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "customers" }, () => qc.invalidateQueries({ queryKey: ["dashboard"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "shifts" }, () => qc.invalidateQueries({ queryKey: ["dashboard"] }))
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [qc]);
+  const { data: yestSales = [] } = useQuery({
+    queryKey: ["dash-sales-yest", yesterday],
+    queryFn: () => listLocalSales({ fromTs: yestFrom, toTs: yestTo }),
+  });
+
+  const { data: todayPayments = [] } = useQuery({
+    queryKey: ["dash-payments-today", today],
+    queryFn: () => listLocalPayments({ fromTs: todayFrom, toTs: todayTo }),
+  });
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ["customers"],
+    queryFn: listLocalCustomers,
+  });
+
+  const { data: branches = [] } = useQuery({
+    queryKey: ["branches"],
+    queryFn: listLocalBranches,
+  });
+
+  const { data: catalog = [] } = useQuery({
+    queryKey: ["pos-catalog"],
+    queryFn: () => getPOSCatalog(),
+  });
+
+  const { data: dbStats, refetch: refetchStats } = useQuery({
+    queryKey: ["local-db-stats"],
+    queryFn: getLocalDBStats,
+  });
+
+  const [backingUp, setBackingUp] = useState(false);
+  const needsBackupReminder = useMemo(() => {
+    if (!dbStats || dbStats.salesCount < 3) return false;
+    if (!dbStats.lastBackupAt) return true;
+    return Date.now() - new Date(dbStats.lastBackupAt).getTime() > 3 * 86400_000;
+  }, [dbStats]);
+
+  const handleQuickBackup = async () => {
+    setBackingUp(true);
+    try {
+      const bundle = await exportFullBackup();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json;charset=utf-8" });
+      await saveExportBlob(blob, `SavdoPro_Zaxira_${localDateISO()}.json`, "application/json");
+      await refetchStats();
+      toast.success("Zaxira saqlandi!");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const kpi = useMemo(() => {
+    const rev = todaySales.reduce((s, x) => s + Number(x.total_sale || 0), 0);
+    const profit = todaySales.reduce((s, x) => s + Number(x.profit || 0), 0);
+    const yRev = yestSales.reduce((s, x) => s + Number(x.total_sale || 0), 0);
+
+    let cash = 0;
+    let click = 0;
+    for (const p of todayPayments) {
+      if (p.method === "cash") cash += Number(p.amount || 0);
+      else if (p.method === "click") click += Number(p.amount || 0);
+    }
+
+    const totalDebt = customers
+      .filter((c) => c.balance > 0)
+      .reduce((s, c) => s + Number(c.balance || 0), 0);
+    const debtorCount = customers.filter((c) => c.balance > 0).length;
+
+    const deltaPct = yRev > 0 ? Math.round(((rev - yRev) / yRev) * 100) : null;
+
+    return { rev, profit, count: todaySales.length, cash, click, totalDebt, debtorCount, deltaPct };
+  }, [todaySales, yestSales, todayPayments, customers]);
+
+  const hourlyChart = useMemo(() => {
+    const buckets = Array.from({ length: 24 }, (_, h) => ({
+      hour: `${String(h).padStart(2, "0")}:00`,
+      total: 0,
+    }));
+    for (const s of todaySales) {
+      const hr = new Date(s.created_at).getHours();
+      if (hr >= 0 && hr < 24) {
+        buckets[hr].total += Number(s.total_sale || 0);
+      }
+    }
+    const activeHours = buckets.filter((b, idx) => b.total > 0 || (idx >= 8 && idx <= 21));
+    return activeHours.length > 0 ? activeHours : buckets.slice(8, 21);
+  }, [todaySales]);
+
+  // Sold products today + global sold/pinned/chart views
+  const todayProductBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      { product_id: string; name: string; qty: number; total: number; unit: string }
+    >();
+    for (const s of todaySales) {
+      for (const it of s.items ?? []) {
+        const cur = map.get(it.product_id) ?? {
+          product_id: it.product_id,
+          name: it.product_name,
+          qty: 0,
+          total: 0,
+          unit: it.unit || "dona",
+        };
+        cur.qty = roundQty(cur.qty + Number(it.quantity || 0));
+        cur.total += Number(it.total_price || 0);
+        map.set(it.product_id, cur);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [todaySales]);
+
+  const displayedProducts = useMemo(() => {
+    if (prodTab === "pinned") {
+      return catalog.filter((c) => c.pinned).sort(compareProductsOrder);
+    }
+    if (prodTab === "chart") {
+      return catalog.filter((c) => c.in_chart).sort(compareProductsOrder);
+    }
+    return [];
+  }, [catalog, prodTab]);
+
+  const branchBreakdown = useMemo(() => {
+    return branches.map((b) => {
+      const bSales = todaySales.filter((s) => s.branch_id === b.id);
+      const rev = bSales.reduce((sum, s) => sum + Number(s.total_sale || 0), 0);
+      const prof = bSales.reduce((sum, s) => sum + Number(s.profit || 0), 0);
+      return { id: b.id, name: b.name, count: bSales.length, rev, prof };
+    });
+  }, [branches, todaySales]);
 
   return (
-    <>
-      <PageHeader title="Boshqaruv paneli" description="Bugungi ko'rsatkichlar" action={
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"><Radio className="h-3 w-3 text-success animate-pulse" /> Realtime</span>
-      } />
-      <div className="p-4 lg:p-6 space-y-4 lg:space-y-6">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <StatCard label="Tushum (bugun)" value={isLoading ? "—" : fmtMoney(data?.totalRevenue)} icon={<TrendingUp className="h-4 w-4" />} accent="success" hint="Bugungi kassa tushumi" />
-          {isSuperAdmin && (
-            <StatCard label="Foyda (FIFO)" value={isLoading ? "—" : fmtMoney(data?.totalProfit)} icon={<TrendingUp className="h-4 w-4" />} accent="primary" hint="Avtomatik tannarx hisobi" />
-          )}
-          <StatCard label="Naqd to'lov" value={isLoading ? "—" : fmtMoney(data?.cash)} icon={<Banknote className="h-4 w-4" />} accent="success" />
-          <StatCard label="Click / Karta" value={isLoading ? "—" : fmtMoney(data?.click)} icon={<CreditCard className="h-4 w-4" />} accent="cyan" />
-          <StatCard label="Sotuvlar soni" value={isLoading ? "—" : (data?.salesCount ?? 0)} icon={<ShoppingCart className="h-4 w-4" />} accent="primary" />
-          <StatCard label="Mijozlar" value={isLoading ? "—" : (data?.customerCount ?? 0)} icon={<Users className="h-4 w-4" />} accent="cyan" />
-          <StatCard label="Aktiv partiyalar" value={isLoading ? "—" : (data?.batchCount ?? 0)} icon={<Boxes className="h-4 w-4" />} accent="primary" />
-          <StatCard label="Mijozlar qarzi" value={isLoading ? "—" : fmtMoney(data?.totalDebt)} icon={<CreditCard className="h-4 w-4" />} accent={Number(data?.totalDebt) > 0 ? "warning" : "success"} hint={Number(data?.totalDebt) > 0 ? "Nasiya qoldig'i" : "Qarzlar yo'q"} />
-        </div>
-
-        <div className="rounded-xl border border-white/[0.08] bg-card/90 backdrop-blur-md overflow-hidden shadow-lg shadow-black/20">
-          <div className="border-b border-white/[0.08] px-4 py-3.5 flex items-center justify-between">
-            <div className="text-sm font-semibold tracking-tight">{isSuperAdmin ? "Tushum va Foyda dinamikasi" : "Tushum dinamikasi"} — Bugun (soatlar)</div>
-            <div className="flex items-center gap-3 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50" />Tushum</span>
-              {isSuperAdmin && (
-                <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-blue-400 shadow-sm shadow-blue-400/50" />Foyda</span>
+    <div className="space-y-4 pb-8 min-w-0">
+      <PageHeader
+        title="Boshqaruv paneli"
+        description={`Bugun: ${today} · Oflayn va Onlayn mustaqil rejim`}
+        action={
+          <div className="flex items-center gap-2">
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-xs",
+                activeShift
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                  : "border-border text-muted-foreground"
               )}
-            </div>
+            >
+              <Clock className="h-3 w-3 mr-1" />
+              {activeShift ? "Smena ochiq" : "Mustaqil kassa"}
+            </Badge>
+            <Button size="sm" asChild>
+              <Link to="/pos">
+                <ShoppingCart className="h-3.5 w-3.5 mr-1.5" />
+                Tez Kassa
+              </Link>
+            </Button>
           </div>
-          <div className="p-3 h-[270px]">
+        }
+      />
+
+      {needsBackupReminder && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            <ShieldCheck className="h-4 w-4 text-amber-400 shrink-0" />
+            <span className="text-amber-200">
+              Ma'lumotlaringiz faqat telefonda saqlanmoqda — ehtiyot shart uchun zaxira nusxa (JSON) olib Telegramga tashlab qo'ying.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={backingUp}
+            onClick={() => void handleQuickBackup()}
+            className="h-8 text-xs gap-1.5 border-amber-500/50 text-amber-300 hover:bg-amber-500/20 shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {backingUp ? "Saqlanmoqda..." : "Hozir zaxira olish"}
+          </Button>
+        </div>
+      )}
+
+      {/* Top KPI Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard
+          label="Bugungi tushum"
+          value={fmtMoney(kpi.rev)}
+          hint={`${kpi.count} ta sotuv${kpi.deltaPct !== null ? ` · kecha: ${kpi.deltaPct >= 0 ? "+" : ""}${kpi.deltaPct}%` : ""}`}
+          icon={<TrendingUp className="h-4 w-4" />}
+          accent="primary"
+        />
+        <StatCard
+          label="Bugungi foyda"
+          value={fmtMoney(kpi.profit)}
+          hint="Sof foyda (sotuv - tannarx)"
+          icon={<Wallet className="h-4 w-4" />}
+          accent="success"
+        />
+        <StatCard
+          label="Kassa tushumi (Naqd + Click)"
+          value={fmtMoney(kpi.cash + kpi.click)}
+          hint={`Naqd: ${fmtMoney(kpi.cash)} · Click: ${fmtMoney(kpi.click)}`}
+          icon={<ShoppingCart className="h-4 w-4" />}
+          accent="cyan"
+        />
+        <StatCard
+          label="Mijozlar qarzi"
+          value={fmtMoney(kpi.totalDebt)}
+          hint={`${kpi.debtorCount} ta qarzdor mijoz`}
+          icon={<Users className="h-4 w-4" />}
+          accent={kpi.totalDebt > 0 ? "warning" : "primary"}
+        />
+      </div>
+
+      {/* Main Chart + Quick Pinned/Sold/Chart Products */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4 min-w-0">
+        <div className="rounded-xl border bg-card p-4 space-y-3 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Soatlik sotuv grafigi</h2>
+              <p className="text-xs text-muted-foreground">Bugungi soatlar kesimidagi tushum</p>
+            </div>
+            <Link to="/reports" className="text-xs text-primary hover:underline flex items-center gap-1">
+              Kunlik jadval <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
+          <div className="h-[220px] w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data?.series ?? []}>
+              <AreaChart data={hourlyChart}>
                 <defs>
-                  <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#10B981" stopOpacity={0.45} />
-                    <stop offset="100%" stopColor="#10B981" stopOpacity={0.0} />
-                  </linearGradient>
-                  <linearGradient id="profGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#3B82F6" stopOpacity={0.4} />
-                    <stop offset="100%" stopColor="#3B82F6" stopOpacity={0.0} />
+                  <linearGradient id="dashRevGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
-                <XAxis dataKey="day" stroke="rgba(255,255,255,0.4)" fontSize={11} tickLine={false} axisLine={false} />
-                <YAxis stroke="rgba(255,255,255,0.4)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)} />
-                <Tooltip
-                  contentStyle={{
-                    background: "rgba(15, 23, 42, 0.95)",
-                    backdropFilter: "blur(8px)",
-                    border: "1px solid rgba(255, 255, 255, 0.12)",
-                    borderRadius: 10,
-                    boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.5)",
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
-                  formatter={(v: number) => fmtMoney(v)}
+                <XAxis dataKey="hour" tick={{ fontSize: 11 }} stroke="#71717a" />
+                <YAxis
+                  tick={{ fontSize: 10 }}
+                  stroke="#71717a"
+                  width={54}
+                  tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
                 />
-                <Area type="monotone" dataKey="revenue" name="Tushum" stroke="#10B981" strokeWidth={2.5} fill="url(#revGrad)" />
-                {isSuperAdmin && (
-                  <Area type="monotone" dataKey="profit" name="Foyda" stroke="#3B82F6" strokeWidth={2.5} fill="url(#profGrad)" />
-                )}
+                <Tooltip
+                  formatter={(val: number) => [fmtMoney(val), "Tushum"]}
+                  contentStyle={{
+                    background: "hsl(var(--card))",
+                    border: "1px solid hsl(var(--border))",
+                    borderRadius: 8,
+                    fontSize: 12,
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="total"
+                  stroke="#10b981"
+                  strokeWidth={2}
+                  fill="url(#dashRevGrad)"
+                />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="rounded-xl border border-white/[0.08] bg-card/90 backdrop-blur-md overflow-hidden shadow-lg shadow-black/20">
-          <div className="border-b border-white/[0.08] px-4 py-3.5 text-sm font-semibold tracking-tight">So'nggi sotuvlar</div>
-          <div className="divide-y divide-white/[0.05]">
-            {(data?.recent ?? []).map((s) => {
-              const itemsList = s.sale_items ?? [];
-              const itemsCount = itemsList.length;
-              const preview = itemsList.slice(0, 3).map((it) => `${it.products?.name ?? "—"} ×${Number(it.quantity)} ${getProductUnit(it.products?.name)}`).join(", ");
-              const more = itemsCount > 3 ? ` +${itemsCount - 3}` : "";
-              const isCash = s.payment_method === "cash";
-              const isClick = s.payment_method === "click";
-              return (
-                <Link key={s.id} to="/sales/$id" params={{ id: s.id }} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-white/[0.03] transition-colors">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03]">
-                      <ShoppingCart className="h-4 w-4 text-primary" />
+        {/* Selected / Sold / Chart products */}
+        <div className="rounded-xl border bg-card p-4 space-y-3 min-w-0">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h2 className="text-sm font-semibold">Mahsulotlar kesimi</h2>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setProdTab("sold")}
+                className={cn(
+                  "px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1",
+                  prodTab === "sold" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                )}
+              >
+                <Flame className="h-3 w-3" /> Bugun sotilgan
+              </button>
+              <button
+                type="button"
+                onClick={() => setProdTab("pinned")}
+                className={cn(
+                  "px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1",
+                  prodTab === "pinned" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                )}
+              >
+                <Star className="h-3 w-3" /> Belgilangan
+              </button>
+              <button
+                type="button"
+                onClick={() => setProdTab("chart")}
+                className={cn(
+                  "px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1",
+                  prodTab === "chart" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                )}
+              >
+                <BarChart3 className="h-3 w-3" /> Grafik
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1">
+            {prodTab === "sold" ? (
+              todayProductBreakdown.length === 0 ? (
+                <div className="py-10 text-center text-xs text-muted-foreground">
+                  Bugun hali sotuv qilinmagan
+                </div>
+              ) : (
+                todayProductBreakdown.map((item) => (
+                  <div
+                    key={item.product_id}
+                    className="flex items-center justify-between gap-2 rounded-lg border bg-background/50 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{item.name}</div>
+                      <div className="text-[11px] text-muted-foreground font-mono">
+                        {fmtNum(item.qty)} {item.unit}
+                      </div>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold font-mono text-sm text-foreground">{fmtMoney(s.total_sale)}</span>
-                        <span className="text-xs text-muted-foreground truncate">{s.customers?.name ?? "Mijozsiz"}</span>
-                      </div>
-                      <div className="text-xs text-muted-foreground/80 truncate mt-0.5">
-                        {preview ? <>{preview}{more} · </> : null}{fmtDate(s.created_at)}
-                      </div>
+                    <div className="font-mono font-semibold text-primary shrink-0">
+                      {fmtMoney(item.total)}
                     </div>
                   </div>
-                  <div className="shrink-0">
-                    <span
-                      className={cn(
-                        "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide uppercase border",
-                        isCash
-                          ? "bg-secondary/70 text-foreground border-border/60"
-                          : isClick
-                          ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
-                          : "bg-muted text-muted-foreground border-border"
-                      )}
-                    >
-                      {s.payment_method ?? "—"}
-                    </span>
+                ))
+              )
+            ) : displayedProducts.length === 0 ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Bu ro'yxatda mahsulot yo'q
+              </div>
+            ) : (
+              displayedProducts.slice(0, 15).map((item) => (
+                <div
+                  key={item.product_id}
+                  className="flex items-center justify-between gap-2 rounded-lg border bg-background/50 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate flex items-center gap-1">
+                      {item.pinned && <Star className="h-3 w-3 text-amber-400 fill-amber-400 shrink-0" />}
+                      <span className="truncate">{item.name}</span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground font-mono">
+                      Jami sotilgan: {fmtNum(item.sold_qty ?? 0)}
+                    </div>
                   </div>
-                </Link>
-              );
-            })}
-            {!isLoading && (data?.recent.length ?? 0) === 0 && <div className="px-4 py-8 text-center text-sm text-muted-foreground">Hali sotuvlar yo'q</div>}
+                  <div className="font-mono font-semibold text-primary shrink-0">
+                    {fmtMoney(item.sell_price)}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
+      </div>
 
-        {isSuperAdmin && (data?.branchStats?.length ?? 0) > 0 && (
-          <div className="rounded-lg border bg-card">
-            <div className="border-b px-4 py-3 flex items-center justify-between">
-              <div className="text-sm font-semibold flex items-center gap-2"><Building2 className="h-4 w-4 text-muted-foreground" /> Filiallar bo'yicha bugun</div>
-              <Link to="/reports" className="text-[11px] text-primary hover:underline">Batafsil →</Link>
-            </div>
-            <div className="divide-y">
-              {(data?.branchStats ?? []).map((b) => (
-                <div key={b.name} className="px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-sm truncate">{b.name}</div>
-                    <div className="text-[11px] text-muted-foreground">{b.count} sotuv</div>
+      {/* Branches + Recent Sales */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
+        {branchBreakdown.length > 0 && (
+          <div className="rounded-xl border bg-card p-4 space-y-2.5">
+            <h2 className="text-sm font-semibold">Filiallar (bugun)</h2>
+            <div className="space-y-2">
+              {branchBreakdown.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between rounded-lg border bg-background/40 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <div className="font-medium">{b.name}</div>
+                    <div className="text-[11px] text-muted-foreground">{b.count} ta sotuv</div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="font-mono font-semibold text-sm">{fmtMoney(b.revenue)}</div>
-                    <div className="font-mono text-[11px] text-muted-foreground">+{fmtMoney(b.profit)}</div>
+                  <div className="text-right font-mono">
+                    <div className="font-semibold text-primary">{fmtMoney(b.rev)}</div>
+                    <div className="text-[11px] text-emerald-400">+{fmtMoney(b.prof)}</div>
                   </div>
                 </div>
               ))}
@@ -223,10 +441,48 @@ function Dashboard() {
           </div>
         )}
 
-        <div className="text-center text-[11px] text-muted-foreground/40 pt-2 pb-6 select-none pointer-events-none">
-          Dasturchi: MuzaffarZed
+        <div className={cn("rounded-xl border bg-card p-4 space-y-2.5", branchBreakdown.length === 0 && "lg:col-span-2")}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">So'nggi sotuvlar (bugun)</h2>
+            <Link to="/sales" className="text-xs text-primary hover:underline flex items-center gap-1">
+              Barchasi <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
+          {todaySales.length === 0 ? (
+            <div className="py-8 text-center text-xs text-muted-foreground">Bugun sotuvlar yo'q</div>
+          ) : (
+            <div className="space-y-1.5">
+              {todaySales.slice(0, 6).map((s) => (
+                <Link
+                  key={s.id}
+                  to="/sales/$id"
+                  params={{ id: s.id }}
+                  className="flex items-center justify-between gap-2 rounded-lg border bg-background/40 px-3 py-2 text-xs hover:border-primary/40 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">
+                      {s.customers?.name ?? s.customer_name ?? "⚠️ Mijozsiz"}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {fmtDate(s.created_at)} · {s.items?.length ?? 0} xil mahsulot
+                    </div>
+                  </div>
+                  <div className="text-right font-mono shrink-0">
+                    <div className="font-semibold">{fmtMoney(s.total_sale)}</div>
+                    {s.remaining_debt > 0 && (
+                      <div className="text-[10px] text-amber-400">Qarz: {fmtMoney(s.remaining_debt)}</div>
+                    )}
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
       </div>
-    </>
+
+      <div className="text-center text-[11px] text-muted-foreground/40 pt-2 select-none pointer-events-none">
+        Dasturchi: MuzaffarZed
+      </div>
+    </div>
   );
 }

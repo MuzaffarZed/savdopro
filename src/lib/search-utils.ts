@@ -15,10 +15,40 @@ const CYR_TO_LAT_MAP: Record<string, string> = {
   "ш": "sh", "ч": "ch", "ё": "yo", "ю": "yu", "я": "ya", "е": "e",
   "ў": "o'", "ғ": "g'", "қ": "q", "ҳ": "h",
   "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ж": "j", "з": "z",
-  "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "n": "н", "о": "o",
+  "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
   "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "x",
-  "ц": "ts", "ъ": "'", "ь": ""
+  "ц": "ts", "э": "e", "ы": "i", "ъ": "'", "ь": ""
 };
+
+const CYR_DISPLAY_PAIRS: Array<[string, string]> = [
+  ["Ш", "Sh"], ["Щ", "Sh"], ["Ч", "Ch"], ["Ё", "Yo"], ["Ю", "Yu"], ["Я", "Ya"], ["Ц", "Ts"],
+  ["Ў", "O'"], ["Ғ", "G'"], ["Қ", "Q"], ["Ҳ", "H"],
+  ["ш", "sh"], ["щ", "sh"], ["ч", "ch"], ["ё", "yo"], ["ю", "yu"], ["я", "ya"], ["ц", "ts"],
+  ["ў", "o'"], ["ғ", "g'"], ["қ", "q"], ["ҳ", "h"],
+  ["А", "A"], ["Б", "B"], ["В", "V"], ["Г", "G"], ["Д", "D"], ["Е", "E"], ["Ж", "J"], ["З", "Z"],
+  ["И", "I"], ["Й", "Y"], ["К", "K"], ["Л", "L"], ["М", "M"], ["Н", "N"], ["О", "O"], ["П", "P"],
+  ["Р", "R"], ["С", "S"], ["Т", "T"], ["У", "U"], ["Ф", "F"], ["Х", "X"], ["Э", "E"], ["Ы", "I"],
+  ["Ъ", "'"], ["Ь", ""],
+  ["а", "a"], ["б", "b"], ["в", "v"], ["г", "g"], ["д", "d"], ["е", "e"], ["ж", "j"], ["з", "z"],
+  ["и", "i"], ["й", "y"], ["к", "k"], ["л", "l"], ["м", "m"], ["н", "n"], ["о", "o"], ["п", "p"],
+  ["р", "r"], ["с", "s"], ["т", "t"], ["у", "u"], ["ф", "f"], ["х", "x"], ["э", "e"], ["ы", "i"],
+  ["ъ", "'"], ["ь", ""],
+];
+
+/**
+ * Katta-kichik harflarni saqlagan holda Kirill matnni Lotin (o'zbek) yozuviga o'giradi.
+ * PDF eksport va standart shriftlarda xatosiz chiqishi uchun ishlatiladi.
+ */
+export function cyrillicToLatinDisplay(text: string): string {
+  if (!text) return "";
+  let out = "";
+  const map = new Map(CYR_DISPLAY_PAIRS);
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    out += map.get(ch) ?? ch;
+  }
+  return out;
+}
 
 /**
  * Lotin yozuvidagi matnni Kirillga o'giradi

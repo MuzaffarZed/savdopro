@@ -1,0 +1,664 @@
+/**
+ * SavdoPro Yagona Tarmoq Sinxronizatsiya Dvigateli (Offline-First Worker <-> Server <-> Boss PC)
+ * Har ikkala markaziy server turini qo'llab-quvvatlaydi:
+ *  1) "server"   -> Kompyuter / Cloudflare Worker D1 URL (http://192.168.x.x:8787 yoki https://...)
+ *  2) "supabase" -> Mavjud Supabase RPC (sp_sync_push / sp_sync_overview)
+ * Dasturchi: MuzaffarZed
+ */
+
+import { supabase } from "@/integrations/supabase/client";
+import { roundMoney, roundQty } from "./accounting";
+import {
+  applySyncedCatalogFromServer,
+  compareProductsOrder,
+  getSyncNetworkConfig,
+  getSyncOutboxPayload,
+  listLocalCustomers,
+  listLocalPayments,
+  listLocalProducts,
+  listLocalSales,
+  markSyncKeysDone,
+  saveSyncNetworkConfig,
+  type LocalCustomer,
+  type LocalPayment,
+  type LocalProduct,
+  type LocalSale,
+  type SyncNetworkConfig,
+} from "./local-db";
+import { getNativeBridge } from "./native-bridge";
+
+export interface NetworkWorkerSummary {
+  workerId: string;
+  workerName: string;
+  workerRole: "worker" | "boss";
+  branchLabel: string;
+  deviceId: string | null;
+  appVersion: string | null;
+  pendingCount: number;
+  lastSeenAt: string | null;
+  salesCount: number;
+  totalSales: number;
+  cashPaid: number;
+  clickPaid: number;
+  totalDebt: number;
+  oldDebtCollected: number;
+  customersVisited: number;
+  allTimeSalesCount: number;
+  allTimeTotal: number;
+}
+
+export interface NetworkOverviewPayload {
+  source: "server" | "supabase" | "local";
+  serverTime: string;
+  lanUrls?: string[];
+  workers: NetworkWorkerSummary[];
+  sales: Array<LocalSale & { worker_id: string; worker_name: string }>;
+  payments: Array<LocalPayment & { worker_id: string; worker_name: string }>;
+  customers: Array<LocalCustomer & { visitedByWorkers?: string[]; totalPurchased?: number; totalPaid?: number; visitsCount?: number }>;
+  products: LocalProduct[];
+  hourlyChart: Array<{ hour: string; total: number; count: number }>;
+  productSummary: Array<{ name: string; unit: string; qty: number; sum: number }>;
+}
+
+export interface SyncLiveState {
+  status: "disabled" | "offline" | "syncing" | "synced" | "error";
+  pendingCount: number;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  workerName: string;
+}
+
+let liveState: SyncLiveState = {
+  status: "disabled",
+  pendingCount: 0,
+  lastSyncAt: null,
+  lastError: null,
+  workerName: "Muzaffar",
+};
+
+const listeners = new Set<() => void>();
+export function subscribeNetworkSyncState(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+export function getNetworkSyncState(): SyncLiveState {
+  return liveState;
+}
+function emitState(patch: Partial<SyncLiveState>) {
+  liveState = { ...liveState, ...patch };
+  listeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+function getAppVersionSafe(): string {
+  try {
+    return getNativeBridge()?.getVersionName?.() || "2.5.0";
+  } catch {
+    return "2.5.0";
+  }
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 9000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function refreshPendingStatus(): Promise<SyncLiveState> {
+  try {
+    const { config, pendingCount } = await getSyncOutboxPayload(false);
+    const online = typeof navigator === "undefined" ? true : navigator.onLine;
+    const status = !config.enabled
+      ? "disabled"
+      : !online
+        ? "offline"
+        : config.lastSyncError
+          ? "error"
+          : "synced";
+    emitState({
+      status,
+      pendingCount,
+      lastSyncAt: config.lastPushAt,
+      lastError: config.lastSyncError,
+      workerName: config.workerName,
+    });
+    return liveState;
+  } catch {
+    return liveState;
+  }
+}
+
+export async function testNetworkServerConnection(cfg?: SyncNetworkConfig): Promise<{
+  ok: boolean;
+  message: string;
+  lanUrls?: string[];
+  details?: Record<string, unknown>;
+}> {
+  const config = cfg ?? (await getSyncNetworkConfig());
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return { ok: false, message: "Internet yoki Wi-Fi aloqasi yo'q (oflayn)." };
+  }
+
+  if (config.mode === "supabase") {
+    const { data, error } = await (supabase.rpc as unknown as (
+      fn: string,
+      args: Record<string, unknown>
+    ) => Promise<{ data: unknown; error: { message: string } | null }>)("sp_sync_overview", {
+      _network_code: config.networkCode,
+    });
+    if (error) {
+      const m = error.message || "";
+      if (m.includes("Could not find the function") || m.includes("does not exist")) {
+        return {
+          ok: false,
+          message:
+            "Supabase bulutida hali `sp_sync_overview` SQL migratsiyasi yoqilmagan! Tayyor SQL ni nusxalab Supabase SQL Editor da 1 marta ishlating yoki Kompyuter Server URL ni tanlang.",
+        };
+      }
+      return { ok: false, message: m };
+    }
+    return { ok: true, message: "Supabase Yagona Tarmoq muvaffaqiyatli ulandi!", details: data as Record<string, unknown> };
+  }
+
+  if (!config.serverUrl) {
+    return { ok: false, message: "Server manzili (URL) bo'sh. Masalan http://192.168.1.50:8787 kiriting." };
+  }
+
+  const health = await fetchJsonWithTimeout(`${config.serverUrl}/api/health`, { method: "GET" }, 6000);
+  await fetchJsonWithTimeout(
+    `${config.serverUrl}/api/sync/register`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Network-Code": config.networkCode,
+      },
+      body: JSON.stringify({
+        networkCode: config.networkCode,
+        worker: {
+          workerId: config.workerId,
+          workerName: config.workerName,
+          workerRole: config.workerRole,
+          branchLabel: config.branchLabel,
+          deviceId: config.deviceId,
+          appVersion: getAppVersionSafe(),
+        },
+      }),
+    },
+    6000
+  );
+  return {
+    ok: true,
+    message: `Server ulandi! (${health.salesCount ?? 0} ta sotuv, ${health.workersCount ?? 0} ta xodim)`,
+    lanUrls: Array.isArray(health.lanUrls) ? health.lanUrls : [],
+    details: health,
+  };
+}
+
+let inFlightPush: Promise<{ ok: boolean; pushedSales: number; pushedPayments: number; message: string }> | null = null;
+
+export async function pushLocalChangesToNetwork(options?: {
+  forceAll?: boolean;
+  silent?: boolean;
+}): Promise<{ ok: boolean; pushedSales: number; pushedPayments: number; message: string }> {
+  if (inFlightPush) return inFlightPush;
+
+  inFlightPush = (async () => {
+    const { config, products, customers, sales, payments, pendingCount } = await getSyncOutboxPayload(
+      Boolean(options?.forceAll)
+    );
+
+    if (!config.enabled) {
+      await refreshPendingStatus();
+      return { ok: false, pushedSales: 0, pushedPayments: 0, message: "Tarmoq sinxronizatsiyasi o'chirilgan." };
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      emitState({ status: "offline", pendingCount, workerName: config.workerName });
+      return { ok: false, pushedSales: 0, pushedPayments: 0, message: "Internet yo'q — oflayn navbatda saqlanadi." };
+    }
+    if (config.mode === "server" && !config.serverUrl) {
+      emitState({ status: "error", pendingCount, lastError: "Server URL kiritilmagan" });
+      return { ok: false, pushedSales: 0, pushedPayments: 0, message: "Server manzili kiritilmagan." };
+    }
+
+    emitState({ status: "syncing", pendingCount, workerName: config.workerName, lastError: null });
+
+    const workerMeta = {
+      workerId: config.workerId,
+      workerName: config.workerName,
+      workerRole: config.workerRole,
+      branchLabel: config.branchLabel,
+      deviceId: config.deviceId,
+      appVersion: getAppVersionSafe(),
+      pendingCount,
+    };
+
+    try {
+      let acceptedSales: string[] = [];
+      let acceptedPayments: string[] = [];
+
+      if (config.mode === "supabase") {
+        const { data, error } = await (supabase.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>
+        ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
+          "sp_sync_push",
+          {
+            _network_code: config.networkCode,
+            _worker: workerMeta,
+            _products: products,
+            _customers: customers,
+            _sales: sales,
+            _payments: payments,
+          }
+        );
+        if (error) throw new Error(error.message);
+        acceptedSales = data?.acceptedSales ?? sales.map((s) => s.idempotency_key || s.id);
+        acceptedPayments = data?.acceptedPayments ?? payments.map((p) => p.idempotency_key || p.id);
+      } else {
+        const res = await fetchJsonWithTimeout(
+          `${config.serverUrl}/api/sync/push`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Network-Code": config.networkCode,
+            },
+            body: JSON.stringify({
+              networkCode: config.networkCode,
+              worker: workerMeta,
+              products,
+              customers,
+              sales,
+              payments,
+            }),
+          },
+          15000
+        );
+        acceptedSales = Array.isArray(res.acceptedSales) ? res.acceptedSales : [];
+        acceptedPayments = Array.isArray(res.acceptedPayments) ? res.acceptedPayments : [];
+      }
+
+      const keysToMark: string[] = [];
+      for (const s of sales) {
+        const key = s.idempotency_key || s.id;
+        if (acceptedSales.includes(key) || acceptedSales.length === sales.length) {
+          keysToMark.push(`sale:${key}:${s.status}`);
+        }
+      }
+      for (const p of payments) {
+        const key = p.idempotency_key || p.id;
+        if (acceptedPayments.includes(key) || acceptedPayments.length === payments.length) {
+          keysToMark.push(`pay:${key}`);
+        }
+      }
+      await markSyncKeysDone(keysToMark);
+
+      const now = new Date().toISOString();
+      await saveSyncNetworkConfig({ lastPushAt: now, lastSyncError: null });
+      const { pendingCount: rem } = await getSyncOutboxPayload(false);
+      emitState({
+        status: "synced",
+        pendingCount: rem,
+        lastSyncAt: now,
+        lastError: null,
+        workerName: config.workerName,
+      });
+      return {
+        ok: true,
+        pushedSales: sales.length,
+        pushedPayments: payments.filter((p) => !p.sale_id).length,
+        message: `${sales.length} ta sotuv va katalog sinxronlandi.`,
+      };
+    } catch (e) {
+      const msg = (e as Error).message || "Sinxronlashda xato";
+      await saveSyncNetworkConfig({ lastSyncError: msg });
+      emitState({
+        status: "error",
+        pendingCount,
+        lastError: msg,
+        workerName: config.workerName,
+      });
+      return { ok: false, pushedSales: 0, pushedPayments: 0, message: msg };
+    }
+  })().finally(() => {
+    inFlightPush = null;
+  });
+
+  return inFlightPush;
+}
+
+export async function pullCatalogFromNetwork(): Promise<{ productsMerged: number; customersMerged: number }> {
+  const cfg = await getSyncNetworkConfig();
+  if (!cfg.enabled) throw new Error("Avval tarmoqqa ulaning");
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new Error("Katalogni tortish uchun internet/Wi-Fi kerak");
+  }
+
+  let products: Partial<LocalProduct>[] = [];
+  let customers: Partial<LocalCustomer>[] = [];
+
+  if (cfg.mode === "supabase") {
+    const overview = await fetchNetworkOverview({ date: "all", workerId: "all", preferServer: true });
+    products = overview.products;
+    customers = overview.customers;
+  } else {
+    const res = await fetchJsonWithTimeout(
+      `${cfg.serverUrl}/api/sync/catalog`,
+      { headers: { "X-Network-Code": cfg.networkCode } },
+      12000
+    );
+    products = Array.isArray(res.products) ? res.products : [];
+    customers = Array.isArray(res.customers) ? res.customers : [];
+  }
+
+  const merged = await applySyncedCatalogFromServer({ products, customers });
+  await saveSyncNetworkConfig({ lastPullAt: new Date().toISOString(), lastSyncError: null });
+  return merged;
+}
+
+function buildOverviewFromRecords(params: {
+  source: "server" | "supabase" | "local";
+  serverTime: string;
+  lanUrls?: string[];
+  rawWorkers: Array<Partial<NetworkWorkerSummary>>;
+  rawSales: Array<LocalSale & { worker_id?: string | null; worker_name?: string | null }>;
+  rawPayments: Array<LocalPayment & { worker_id?: string | null; worker_name?: string | null }>;
+  rawCustomers: LocalCustomer[];
+  rawProducts: LocalProduct[];
+  date: string; // YYYY-MM-DD or "all"
+  workerId: string; // "all" or specific workerId
+}): NetworkOverviewPayload {
+  const filterDate = params.date;
+  const custNameMap = new Map(params.rawCustomers.map((c) => [c.id, c.name]));
+
+  const completedSales = params.rawSales
+    .filter((s) => s.status !== "rolled_back")
+    .map((s) => ({
+      ...s,
+      worker_id: s.worker_id || s.created_by || "local-owner",
+      worker_name: (s as { worker_name?: string | null }).worker_name || s.cashier_name || "Ishchi",
+      customer_name: (s.customer_id ? custNameMap.get(s.customer_id) : null) || s.customer_name || "Mijoz",
+    }))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+
+  const normalizedPayments = params.rawPayments
+    .map((p) => ({
+      ...p,
+      worker_id: p.worker_id || p.created_by || "local-owner",
+      worker_name: p.worker_name || "Ishchi",
+      customer_name: (p.customer_id ? custNameMap.get(p.customer_id) : null) || p.customer_name || "Mijoz",
+    }))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+
+  const sameLocalDay = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 10) === filterDate;
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}` === filterDate;
+  };
+
+  const dateSales = filterDate && filterDate !== "all" ? completedSales.filter((s) => sameLocalDay(s.created_at)) : completedSales;
+  const datePayments =
+    filterDate && filterDate !== "all" ? normalizedPayments.filter((p) => sameLocalDay(p.created_at)) : normalizedPayments;
+
+  const wMap = new Map<string, NetworkWorkerSummary & { _visited: Set<string> }>();
+  const ensureW = (wId: string, wName?: string | null) => {
+    if (!wMap.has(wId)) {
+      wMap.set(wId, {
+        workerId: wId,
+        workerName: wName || wId,
+        workerRole: "worker",
+        branchLabel: "Asosiy",
+        deviceId: null,
+        appVersion: null,
+        pendingCount: 0,
+        lastSeenAt: null,
+        salesCount: 0,
+        totalSales: 0,
+        cashPaid: 0,
+        clickPaid: 0,
+        totalDebt: 0,
+        oldDebtCollected: 0,
+        customersVisited: 0,
+        allTimeSalesCount: 0,
+        allTimeTotal: 0,
+        _visited: new Set(),
+      });
+    }
+    return wMap.get(wId)!;
+  };
+
+  for (const rw of params.rawWorkers) {
+    if (!rw.workerId) continue;
+    const st = ensureW(rw.workerId, rw.workerName);
+    st.workerName = rw.workerName || st.workerName;
+    st.workerRole = rw.workerRole === "boss" ? "boss" : "worker";
+    st.branchLabel = rw.branchLabel || st.branchLabel;
+    st.deviceId = rw.deviceId ?? st.deviceId;
+    st.appVersion = rw.appVersion ?? st.appVersion;
+    st.pendingCount = Number(rw.pendingCount || 0);
+    st.lastSeenAt = rw.lastSeenAt ?? st.lastSeenAt;
+  }
+
+  for (const s of completedSales) {
+    const st = ensureW(s.worker_id, s.worker_name);
+    st.allTimeSalesCount += 1;
+    st.allTimeTotal = roundMoney(st.allTimeTotal + Number(s.total_sale || 0));
+  }
+  for (const s of dateSales) {
+    const st = ensureW(s.worker_id, s.worker_name);
+    st.salesCount += 1;
+    st.totalSales = roundMoney(st.totalSales + Number(s.total_sale || 0));
+    st.totalDebt = roundMoney(st.totalDebt + Number(s.remaining_debt || 0));
+    if (s.customer_id) st._visited.add(s.customer_id);
+  }
+  for (const p of datePayments) {
+    const st = ensureW(p.worker_id, p.worker_name);
+    const amt = Number(p.amount || 0);
+    if (p.method === "click") st.clickPaid = roundMoney(st.clickPaid + amt);
+    else st.cashPaid = roundMoney(st.cashPaid + amt);
+    if (!p.sale_id) st.oldDebtCollected = roundMoney(st.oldDebtCollected + amt);
+    if (p.customer_id) st._visited.add(p.customer_id);
+  }
+
+  const workers: NetworkWorkerSummary[] = Array.from(wMap.values())
+    .map(({ _visited, ...rest }) => ({ ...rest, customersVisited: _visited.size }))
+    .sort((a, b) => b.totalSales - a.totalSales || a.workerName.localeCompare(b.workerName));
+
+  const scopedSales = params.workerId === "all" ? dateSales : dateSales.filter((s) => s.worker_id === params.workerId);
+  const scopedPayments =
+    params.workerId === "all" ? datePayments : datePayments.filter((p) => p.worker_id === params.workerId);
+
+  const hourlyChart = Array.from({ length: 24 }, (_, hour) => ({
+    hour: `${String(hour).padStart(2, "0")}:00`,
+    total: 0,
+    count: 0,
+  }));
+  for (const s of scopedSales) {
+    const h = new Date(s.created_at).getHours();
+    if (hourlyChart[h]) {
+      hourlyChart[h].total = roundMoney(hourlyChart[h].total + Number(s.total_sale || 0));
+      hourlyChart[h].count += 1;
+    }
+  }
+
+  const prodAgg = new Map<string, { name: string; unit: string; qty: number; sum: number }>();
+  for (const s of scopedSales) {
+    for (const it of s.items ?? []) {
+      const key = it.product_name || it.product_id;
+      const cur = prodAgg.get(key) ?? { name: key, unit: it.unit || "dona", qty: 0, sum: 0 };
+      cur.qty = roundQty(cur.qty + Number(it.quantity || 0));
+      cur.sum = roundMoney(cur.sum + Number(it.total_price || 0));
+      prodAgg.set(key, cur);
+    }
+  }
+
+  // Compute canonical customer visitedByWorkers + balance when using RPC/local
+  const custVisitedMap = new Map<string, Set<string>>();
+  for (const s of completedSales) {
+    if (!s.customer_id) continue;
+    if (!custVisitedMap.has(s.customer_id)) custVisitedMap.set(s.customer_id, new Set());
+    custVisitedMap.get(s.customer_id)!.add(s.worker_name);
+  }
+
+  const customers = params.rawCustomers.map((c) => ({
+    ...c,
+    visitedByWorkers: Array.from(custVisitedMap.get(c.id) ?? []),
+  }));
+
+  return {
+    source: params.source,
+    serverTime: params.serverTime,
+    lanUrls: params.lanUrls,
+    workers,
+    sales: scopedSales,
+    payments: scopedPayments,
+    customers,
+    products: [...params.rawProducts].sort(compareProductsOrder),
+    hourlyChart,
+    productSummary: Array.from(prodAgg.values()).sort((a, b) => b.sum - a.sum),
+  };
+}
+
+export async function fetchNetworkOverview(opts: {
+  date: string; // YYYY-MM-DD or "all"
+  workerId: string;
+  preferServer?: boolean;
+}): Promise<NetworkOverviewPayload> {
+  const cfg = await getSyncNetworkConfig();
+  const online = typeof navigator === "undefined" ? true : navigator.onLine;
+
+  if (cfg.enabled && online && opts.preferServer !== false) {
+    if (cfg.mode === "supabase") {
+      const { data, error } = await (supabase.rpc as unknown as (
+        fn: string,
+        args: Record<string, unknown>
+      ) => Promise<{
+        data: {
+          serverTime?: string;
+          workers?: Array<Partial<NetworkWorkerSummary>>;
+          products?: LocalProduct[];
+          customers?: LocalCustomer[];
+          sales?: LocalSale[];
+          payments?: LocalPayment[];
+        } | null;
+        error: { message: string } | null;
+      }>)("sp_sync_overview", { _network_code: cfg.networkCode });
+      if (error) throw new Error(error.message);
+      return buildOverviewFromRecords({
+        source: "supabase",
+        serverTime: data?.serverTime ?? new Date().toISOString(),
+        rawWorkers: data?.workers ?? [],
+        rawSales: data?.sales ?? [],
+        rawPayments: data?.payments ?? [],
+        rawCustomers: data?.customers ?? [],
+        rawProducts: data?.products ?? [],
+        date: opts.date,
+        workerId: opts.workerId,
+      });
+    }
+
+    if (cfg.serverUrl) {
+      const q = new URLSearchParams({
+        date: opts.date || "all",
+        workerId: opts.workerId || "all",
+      });
+      const res = await fetchJsonWithTimeout(
+        `${cfg.serverUrl}/api/sync/overview?${q.toString()}`,
+        { headers: { "X-Network-Code": cfg.networkCode } },
+        10000
+      );
+      return {
+        source: "server",
+        serverTime: res.serverTime || new Date().toISOString(),
+        lanUrls: Array.isArray(res.lanUrls) ? res.lanUrls : [],
+        workers: Array.isArray(res.workers) ? res.workers : [],
+        sales: Array.isArray(res.sales) ? res.sales : [],
+        payments: Array.isArray(res.payments) ? res.payments : [],
+        customers: Array.isArray(res.customers) ? res.customers : [],
+        products: Array.isArray(res.products) ? res.products : [],
+        hourlyChart: Array.isArray(res.hourlyChart) ? res.hourlyChart : [],
+        productSummary: Array.isArray(res.productSummary) ? res.productSummary : [],
+      };
+    }
+  }
+
+  // Fallback seamlessly to local device DB (also lets single-device owners view Boss dashboard cleanly!)
+  const [sales, payments, customers, products] = await Promise.all([
+    listLocalSales({ includeRolledBack: false }),
+    listLocalPayments(),
+    listLocalCustomers(),
+    listLocalProducts(),
+  ]);
+
+  return buildOverviewFromRecords({
+    source: "local",
+    serverTime: new Date().toISOString(),
+    rawWorkers: [
+      {
+        workerId: cfg.workerId,
+        workerName: cfg.workerName,
+        workerRole: cfg.workerRole,
+        branchLabel: cfg.branchLabel,
+        deviceId: cfg.deviceId,
+        appVersion: getAppVersionSafe(),
+        lastSeenAt: new Date().toISOString(),
+      },
+    ],
+    rawSales: sales as unknown as LocalSale[],
+    rawPayments: payments as unknown as LocalPayment[],
+    rawCustomers: customers,
+    rawProducts: products,
+    date: opts.date,
+    workerId: opts.workerId,
+  });
+}
+
+let joinConsumePromise: Promise<boolean> | null = null;
+
+export function consumeNetworkJoinUrlParams(): Promise<boolean> {
+  if (typeof window === "undefined") return Promise.resolve(false);
+  if (joinConsumePromise) return joinConsumePromise;
+
+  const params = new URLSearchParams(window.location.search);
+  const joinServer = params.get("joinServer")?.trim();
+  const joinCode = params.get("joinCode")?.trim();
+  const joinRole = params.get("joinRole")?.trim();
+  if (!joinServer && !joinCode) return Promise.resolve(false);
+
+  params.delete("joinServer");
+  params.delete("joinCode");
+  params.delete("joinRole");
+  const cleanSearch = params.toString();
+  const nextUrl = window.location.pathname + (cleanSearch ? `?${cleanSearch}` : "") + window.location.hash;
+  window.history.replaceState({}, "", nextUrl);
+
+  joinConsumePromise = saveSyncNetworkConfig({
+    enabled: true,
+    mode: joinServer === "supabase" ? "supabase" : "server",
+    serverUrl: joinServer && joinServer !== "supabase" ? joinServer : undefined,
+    networkCode: joinCode || "savdopro-2026",
+    workerRole: joinRole === "boss" ? "boss" : undefined,
+  }).then(() => true);
+
+  return joinConsumePromise;
+}

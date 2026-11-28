@@ -449,6 +449,9 @@ export async function sendTelegramMessage(
   if (!botToken || !chatId) {
     return { ok: false, error: "Telegram bot token yoki Chat ID kiritilmagan" };
   }
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return { ok: false, error: "Internet yo'q (oflayn rejim)" };
+  }
   try {
     const url = `https://api.telegram.org/bot${botToken.trim()}/sendMessage`;
     const res = await fetch(url, {

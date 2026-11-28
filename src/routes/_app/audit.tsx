@@ -1,8 +1,6 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,9 +8,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fmtDate, fmtMoney, fmtNum } from "@/lib/format";
-import { fetchAll } from "@/lib/fetch-all";
 import { ArrowRight, Calendar, Pencil, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  listLocalAuditLogs,
+  listLocalBranches,
+  listLocalCustomers,
+  listLocalProducts,
+  listLocalWarehouses,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/audit")({ component: AuditPage });
 
@@ -106,7 +110,6 @@ const DATE_FIELDS = new Set(["created_at","updated_at","closed_at","opened_at","
 const isUuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
 function AuditPage() {
-  const { isSuperAdmin } = useAuth();
   const [table, setTable] = useState<string>("all");
   const [action, setAction] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -117,38 +120,34 @@ function AuditPage() {
 
   const { data: rows } = useQuery({
     queryKey: ["audit-logs"],
-    queryFn: async () => fetchAll<AuditRow>(supabase.from("audit_logs").select("*").order("changed_at", { ascending: false })),
-    enabled: isSuperAdmin,
+    queryFn: listLocalAuditLogs,
   });
 
-  const { data: profiles } = useQuery({
-    queryKey: ["audit-profiles"],
-    queryFn: async () => (await supabase.from("profiles").select("id,name")).data ?? [],
-  });
   const { data: customers } = useQuery({
     queryKey: ["audit-customers"],
-    queryFn: async () => (await supabase.from("customers").select("id,name")).data ?? [],
+    queryFn: listLocalCustomers,
   });
   const { data: products } = useQuery({
     queryKey: ["audit-products"],
-    queryFn: async () => (await supabase.from("products").select("id,name")).data ?? [],
+    queryFn: listLocalProducts,
   });
   const { data: warehouses } = useQuery({
     queryKey: ["audit-warehouses"],
-    queryFn: async () => (await supabase.from("warehouses").select("id,name")).data ?? [],
+    queryFn: listLocalWarehouses,
   });
   const { data: branches } = useQuery({
     queryKey: ["audit-branches"],
-    queryFn: async () => (await supabase.from("branches").select("id,name")).data ?? [],
+    queryFn: listLocalBranches,
   });
 
   const lookup = useMemo(() => {
     const m = new Map<string, string>();
-    [profiles, customers, products, warehouses, branches].forEach((arr) => {
+    m.set("local-owner", "Egasi (Mustaqil)");
+    [customers, products, warehouses, branches].forEach((arr) => {
       (arr ?? []).forEach((r) => m.set(r.id, r.name));
     });
     return m;
-  }, [profiles, customers, products, warehouses, branches]);
+  }, [customers, products, warehouses, branches]);
 
   const nameOf = (id: string | null | undefined) => {
     if (!id) return "—";
@@ -173,7 +172,6 @@ function AuditPage() {
 
   const filtered = useMemo(() => {
     return (rows ?? []).filter((r) => {
-      if (r.action !== "UPDATE" && r.action !== "DELETE") return false;
       if (table !== "all" && r.table_name !== table) return false;
       if (action !== "all" && r.action !== action) return false;
       if (dateFrom && new Date(r.changed_at) < new Date(dateFrom)) return false;
@@ -188,8 +186,6 @@ function AuditPage() {
   }, [rows, table, action, search, dateFrom, dateTo, lookup]);
 
   const visible = filtered.slice(0, limit);
-
-  if (!isSuperAdmin) return <Navigate to="/dashboard" />;
 
   const ActionIcon = ({ a }: { a: AuditRow["action"] }) =>
     a === "DELETE" ? <Trash2 className="h-3.5 w-3.5" /> : a === "UPDATE" ? <Pencil className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />;

@@ -1,57 +1,29 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { useQuery } from "@tanstack/react-query";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { fmtMoney, fmtNum, fmtDate } from "@/lib/format";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Boxes, Radio, Tag } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { usePricelist } from "@/lib/use-pricelist";
-import { fetchAll } from "@/lib/fetch-all";
+import { listLocalBatches, listLocalWarehouses } from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/inventory")({ component: InventoryPage });
 
 function InventoryPage() {
   const [warehouseId, setWarehouseId] = useState<string>("all");
-  const { isSuperAdmin, profile } = useAuth();
-  const qc = useQueryClient();
+  const { isSuperAdmin } = useAuth();
   const { defaultMarkup, overrides } = usePricelist();
 
-  // Realtime — boshqa foydalanuvchining sotuvi/transferi/braki ham qoldiqni yangilaydi
-  useEffect(() => {
-    const ch = supabase.channel("inventory-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_batches" }, () => qc.invalidateQueries({ queryKey: ["batches"] }))
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_movements" }, () => qc.invalidateQueries({ queryKey: ["batches"] }))
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [qc]);
-
   const { data: warehouses } = useQuery({
-    queryKey: ["warehouses", isSuperAdmin, profile?.branch_id],
-    queryFn: async () => {
-      let q = supabase.from("warehouses").select("id,name,type,branch_id").is("deleted_at", null).order("type");
-      if (!isSuperAdmin && profile?.branch_id) q = q.eq("branch_id", profile.branch_id);
-      return (await q).data ?? [];
-    },
+    queryKey: ["warehouses"],
+    queryFn: listLocalWarehouses,
   });
 
   const { data: rows } = useQuery({
-    queryKey: ["batches", warehouseId, isSuperAdmin, profile?.branch_id],
-    queryFn: async () => {
-      let q = supabase.from("inventory_batches")
-        .select("id,quantity,remaining,cost_price,created_at,product_id,warehouse_id,products(name,category),warehouses(name)")
-        .gt("remaining", 0).order("created_at");
-      if (warehouseId !== "all") q = q.eq("warehouse_id", warehouseId);
-      else if (!isSuperAdmin && warehouses && warehouses.length > 0) {
-        q = q.in("warehouse_id", warehouses.map((w) => w.id));
-      } else if (!isSuperAdmin) {
-        // Wait until warehouses load before fetching anything for non-admin
-        return [];
-      }
-      return fetchAll<any>(q);
-    },
-    enabled: isSuperAdmin || !!warehouses,
+    queryKey: ["batches", warehouseId],
+    queryFn: () => listLocalBatches(warehouseId === "all" ? undefined : warehouseId),
   });
 
   const totalValue = (rows ?? []).reduce((a, r) => a + Number(r.remaining) * Number(r.cost_price), 0);

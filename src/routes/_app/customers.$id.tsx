@@ -1,7 +1,6 @@
 import { createFileRoute, useNavigate, useParams, Link } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -15,7 +14,6 @@ import { toast } from "sonner";
 import { fmtMoney, fmtDate, newIdempotencyKey, getProductUnit } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { generateAkt, type AktRow } from "@/lib/pdf-akt";
-import { enqueueDebtPayment, applyLocalOptimisticDebtPayment } from "@/lib/offline-store";
 import { dispatchNasiyaPaymentNotification } from "@/lib/nasiya-notify";
 import { CustomerTelegramLinkDialog } from "@/components/customers/CustomerTelegramLinkDialog";
 import {
@@ -26,6 +24,17 @@ import {
   type CustomerTelegramLink,
 } from "@/lib/telegram-service";
 import { Badge } from "@/components/ui/badge";
+import {
+  deleteLocalCustomer,
+  deleteLocalDebtPayment,
+  getLocalCustomer,
+  listLocalPayments,
+  listLocalSales,
+  processLocalDebtPayment,
+  rollbackOrDeleteLocalSale,
+  updateLocalCustomer,
+  updateLocalDebtPayment,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/customers/$id")({ component: CustomerDetail });
 
@@ -34,24 +43,6 @@ function CustomerDetail() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { isSuperAdmin } = useAuth();
-
-  useEffect(() => {
-    const ch = supabase
-      .channel(`customer-${id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "sales", filter: `customer_id=eq.${id}` }, () => {
-        qc.invalidateQueries({ queryKey: ["customer-sales", id] });
-        qc.invalidateQueries({ queryKey: ["customer", id] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "payments", filter: `customer_id=eq.${id}` }, () => {
-        qc.invalidateQueries({ queryKey: ["customer-payments-all", id] });
-        qc.invalidateQueries({ queryKey: ["customer", id] });
-      })
-      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "customers", filter: `id=eq.${id}` }, () => {
-        qc.invalidateQueries({ queryKey: ["customer", id] });
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [id, qc]);
 
   const [editPay, setEditPay] = useState<{ id: string; amount: string; note: string } | null>(null);
   const [deletePayId, setDeletePayId] = useState<string | null>(null);
@@ -82,7 +73,7 @@ function CustomerDetail() {
 
   const { data: customer } = useQuery({
     queryKey: ["customer", id],
-    queryFn: async () => (await supabase.from("customers").select("*").eq("id", id).maybeSingle()).data,
+    queryFn: () => getLocalCustomer(id),
   });
 
   const updateCustomer = useMutation({
@@ -90,30 +81,20 @@ function CustomerDetail() {
       if (!editCustomer) return;
       const trimmed = editCustomer.name.trim();
       if (!trimmed) throw new Error("Ism bo'sh bo'lmasligi kerak");
-      const payload: { name: string; phone: string | null; balance?: number; opening_balance?: number } = {
+      const bal = Number(editCustomer.balance);
+      if (isSuperAdmin && !Number.isFinite(bal)) throw new Error("Balans noto'g'ri");
+      await updateLocalCustomer(id, {
         name: trimmed,
         phone: editCustomer.phone.trim() || null,
-      };
-      if (isSuperAdmin) {
-        const bal = Number(editCustomer.balance);
-        if (!Number.isFinite(bal)) throw new Error("Balans noto'g'ri");
-        payload.balance = bal;
-        payload.opening_balance = bal;
-      }
-      const { error } = await supabase.from("customers").update(payload).eq("id", id);
-      if (error) throw error;
+        ...(isSuperAdmin ? { opening_balance: bal } : {}),
+      });
     },
     onSuccess: () => { toast.success("Mijoz yangilandi"); setEditCustomer(null); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const removeCustomer = useMutation({
-    mutationFn: async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      const { data, error } = await supabase.rpc("delete_customer", { _customer_id: id, _user_id: user!.id } as never);
-      if (error) throw error;
-      return data as unknown as string;
-    },
+    mutationFn: () => deleteLocalCustomer(id),
     onSuccess: (result) => {
       toast.success(result === "deleted" ? "Mijoz butunlay o'chirildi" : "Mijoz arxivlandi (tarixi saqlandi)");
       qc.invalidateQueries({ queryKey: ["customers"] });
@@ -124,42 +105,37 @@ function CustomerDetail() {
 
   const { data: sales } = useQuery({
     queryKey: ["customer-sales", id],
-    queryFn: async () => (await supabase.from("sales").select("id,total_sale,amount_paid,remaining_debt,payment_method,status,created_at,sale_items(quantity,total_price,product_id,products(name))").eq("customer_id", id).order("created_at", { ascending: false })).data ?? [],
+    queryFn: () => listLocalSales({ customerId: id, includeRolledBack: true }),
   });
 
   const { data: payments } = useQuery({
     queryKey: ["customer-payments-all", id],
-    queryFn: async () => (await supabase.from("payments").select("id,amount,method,note,sale_id,created_at").eq("customer_id", id).order("created_at", { ascending: false })).data ?? [],
+    queryFn: () => listLocalPayments({ customerId: id }),
   });
 
   const updatePay = useMutation({
     mutationFn: async () => {
       if (!editPay) return;
-      const { error } = await supabase.from("payments").update({ amount: Number(editPay.amount), note: editPay.note || null }).eq("id", editPay.id);
-      if (error) throw error;
-      // Always recompute the customer's authoritative balance after manual edits
-      await supabase.rpc("recalc_customer_balance" as never, { _customer_id: id } as never);
+      const prevPay = (payments ?? []).find((p) => p.id === editPay.id);
+      await updateLocalDebtPayment(
+        editPay.id,
+        Number(editPay.amount),
+        (prevPay?.method ?? "cash") as "cash" | "click",
+        editPay.note || null
+      );
     },
     onSuccess: () => { toast.success("To'lov yangilandi"); setEditPay(null); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const deletePay = useMutation({
-    mutationFn: async (pid: string) => {
-      const { data: { user } } = await supabase.auth.getUser();
-      const { error } = await supabase.rpc("delete_payment", { _payment_id: pid, _user_id: user!.id } as never);
-      if (error) throw error;
-    },
+    mutationFn: (pid: string) => deleteLocalDebtPayment(pid),
     onSuccess: () => { toast.success("O'chirildi, qarz qoldig'i qayta hisoblandi"); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const rollbackSale = useMutation({
-    mutationFn: async (sid: string) => {
-      const { data: { user } } = await supabase.auth.getUser();
-      const { error } = await supabase.rpc("rollback_sale", { _sale_id: sid, _user_id: user!.id } as never);
-      if (error) throw error;
-    },
+    mutationFn: (sid: string) => rollbackOrDeleteLocalSale(sid, false),
     onSuccess: () => { toast.success("Sotuv bekor qilindi"); qc.invalidateQueries(); },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -168,45 +144,17 @@ function CustomerDetail() {
     mutationFn: async () => {
       const amt = Number(payAmount);
       if (!(amt > 0)) throw new Error("Summa to'g'ri kiritilmagan");
-      const { data: { user } } = await supabase.auth.getUser();
-
-      // Offline handling
-      if (!navigator.onLine) {
-        await enqueueDebtPayment({
-          id: payIdemKey,
-          created_at: Date.now(),
-          payload: {
-            _customer_id: id,
-            _amount: amt,
-            _method: payMethod as "cash" | "click",
-            _note: payNote || null,
-            _user_id: user?.id || "offline-user",
-            _idempotency_key: payIdemKey,
-          },
-          status: "pending",
-          attempts: 0,
-        });
-        await applyLocalOptimisticDebtPayment(id, amt);
-        return { offline: true, amt };
-      }
-
-      const { error } = await supabase.rpc("process_debt_payment", {
-        _customer_id: id,
-        _amount: amt,
-        _method: payMethod,
-        _note: payNote || null,
-        _user_id: user!.id,
-        _idempotency_key: payIdemKey,
-      } as never);
-      if (error) throw error;
-      return { offline: false, amt };
+      await processLocalDebtPayment({
+        customer_id: id,
+        amount: amt,
+        method: payMethod,
+        note: payNote || null,
+        idempotency_key: payIdemKey || newIdempotencyKey(),
+      });
+      return { amt };
     },
-    onSuccess: (res) => {
-      if (res?.offline) {
-        toast.success("Oflayn to'lov saqlandi", { description: "Internet kelganda avtomatik serverga yuboriladi" });
-      } else {
-        toast.success("To'lov qabul qilindi");
-      }
+    onSuccess: () => {
+      toast.success("To'lov qabul qilindi");
 
       // Avtomatik Nasiya To'lov Kvitansiyasi (Telegram Bot v2 & Zaxira SMS)
       if (customer) {
@@ -369,12 +317,12 @@ function CustomerDetail() {
                     >
                       <Send className="h-3 w-3" /> Telegram: Ulangan
                     </Badge>
-                  ) : tgLinkInfo?.linkStatus === "pending" ? (
+                  ) : tgLinkInfo?.linkStatus === "disconnected" ? (
                     <Badge
                       className="bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border-amber-500/30 cursor-pointer gap-1.5 py-1 px-2.5 transition-colors"
                       onClick={() => setTgDialogOpen(true)}
                     >
-                      <Send className="h-3 w-3" /> Telegram: Kutilmoqda
+                      <Send className="h-3 w-3" /> Telegram: Uzilgan
                     </Badge>
                   ) : (
                     <Button

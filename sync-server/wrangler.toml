@@ -1,0 +1,12 @@
+name = "savdopro-sync"
+main = "cf-worker.ts"
+compatibility_date = "2026-06-01"
+
+# Cloudflare D1 bazasini ulash uchun:
+# 1) npx wrangler d1 create savdopro_network
+# 2) npx wrangler d1 execute savdopro_network --file=./sync-server/d1-schema.sql --remote
+# 3) quyidagi database_id ni almashtirib npx wrangler deploy bajaring
+[[d1_databases]]
+binding = "DB"
+database_name = "savdopro_network"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

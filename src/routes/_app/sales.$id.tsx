@@ -1,7 +1,6 @@
 import { createFileRoute, Link, useParams, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { useMemo, useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,12 +13,20 @@ import { toast } from "sonner";
 import { fmtMoney, fmtDate, fmtNum, getProductUnit } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth-context";
+import {
+  getLocalSale,
+  listLocalCustomers,
+  listLocalProducts,
+  rollbackOrDeleteLocalSale,
+  updateLocalSaleItems,
+  updateLocalSalePayment,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/sales/$id")({ component: SaleDetail });
 
 function SaleDetail() {
   const { id } = useParams({ from: "/_app/sales/$id" });
-  const { isSuperAdmin, user } = useAuth();
+  const { isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [editOpen, setEditOpen] = useState(false);
@@ -32,57 +39,55 @@ function SaleDetail() {
 
   const { data: sale } = useQuery({
     queryKey: ["sale", id],
-    queryFn: async () => (await supabase.from("sales").select("*,customers(name,phone),branches(name),warehouses(name)").eq("id", id).maybeSingle()).data,
+    queryFn: () => getLocalSale(id),
   });
 
-  const { data: cashier } = useQuery({
-    queryKey: ["sale-cashier", sale?.created_by],
-    queryFn: async () => (await supabase.from("profiles").select("name,username").eq("id", sale!.created_by!).maybeSingle()).data,
-    enabled: !!sale?.created_by,
-  });
+  const cashier = sale?.cashier_name
+    ? { name: sale.cashier_name, username: "mustaqil" }
+    : null;
 
-  const { data: items } = useQuery({
-    queryKey: ["sale-items", id],
-    queryFn: async () => (await supabase.from("sale_items").select("id,product_id,quantity,sell_price,total_price,total_cost,products(name)").eq("sale_id", id)).data ?? [],
-  });
+  const items = useMemo(
+    () =>
+      (sale?.items ?? []).map((it) => ({
+        ...it,
+        products: { name: it.product_name },
+      })),
+    [sale]
+  );
 
-  // FIFO trace via inventory_movements
-  const { data: trace } = useQuery({
-    queryKey: ["sale-trace", id, items?.map((i) => i.id).join(",")],
-    queryFn: async () => {
-      if (!items || items.length === 0) return [];
-      const ids = items.map((i) => i.id);
-      const { data } = await supabase.from("inventory_movements")
-        .select("ref_id,batch_id,quantity,cost_price,inventory_batches(created_at,cost_price,quantity)")
-        .in("ref_id", ids).eq("ref_type", "sale_item").eq("type", "sale");
-      return data ?? [];
-    },
-    enabled: !!items?.length,
-  });
+  const trace: Array<{
+    ref_id: string;
+    batch_id: string;
+    quantity: number;
+    cost_price: number;
+    inventory_batches: { created_at: string; cost_price: number; quantity: number } | null;
+  }> = [];
 
   const { data: customers } = useQuery({
     queryKey: ["customers-light"],
-    queryFn: async () => (await supabase.from("customers").select("id,name").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalCustomers,
     enabled: isSuperAdmin && editOpen,
   });
 
   const { data: allProducts } = useQuery({
     queryKey: ["products-light"],
-    queryFn: async () => (await supabase.from("products").select("id,name").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalProducts,
     enabled: isSuperAdmin && itemsOpen,
   });
 
   const updateSale = useMutation({
     mutationFn: async () => {
-      const amount = Number(eAmount || 0);
-      const { error } = await supabase.rpc("update_sale_payment", {
-        _sale_id: id,
-        _amount_paid: amount,
-        _payment_method: eMethod as never,
-        _customer_id: eCustomer === "none" ? null : eCustomer,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      if (!eCustomer || eCustomer === "none") {
+        throw new Error("Mijoz tanlanishi shart! Mijozsiz sotuv mumkin emas.");
+      }
+      const normalizedMethod: "cash" | "click" = eMethod === "click" ? "click" : "cash";
+      const amount = eMethod === "debt" ? 0 : Number(eAmount || 0);
+      await updateLocalSalePayment(
+        id,
+        amount,
+        normalizedMethod,
+        eCustomer
+      );
     },
     onSuccess: () => {
       toast.success("Sotuv yangilandi");
@@ -96,8 +101,7 @@ function SaleDetail() {
 
   const deleteSale = useMutation({
     mutationFn: async () => {
-      const { error } = await supabase.rpc("delete_sale", { _sale_id: id, _user_id: user!.id } as never);
-      if (error) throw error;
+      await rollbackOrDeleteLocalSale(id, true);
     },
     onSuccess: () => {
       toast.success("Sotuv o'chirildi", { description: "Sklat va mijoz balansi tiklandi" });
@@ -113,12 +117,7 @@ function SaleDetail() {
         .filter((i) => i.product_id && Number(i.quantity) > 0)
         .map((i) => ({ product_id: i.product_id, quantity: Number(i.quantity), sell_price: Number(i.sell_price || 0) }));
       if (payload.length === 0) throw new Error("Kamida bitta mahsulot kerak");
-      const { error } = await supabase.rpc("update_sale_items", {
-        _sale_id: id,
-        _items: payload as never,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      await updateLocalSaleItems(id, payload);
     },
     onSuccess: () => {
       toast.success("Sotuv mahsulotlari yangilandi");
@@ -267,11 +266,10 @@ function SaleDetail() {
               <p className="mt-1 text-[11px] text-muted-foreground">Mahsulot va miqdorlar tahrirlanmaydi. Faqat to'lov ma'lumotlari.</p>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs">Mijoz</Label>
-              <Select value={eCustomer} onValueChange={setECustomer}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+              <Label className="text-xs">Mijoz *</Label>
+              <Select value={eCustomer === "none" ? "" : eCustomer} onValueChange={setECustomer}>
+                <SelectTrigger><SelectValue placeholder="Mijozni tanlang..." /></SelectTrigger>
                 <SelectContent className="max-h-72">
-                  <SelectItem value="none">— Mijozsiz —</SelectItem>
                   {(customers ?? []).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
                 </SelectContent>
               </Select>

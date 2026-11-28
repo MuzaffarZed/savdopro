@@ -1,8 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/layout/PageHeader";
+import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
 import { fmtMoney, fmtDate, getProductUnit } from "@/lib/format";
 import { ShoppingCart, Download, ExternalLink, Pencil, Trash2, Loader2, Package, Plus, X, CalendarIcon } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
@@ -17,8 +17,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { downloadCSV } from "@/lib/csv";
 import { useAuth } from "@/lib/auth-context";
-import { fetchAll } from "@/lib/fetch-all";
 import { toast } from "sonner";
+import {
+  listLocalBranches,
+  listLocalCustomers,
+  listLocalProducts,
+  listLocalSales,
+  rollbackOrDeleteLocalSale,
+  updateLocalSaleItems,
+  updateLocalSalePayment,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/sales")({ component: SalesPage });
 
@@ -54,35 +62,35 @@ function SalesPage() {
 
   const { data: branches } = useQuery({
     queryKey: ["branches-light"],
-    queryFn: async () => (await supabase.from("branches").select("id,name").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalBranches,
   });
 
   const { data: sales } = useQuery({
-    queryKey: ["sales", fromDate?.toISOString() ?? null, toDate?.toISOString() ?? null, branchFilter],
+    queryKey: ["sales", fromDate?.getTime() ?? null, toDate?.getTime() ?? null, branchFilter],
     queryFn: async () => {
-      let q = supabase
-          .from("sales")
-          .select("id,total_sale,total_cost,profit,amount_paid,remaining_debt,payment_method,status,created_at,customer_id,branch_id,customers(name),sale_items(id,product_id,quantity,sell_price,total_price,products(name))")
-          .neq("status", "rolled_back");
-      if (fromDate) q = q.gte("created_at", new Date(fromDate.setHours(0,0,0,0)).toISOString());
-      if (toDate) {
-        const end = new Date(toDate); end.setHours(23,59,59,999);
-        q = q.lte("created_at", end.toISOString());
-      }
-      if (branchFilter !== "all") q = q.eq("branch_id", branchFilter);
-      return fetchAll<SaleRow>(q.order("created_at", { ascending: false }));
+      const fromTs = fromDate
+        ? new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate(), 0, 0, 0, 0).getTime()
+        : undefined;
+      const toTs = toDate
+        ? new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate(), 23, 59, 59, 999).getTime()
+        : undefined;
+      return (await listLocalSales({
+        fromTs,
+        toTs,
+        branchId: branchFilter,
+      })) as unknown as SaleRow[];
     },
   });
 
   const { data: customers } = useQuery({
     queryKey: ["customers-light"],
-    queryFn: async () => (await supabase.from("customers").select("id,name").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalCustomers,
     enabled: isSuperAdmin && (!!editSale || !!itemsSale),
   });
 
   const { data: allProducts } = useQuery({
     queryKey: ["products-light"],
-    queryFn: async () => (await supabase.from("products").select("id,name").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalProducts,
     enabled: isSuperAdmin && !!itemsSale,
   });
 
@@ -90,7 +98,7 @@ function SalesPage() {
     setEditSale(s);
     setEAmount(String(s.amount_paid));
     setEMethod((s.payment_method as string) ?? "cash");
-    setECustomer(s.customer_id ?? "none");
+    setECustomer(s.customer_id ?? "");
   };
 
   const openItems = (s: SaleRow) => {
@@ -104,17 +112,12 @@ function SalesPage() {
 
   const updateItemsMut = useMutation({
     mutationFn: async () => {
-      if (!itemsSale || !user) return;
+      if (!itemsSale) return;
       const payload = eItems
         .filter((i) => i.product_id && Number(i.quantity) > 0)
         .map((i) => ({ product_id: i.product_id, quantity: Number(i.quantity), sell_price: Number(i.sell_price || 0) }));
       if (payload.length === 0) throw new Error("Kamida bitta mahsulot kerak");
-      const { error } = await supabase.rpc("update_sale_items", {
-        _sale_id: itemsSale.id,
-        _items: payload as never,
-        _user_id: user.id,
-      } as never);
-      if (error) throw error;
+      await updateLocalSaleItems(itemsSale.id, payload);
     },
     onSuccess: () => {
       toast.success("Sotuv mahsulotlari yangilandi");
@@ -126,15 +129,18 @@ function SalesPage() {
 
   const updateMut = useMutation({
     mutationFn: async () => {
-      if (!editSale || !user) return;
-      const { error } = await supabase.rpc("update_sale_payment", {
-        _sale_id: editSale.id,
-        _amount_paid: Number(eAmount || 0),
-        _payment_method: eMethod,
-        _customer_id: eCustomer === "none" ? null : eCustomer,
-        _user_id: user.id,
-      } as never);
-      if (error) throw error;
+      if (!editSale) return;
+      if (!eCustomer || eCustomer === "none") {
+        throw new Error("Mijoz tanlanishi shart! Mijozsiz sotuv mumkin emas.");
+      }
+      const normalizedMethod: "cash" | "click" = eMethod === "click" ? "click" : "cash";
+      const amt = eMethod === "debt" ? 0 : Number(eAmount || 0);
+      await updateLocalSalePayment(
+        editSale.id,
+        amt,
+        normalizedMethod,
+        eCustomer
+      );
     },
     onSuccess: () => {
       toast.success("Sotuv yangilandi");
@@ -147,9 +153,7 @@ function SalesPage() {
 
   const deleteMut = useMutation({
     mutationFn: async (sid: string) => {
-      if (!user) return;
-      const { error } = await supabase.rpc("delete_sale", { _sale_id: sid, _user_id: user.id } as never);
-      if (error) throw error;
+      await rollbackOrDeleteLocalSale(sid, true);
     },
     onSuccess: () => {
       toast.success("Sotuv to'liq o'chirildi");
@@ -240,6 +244,7 @@ function SalesPage() {
             </Button>
           )}
         </div>
+        <UnassignedSalesRepair className="mb-1" />
         <div className="rounded-lg border bg-card overflow-hidden">
           {/* Mobile cards */}
           <div className="sm:hidden divide-y">
@@ -249,7 +254,11 @@ function SalesPage() {
                   <Link to="/sales/$id" params={{ id: s.id }} className="min-w-0 flex-1 active:bg-muted/40 rounded">
                     <div className="font-medium text-sm truncate flex items-center gap-1.5">
                       <ShoppingCart className="h-3.5 w-3.5 text-primary shrink-0" />
-                      {s.customers?.name ?? <span className="text-muted-foreground">Mijozsiz</span>}
+                      {s.customers?.name ?? (
+                        <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-400">
+                          ⚠️ Mijozsiz
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-muted-foreground truncate">
                       {fmtDate(s.created_at)} · <span className="uppercase">{s.payment_method ?? "—"}</span>
@@ -309,7 +318,13 @@ function SalesPage() {
                     </td>
                     <td className="px-4 py-2.5 max-w-[260px]">
                       <Link to="/sales/$id" params={{ id: s.id }} className="block hover:text-primary">
-                        <div className="truncate">{s.customers?.name ?? <span className="text-muted-foreground">—</span>}</div>
+                        <div className="truncate">
+                          {s.customers?.name ?? (
+                            <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-400">
+                              ⚠️ Mijozsiz
+                            </span>
+                          )}
+                        </div>
                         {(s.sale_items?.length ?? 0) > 0 && (
                           <div className="text-[11px] text-muted-foreground truncate">
                             {s.sale_items!.slice(0, 3).map((it) => `${it.products?.name ?? "—"} ×${Number(it.quantity)} ${getProductUnit(it.products?.name)}`).join(", ")}
@@ -368,11 +383,10 @@ function SalesPage() {
                 Jami: <span className="font-mono font-semibold">{fmtMoney(editSale.total_sale)}</span>
               </div>
               <div className="space-y-1.5">
-                <Label>Mijoz</Label>
-                <Select value={eCustomer} onValueChange={setECustomer}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                <Label>Mijoz *</Label>
+                <Select value={eCustomer === "none" ? "" : eCustomer} onValueChange={setECustomer}>
+                  <SelectTrigger><SelectValue placeholder="Mijozni tanlang..." /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">— Mijozsiz —</SelectItem>
                     {(customers ?? []).map((c) => (
                       <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
                     ))}

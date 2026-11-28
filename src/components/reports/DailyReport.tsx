@@ -1,173 +1,205 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth-context";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Building2, Download, FileText, Filter, Printer } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { fmtMoney, getProductUnit } from "@/lib/format";
-import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { dayBoundsMs, roundQty } from "@/lib/accounting";
+import { useAuth } from "@/lib/auth-context";
 import { downloadCSV } from "@/lib/csv";
-import { toast } from "sonner";
-import { Download, FileText, Building2 } from "lucide-react";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { fmtMoney, getProductUnit, localDateISO } from "@/lib/format";
+import {
+  compareProductsOrder,
+  listLocalBranches,
+  listLocalCustomers,
+  listLocalPayments,
+  listLocalProducts,
+  listLocalSales,
+} from "@/lib/local-db";
+import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { printHtmlDocument } from "@/lib/native-bridge";
+import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
 import { cn } from "@/lib/utils";
 
-function todayISO() { return new Date().toISOString().slice(0, 10); }
-
 interface DailyReportProps {
-  /** When true, the component is embedded inside the Reports page (skip own header). */
   embedded?: boolean;
 }
 
+type ColumnScope = "sold" | "chart" | "pinned" | "all_chart_and_sold";
+
 export function DailyReport({ embedded = false }: DailyReportProps) {
-  const { profile, isSuperAdmin } = useAuth();
-  const qc = useQueryClient();
+  const { isSuperAdmin } = useAuth();
 
-  const [date, setDate] = useState(todayISO());
-  const [branchId, setBranchId] = useState<string>(
-    isSuperAdmin ? "all" : (profile?.branch_id ?? "all"),
-  );
+  const [date, setDate] = useState(() => localDateISO());
+  const [branchId, setBranchId] = useState<string>("all");
+  const [colScope, setColScope] = useState<ColumnScope>("sold");
 
-  const fromTs = `${date}T00:00:00`;
-  const toTs = `${date}T23:59:59`;
+  const [fromMs, toMs] = useMemo(() => dayBoundsMs(date), [date]);
 
-  // Branches for filter
-  const { data: branches } = useQuery({
-    queryKey: ["daily-report-branches"],
-    queryFn: async () =>
-      (await supabase.from("branches").select("id,name").is("deleted_at", null).order("name"))
-        .data ?? [],
-    enabled: isSuperAdmin,
+  const { data: branches = [] } = useQuery({
+    queryKey: ["branches"],
+    queryFn: listLocalBranches,
   });
 
-  // Sales for the day
-  const { data: sales } = useQuery({
+  const { data: products = [] } = useQuery({
+    queryKey: ["products"],
+    queryFn: listLocalProducts,
+  });
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ["customers"],
+    queryFn: listLocalCustomers,
+  });
+
+  const { data: sales = [] } = useQuery({
     queryKey: ["daily-report-sales", date, branchId],
-    queryFn: async () => {
-      let q = supabase
-        .from("sales")
-        .select(
-          "id,customer_id,branch_id,total_sale,amount_paid,payment_method,remaining_debt,status,created_at,customers(id,name,phone,balance)",
-        )
-        .eq("status", "completed")
-        .gte("created_at", fromTs)
-        .lte("created_at", toTs)
-        .order("created_at", { ascending: true });
-      if (branchId !== "all") q = q.eq("branch_id", branchId);
-      return (await q).data ?? [];
-    },
+    queryFn: () => listLocalSales({ fromTs: fromMs, toTs: toMs, branchId }),
   });
 
-  const saleIds = useMemo(() => (sales ?? []).map((s) => s.id as string), [sales]);
-
-  // Sale items joined to product
-  const { data: items } = useQuery({
-    queryKey: ["daily-report-items", saleIds.join(",")],
-    enabled: saleIds.length > 0,
-    queryFn: async () => {
-      const { data } = await supabase
-        .from("sale_items")
-        .select("sale_id,product_id,quantity,products(id,name)")
-        .in("sale_id", saleIds);
-      return data ?? [];
-    },
-  });
-
-  // Payments today: sale-linked payments + customer profile debt payments.
-  // Branch filtering uses sale/shift first, because customer.branch_id may differ from where cash was received.
-  const { data: payments } = useQuery({
+  const { data: allPayments = [] } = useQuery({
     queryKey: ["daily-report-payments", date, branchId],
     queryFn: async () => {
-      const q = supabase
-        .from("payments")
-        .select("id,customer_id,amount,method,sale_id,created_at,customers(id,name,balance,branch_id),sales(customer_id,branch_id)")
-        .gte("created_at", fromTs)
-        .lte("created_at", toTs);
-      const { data } = await q;
-      const rows = data ?? [];
-      if (branchId === "all") return rows;
-      return rows.filter((r) => {
-        const sale = r.sales as unknown as { branch_id: string | null } | null;
-        const c = r.customers as unknown as { branch_id: string | null } | null;
-        return sale?.branch_id === branchId || c?.branch_id === branchId;
-      });
+      const list = await listLocalPayments({ fromTs: fromMs, toTs: toMs });
+      if (branchId === "all") return list;
+      return list.filter(
+        (p) => p.sales?.branch_id === branchId || p.customers?.branch_id === branchId || p.branch_id === branchId
+      );
     },
   });
 
-  // Realtime invalidation
-  useEffect(() => {
-    const ch = supabase
-      .channel("daily-report-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "sales" }, () =>
-        qc.invalidateQueries({ queryKey: ["daily-report-sales"] }),
-      )
-      .on("postgres_changes", { event: "*", schema: "public", table: "sale_items" }, () =>
-        qc.invalidateQueries({ queryKey: ["daily-report-items"] }),
-      )
-      .on("postgres_changes", { event: "*", schema: "public", table: "payments" }, () =>
-        {
-          qc.invalidateQueries({ queryKey: ["daily-report-payments"] });
-          qc.invalidateQueries({ queryKey: ["daily-report-sales"] });
-          qc.invalidateQueries({ queryKey: ["daily-report-name-lookup"] });
-        },
-      )
-      .on("postgres_changes", { event: "*", schema: "public", table: "customers" }, () =>
-        {
-          qc.invalidateQueries({ queryKey: ["daily-report-sales"] });
-          qc.invalidateQueries({ queryKey: ["daily-report-name-lookup"] });
-        },
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(ch);
-    };
-  }, [qc]);
+  const customerMap = useMemo(
+    () => new Map(customers.map((c) => [c.id, c])),
+    [customers]
+  );
 
-  // ---- Aggregate into pivot
+  // Build product column list strictly obeying the user's fixed custom product sequence (`compareProductsOrder`)!
+  const productOrder = useMemo(() => {
+    const orderedCatalog = [...products].sort(compareProductsOrder);
+    const metaByName = new Map<
+      string,
+      { unit?: string | null; in_chart: boolean; pinned: boolean; sort_order?: number; created_at?: string }
+    >();
+    const soldQtyByName = new Map<string, number>();
+
+    for (const p of orderedCatalog) {
+      metaByName.set(p.name, {
+        unit: p.unit,
+        in_chart: p.in_chart ?? true,
+        pinned: !!p.pinned,
+        sort_order: p.sort_order,
+        created_at: p.created_at,
+      });
+    }
+    for (const s of sales) {
+      for (const it of s.items ?? []) {
+        soldQtyByName.set(it.product_name, roundQty((soldQtyByName.get(it.product_name) ?? 0) + Number(it.quantity || 0)));
+        if (!metaByName.has(it.product_name)) {
+          metaByName.set(it.product_name, { unit: it.unit, in_chart: true, pinned: false });
+        }
+      }
+    }
+
+    const candidates: Array<{
+      name: string;
+      unit: string;
+      pinned?: boolean;
+      sort_order?: number;
+      created_at?: string;
+    }> = [];
+    const seen = new Set<string>();
+    const pushItem = (
+      name: string,
+      meta?: { unit?: string | null; pinned?: boolean; sort_order?: number; created_at?: string }
+    ) => {
+      if (seen.has(name)) return;
+      seen.add(name);
+      candidates.push({
+        name,
+        unit: getProductUnit(name, null, meta?.unit),
+        pinned: meta?.pinned,
+        sort_order: meta?.sort_order,
+        created_at: meta?.created_at,
+      });
+    };
+
+    if (colScope === "sold") {
+      for (const p of orderedCatalog) {
+        if ((soldQtyByName.get(p.name) ?? 0) > 0) pushItem(p.name, p);
+      }
+      for (const name of soldQtyByName.keys()) {
+        if (!seen.has(name)) pushItem(name, metaByName.get(name));
+      }
+    } else if (colScope === "pinned") {
+      for (const p of orderedCatalog) {
+        if (p.pinned) pushItem(p.name, p);
+      }
+      for (const name of soldQtyByName.keys()) {
+        if (metaByName.get(name)?.pinned) pushItem(name, metaByName.get(name));
+      }
+    } else if (colScope === "chart") {
+      for (const p of orderedCatalog) {
+        if (p.in_chart ?? true) pushItem(p.name, p);
+      }
+    } else {
+      for (const p of orderedCatalog) {
+        if (p.pinned || p.in_chart || (soldQtyByName.get(p.name) ?? 0) > 0) {
+          pushItem(p.name, p);
+        }
+      }
+      for (const name of soldQtyByName.keys()) {
+        if (!seen.has(name)) pushItem(name, metaByName.get(name));
+      }
+    }
+
+    return candidates.sort(compareProductsOrder).map(({ name, unit }) => ({ name, unit }));
+  }, [products, sales, colScope]);
+
   type Row = {
     customerId: string;
     customerName: string;
-    productQty: Map<string, number>; // productName -> qty
+    productQty: Map<string, number>;
     summa: number;
     naqd: number;
     click: number;
-    qarz: number; // bugungi qarz (from sales today)
-    eskiQarzTolovi: number; // payments today (no sale link)
-    customerBalance: number; // current balance (hozirgi qarz, includes today)
-    firstSaleAt: number; // earliest sale timestamp (ms) for ordering
+    qarz: number;
+    eskiQarzTolovi: number;
+    customerBalance: number;
+    firstSaleAt: number;
   };
-
-  const productOrder = useMemo(() => {
-    const order: string[] = [];
-    const seen = new Set<string>();
-    (items ?? []).forEach((it) => {
-      const p = it.products as unknown as { name: string } | null;
-      const name = p?.name ?? "—";
-      if (!seen.has(name)) {
-        seen.add(name);
-        order.push(name);
-      }
-    });
-    return order;
-  }, [items]);
 
   const rows = useMemo<Row[]>(() => {
     const byCust = new Map<string, Row>();
-    const get = (id: string, name: string, balance: number) => {
+    const getOrInit = (id: string, fallbackName?: string | null) => {
       let r = byCust.get(id);
       if (!r) {
+        const isUnassigned = id.startsWith("unassigned");
+        const cust = !isUnassigned ? customerMap.get(id) : undefined;
         r = {
           customerId: id,
-          customerName: name,
+          customerName: cust?.name ?? fallbackName ?? (isUnassigned ? "Mijozsiz sotuv" : "Mijoz"),
           productQty: new Map(),
           summa: 0,
           naqd: 0,
           click: 0,
           qarz: 0,
           eskiQarzTolovi: 0,
-          customerBalance: balance,
+          customerBalance: cust?.balance ?? 0,
           firstSaleAt: Number.POSITIVE_INFINITY,
         };
         byCust.set(id, r);
@@ -175,51 +207,42 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       return r;
     };
 
-    // Sales
-    (sales ?? []).forEach((s) => {
-      const c = s.customers as unknown as
-        | { id: string; name: string; balance: number }
-        | null;
-      const cid = (s.customer_id as string) ?? "no-customer";
-      const cname = c?.name ?? "Mijozsiz";
-      const cbal = Number(c?.balance ?? 0);
-      const r = get(cid, cname, cbal);
-      const amount = Number(s.total_sale);
-      r.summa += amount;
-      const ts = new Date(s.created_at as string).getTime();
+    const saleKeyBySaleId = new Map<string, string>();
+    let unassignedSeq = 0;
+
+    for (const s of sales) {
+      let cid = s.customer_id ?? "";
+      let fallbackName = s.customers?.name ?? s.customer_name;
+      if (!cid) {
+        unassignedSeq += 1;
+        cid = `unassigned:${s.id}`;
+        const t = new Date(s.created_at).toLocaleTimeString("uz-UZ", { hour: "2-digit", minute: "2-digit" });
+        fallbackName = `⚠️ Mijozsiz #${unassignedSeq} (${t})`;
+      }
+      saleKeyBySaleId.set(s.id, cid);
+      const r = getOrInit(cid, fallbackName);
+      r.summa += Number(s.total_sale || 0);
+      const ts = new Date(s.created_at).getTime();
       if (ts < r.firstSaleAt) r.firstSaleAt = ts;
-    });
 
-    // Items into pivot — match sale_id back to customer_id
-    const saleToCust = new Map<string, string>();
-    (sales ?? []).forEach((s) =>
-      saleToCust.set(s.id as string, (s.customer_id as string) ?? "no-customer"),
-    );
-    (items ?? []).forEach((it) => {
-      const cid = saleToCust.get(it.sale_id as string);
-      if (!cid) return;
-      const r = byCust.get(cid);
-      if (!r) return;
-      const p = it.products as unknown as { name: string } | null;
-      const pname = p?.name ?? "—";
-      r.productQty.set(pname, (r.productQty.get(pname) ?? 0) + Number(it.quantity));
-    });
+      for (const it of s.items ?? []) {
+        const prevQty = r.productQty.get(it.product_name) ?? 0;
+        r.productQty.set(it.product_name, roundQty(prevQty + Number(it.quantity || 0)));
+      }
+    }
 
-    // All payments today (at-sale + customer profile payments) feed NAQD/CLICK so cashflow is real.
-    (payments ?? []).forEach((p) => {
-      const sale = p.sales as unknown as { customer_id?: string | null } | null;
-      const cid = ((p.customer_id as string | null) ?? sale?.customer_id) ?? "no-customer";
-      const c = p.customers as unknown as { name?: string | null; balance?: number | string | null } | null;
-      let r = byCust.get(cid);
-      if (!r) r = get(cid, c?.name ?? "—", Number(c?.balance ?? 0));
-      const amt = Number(p.amount);
+    for (const p of allPayments) {
+      const cid =
+        p.customer_id ??
+        p.sales?.customer_id ??
+        (p.sale_id ? saleKeyBySaleId.get(p.sale_id) : undefined) ??
+        `unassigned-pay:${p.id}`;
+      const r = getOrInit(cid, p.customers?.name ?? p.customer_name);
+      const amt = Number(p.amount || 0);
       if (p.method === "cash") r.naqd += amt;
       else if (p.method === "click") r.click += amt;
-    });
+    }
 
-    // Per-row:
-    // bugungi qarz = bugungi sotuv - bugun tushgan barcha to'lovlar.
-    // Mijoz profilidan kiritilgan naqd/click ham shu kundagi qarzni kamaytiradi.
     return Array.from(byCust.values())
       .map((r) => {
         const paidToday = r.naqd + r.click;
@@ -228,33 +251,8 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
         return r;
       })
       .sort((a, b) => a.firstSaleAt - b.firstSaleAt);
-  }, [sales, items, payments]);
+  }, [sales, allPayments, customerMap]);
 
-  // Backfill names for repayment-only rows
-  const missingNameIds = rows.filter((r) => r.customerName === "—").map((r) => r.customerId);
-  const { data: nameLookup } = useQuery({
-    queryKey: ["daily-report-name-lookup", missingNameIds.join(",")],
-    enabled: missingNameIds.length > 0,
-    queryFn: async () => {
-      const { data } = await supabase
-        .from("customers")
-        .select("id,name,balance")
-        .in("id", missingNameIds);
-      return data ?? [];
-    },
-  });
-  const enrichedRows = useMemo(() => {
-    if (!nameLookup?.length) return rows;
-    const m = new Map(nameLookup.map((c) => [c.id, c]));
-    return rows.map((r) => {
-      const lookup = m.get(r.customerId);
-      return lookup
-        ? { ...r, customerName: lookup.name, customerBalance: Number(lookup.balance) }
-        : r;
-    });
-  }, [rows, nameLookup]);
-
-  // Totals (JAMI row)
   const totals = useMemo(() => {
     const t = {
       summa: 0,
@@ -265,31 +263,58 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       customerBalance: 0,
       productQty: new Map<string, number>(),
     };
-    enrichedRows.forEach((r) => {
+    for (const r of rows) {
       t.summa += r.summa;
       t.naqd += r.naqd;
       t.click += r.click;
       t.qarz += r.qarz;
       t.eskiQarzTolovi += r.eskiQarzTolovi;
       t.customerBalance += r.customerBalance;
-      r.productQty.forEach((qty, name) =>
-        t.productQty.set(name, (t.productQty.get(name) ?? 0) + qty),
-      );
-    });
-    // eski qarz = balance_now - bugungi yangi qarz + bugun eski qarzga to'langan summa
+      r.productQty.forEach((qty, name) => {
+        t.productQty.set(name, roundQty((t.productQty.get(name) ?? 0) + qty));
+      });
+    }
     return { ...t, eskiQarz: t.customerBalance - t.qarz + t.eskiQarzTolovi };
-  }, [enrichedRows]);
+  }, [rows]);
 
-  // ---- Export
-  const buildExportRows = () => {
-    const data: Array<Record<string, unknown>> = enrichedRows.map((r, i) => {
-      const base: Record<string, unknown> = {
-        n: i + 1,
-        mijoz: r.customerName,
-      };
+  const branchLabel =
+    branchId === "all"
+      ? "Barcha filiallar"
+      : branches.find((b) => b.id === branchId)?.name ?? "—";
+
+  const buildColumns = (): PdfReportColumn[] => {
+    const cols: PdfReportColumn[] = [
+      { header: "#", key: "n", align: "center", columnGroup: "index", noTotal: true },
+      { header: "Mijoz", key: "mijoz", align: "left", columnGroup: "customer" },
+    ];
+    productOrder.forEach((p) => {
+      const lower = p.name.toLowerCase();
+      const unitAlreadyInName =
+        lower.includes(p.unit.toLowerCase()) || p.unit === "dona";
+      cols.push({
+        header: unitAlreadyInName ? p.name : `${p.name}\n(${p.unit})`,
+        key: `p_${p.name}`,
+        align: "center",
+        number: true,
+        columnGroup: "product",
+      });
+    });
+    cols.push({ header: "SUMMA", key: "summa", money: true, columnGroup: "finance" });
+    cols.push({ header: "NAQD", key: "naqd", money: true, columnGroup: "finance" });
+    cols.push({ header: "CLICK", key: "click", money: true, columnGroup: "finance" });
+    cols.push({ header: "QARZ", key: "qarz", money: true, columnGroup: "finance" });
+    cols.push({ header: "ESKI QARZ", key: "eski_qarz", money: true, columnGroup: "finance" });
+    cols.push({ header: "ESKI TO'LOV", key: "eski_qarz_tolovi", money: true, columnGroup: "finance" });
+    cols.push({ header: "HOZIRGI QARZ", key: "hozirgi_qarz", money: true, columnGroup: "finance" });
+    return cols;
+  };
+
+  const buildExportRows = (includeTotalRow = false) => {
+    const data: Array<Record<string, unknown>> = rows.map((r, i) => {
+      const base: Record<string, unknown> = { n: i + 1, mijoz: r.customerName };
       productOrder.forEach((p) => {
-        const q = r.productQty.get(p) ?? 0;
-        base[`p_${p}`] = q ? q : "";
+        const q = r.productQty.get(p.name) ?? 0;
+        base[`p_${p.name}`] = q || "";
       });
       base.summa = r.summa;
       base.naqd = r.naqd;
@@ -300,63 +325,115 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       base.hozirgi_qarz = r.customerBalance;
       return base;
     });
-    // JAMI footer
-    const totalRow: Record<string, unknown> = { n: "", mijoz: "JAMI" };
-    productOrder.forEach((p) => (totalRow[`p_${p}`] = totals.productQty.get(p) ?? ""));
-    totalRow.summa = totals.summa;
-    totalRow.naqd = totals.naqd;
-    totalRow.click = totals.click;
-    totalRow.qarz = totals.qarz;
-    totalRow.eski_qarz = totals.eskiQarz;
-    totalRow.eski_qarz_tolovi = totals.eskiQarzTolovi;
-    totalRow.hozirgi_qarz = totals.customerBalance;
-    data.push(totalRow);
+    if (includeTotalRow) {
+      const totalRow: Record<string, unknown> = { n: "", mijoz: "JAMI" };
+      productOrder.forEach((p) => {
+        totalRow[`p_${p.name}`] = totals.productQty.get(p.name) ?? "";
+      });
+      totalRow.summa = totals.summa;
+      totalRow.naqd = totals.naqd;
+      totalRow.click = totals.click;
+      totalRow.qarz = totals.qarz;
+      totalRow.eski_qarz = totals.eskiQarz;
+      totalRow.eski_qarz_tolovi = totals.eskiQarzTolovi;
+      totalRow.hozirgi_qarz = totals.customerBalance;
+      data.push(totalRow);
+    }
     return data;
   };
 
-  const buildColumns = (): PdfReportColumn[] => {
-    const cols: PdfReportColumn[] = [
-      { header: "№", key: "n", align: "right" },
-      { header: "Mijoz", key: "mijoz" },
-    ];
-    productOrder.forEach((p) =>
-      cols.push({ header: `${p} (${getProductUnit(p)})`, key: `p_${p}`, number: true }),
-    );
-    cols.push({ header: "SUMMA", key: "summa", money: true });
-    cols.push({ header: "NAQD", key: "naqd", money: true });
-    cols.push({ header: "CLICK", key: "click", money: true });
-    cols.push({ header: "QARZ", key: "qarz", money: true });
-    cols.push({ header: "ESKI QARZ", key: "eski_qarz", money: true });
-    cols.push({ header: "ESKI QARZ TO'LOVI", key: "eski_qarz_tolovi", money: true });
-    cols.push({ header: "HOZIRGI QARZ", key: "hozirgi_qarz", money: true });
-    return cols;
-  };
+  const escapeHtml = (val: string) =>
+    val.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-  const branchLabel =
-    branchId === "all"
-      ? "Barcha filiallar"
-      : branches?.find((b) => b.id === branchId)?.name ?? "—";
-
-  const exportNow = (format: "pdf" | "csv") => {
+  const exportNow = async (format: "pdf" | "csv" | "print") => {
     try {
-      if (!enrichedRows.length) {
+      if (!rows.length) {
         toast.warning("Bu kunda ma'lumot yo'q");
         return;
       }
       const cols = buildColumns();
-      const rows = buildExportRows();
       const file = `kunlik-${date}`;
       if (format === "csv") {
-        downloadCSV(`${file}.csv`, rows);
-        toast.success("CSV yuklab olindi");
+        await downloadCSV(`${file}.csv`, buildExportRows(true));
+        toast.success("CSV saqlandi");
+      } else if (format === "print") {
+        const exportRows = buildExportRows(false);
+        const fmtPlain = (n: number) =>
+          new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n || 0));
+        const isDense = productOrder.length >= 16;
+        const headCells = cols
+          .map((c) => {
+            const label = escapeHtml(c.header).replace(/\n/g, isDense && c.columnGroup === "product" ? " " : "<br/>");
+            const inner =
+              isDense && c.columnGroup === "product"
+                ? `<div class="vtxt">${label}</div>`
+                : label;
+            return `<th class="${c.columnGroup ?? ""}">${inner}</th>`;
+          })
+          .join("");
+        const bodyRows = exportRows
+          .map((r) => {
+            const tds = cols
+              .map((c) => {
+                const v = r[c.key];
+                let txt = "";
+                if (v !== null && v !== undefined && v !== "") {
+                  txt = c.money ? fmtPlain(Number(v)) : String(v);
+                }
+                const cls = [c.columnGroup ?? "", c.align ?? (c.money || c.number ? "right" : "left")].join(" ");
+                return `<td class="${cls}">${escapeHtml(txt)}</td>`;
+              })
+              .join("");
+            return `<tr>${tds}</tr>`;
+          })
+          .join("");
+        const footCells = cols
+          .map((c, idx) => {
+            if (idx === 1) return `<td class="left">JAMI</td>`;
+            if (!(c.money || c.number) || c.noTotal) return `<td></td>`;
+            const sum = exportRows.reduce((acc, r) => acc + (Number(r[c.key]) || 0), 0);
+            const valStr = c.money ? fmtPlain(sum) : sum ? String(Math.round(sum * 100) / 100) : "";
+            return `<td class="right">${escapeHtml(valStr)}</td>`;
+          })
+          .join("");
+        const html = `<!doctype html><html><head><meta charset="utf-8"><title>Kunlik hisobot ${escapeHtml(date)}</title><style>
+@page{size:A4 landscape;margin:4mm;}
+body{font-family:Arial,sans-serif;font-size:${productOrder.length >= 22 ? "8px" : "9.5px"};color:#0f172a;margin:0;}
+.hdr{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid #334155;padding-bottom:2px;margin-bottom:3px;}
+.hdr h1{font-size:12px;margin:0;}
+.hdr .meta{font-size:9px;color:#475569;}
+table{width:100%;border-collapse:collapse;table-layout:fixed;}
+th,td{border:1px solid #64748b;padding:${productOrder.length >= 22 ? "1.5px 2px" : "2.2px 3.5px"};line-height:1.15;overflow:hidden;}
+thead th{background:#1e293b;color:#fff;font-size:${productOrder.length >= 22 ? "7.5px" : "8.5px"};text-align:center;}
+thead th.product{background:#334155;${productOrder.length >= 16 ? "height:82px;vertical-align:bottom;padding:3px 1px;" : ""}}
+thead th .vtxt{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;margin:0 auto;font-size:7.5px;}
+tbody tr:nth-child(even){background:#f8fafc;}
+tbody td.product{text-align:center;font-weight:700;}
+tbody td.right{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+tbody td.center{text-align:center;}
+tbody td.customer{white-space:nowrap;text-overflow:ellipsis;}
+tbody td.finance:first-of-type,th.finance:first-of-type{border-left:2px solid #0f172a;}
+tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.notes{margin-top:5px;display:flex;justify-content:space-between;font-size:8.5px;color:#334155;border:1px solid #cbd5e1;padding:3px 6px;background:#f8fafc;}
+@media print{button{display:none!important}}
+</style></head><body>
+<div class="hdr"><h1>Kunlik hisobot</h1><div class="meta">${escapeHtml(date)} · ${escapeHtml(branchLabel)} · ${rows.length} ta mijoz</div><div class="meta">Dasturchi: MuzaffarZed</div></div>
+<table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody><tfoot><tr>${footCells}</tr></tfoot></table>
+<div class="notes"><span>Jami: <b>${escapeHtml(fmtMoney(totals.summa))}</b> · Naqd: <b>${escapeHtml(fmtMoney(totals.naqd))}</b> · Click: <b>${escapeHtml(fmtMoney(totals.click))}</b> · Qarz: <b>${escapeHtml(fmtMoney(totals.qarz))}</b> · Hozirgi qarz: <b>${escapeHtml(fmtMoney(totals.customerBalance))}</b></span><span>Kassa: ______ O'zim: ______</span></div>
+<script>window.onload=function(){try{window.print()}catch(e){}}</script>
+</body></html>`;
+        const ok = printHtmlDocument(html, `Kunlik hisobot ${date}`);
+        if (ok) toast.success("Chop etish oynasi ochildi");
+        else toast.error("Chop etish oynasini ochib bo'lmadi");
       } else {
-        generatePdfReport({
+        await generatePdfReport({
           title: "Kunlik hisobot",
-          subtitle: `${date} · ${branchLabel} · ${enrichedRows.length} ta mijoz`,
+          subtitle: `${date} · ${branchLabel} · ${rows.length} ta mijoz`,
           columns: cols,
-          rows,
+          rows: buildExportRows(false),
           filename: `${file}.pdf`,
-          orientation: cols.length > 8 ? "landscape" : "portrait",
+          orientation: "landscape",
+          layout: "ledger",
           kpis: [
             { label: "Jami sotuv", value: fmtMoney(totals.summa), tone: "success" },
             { label: "Naqd", value: fmtMoney(totals.naqd) },
@@ -366,7 +443,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
               value: fmtMoney(totals.qarz),
               tone: totals.qarz > 0 ? "warning" : "default",
             },
-            { label: "Eski qarz to'lovi", value: fmtMoney(totals.eskiQarzTolovi), tone: "success" },
+            { label: "Eski to'lov", value: fmtMoney(totals.eskiQarzTolovi), tone: "success" },
             {
               label: "Hozirgi qarz",
               value: fmtMoney(totals.customerBalance),
@@ -374,18 +451,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
             },
           ],
         });
-        toast.success("PDF tayyor");
+        toast.success("Katakli PDF saqlandi");
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Noma'lum xatolik";
-      toast.error("Eksport xatosi", {
-        description: msg,
-        action: { label: "Qayta urinish", onClick: () => exportNow(format) },
-      });
+      toast.error((err as Error).message || "Eksport xatosi");
     }
   };
 
-  // ---- KPI cards (UI)
   const kpis = [
     { label: "Jami sotuv", value: totals.summa, tone: "primary" as const },
     { label: "Naqd", value: totals.naqd, tone: "success" as const },
@@ -398,11 +470,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
   return (
     <div className="space-y-4">
       {!embedded && (
-        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b bg-background/90 px-3 py-3 backdrop-blur lg:px-6 lg:py-5">
+        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b bg-background/90 px-3 py-3 backdrop-blur lg:px-6 lg:py-4">
           <div className="min-w-0">
-            <h1 className="truncate text-lg font-semibold tracking-tight sm:text-xl">Kunlik hisobot</h1>
+            <h1 className="truncate text-lg font-semibold tracking-tight sm:text-xl">
+              Kunlik grafik va hisobot
+            </h1>
             <div className="text-xs text-muted-foreground sm:text-sm truncate">
-              {date} · {branchLabel} · {enrichedRows.length} ta mijoz
+              {date} · {branchLabel} · {rows.length} ta mijoz
             </div>
           </div>
           <div className="shrink-0">
@@ -410,16 +484,19 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
               <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="outline" className="gap-1.5">
                   <Download className="h-3.5 w-3.5" />
-                  <span>PDF</span>
+                  <span>Eksport</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
                 <DropdownMenuLabel className="text-[11px]">Eksport</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => exportNow("pdf")}>
-                  <FileText className="h-4 w-4 mr-2" /> PDF hujjat
+                <DropdownMenuItem onClick={() => void exportNow("pdf")}>
+                  <FileText className="h-4 w-4 mr-2" /> PDF (Katakli varaq)
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => exportNow("csv")}>
+                <DropdownMenuItem onClick={() => void exportNow("print")}>
+                  <Printer className="h-4 w-4 mr-2" /> Chop etish (Print)
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void exportNow("csv")}>
                   <Download className="h-4 w-4 mr-2" /> CSV jadval
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -428,24 +505,41 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
         </div>
       )}
 
-      <div className={cn("space-y-3", !embedded && "px-3 lg:px-6 pb-28")}>
+      <div className={cn("space-y-3", !embedded && "px-3 lg:px-6 pb-24")}>
         {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[180px_180px_220px_auto] gap-2 items-end">
           <div className="space-y-1">
             <Label className="text-xs text-muted-foreground">Sana</Label>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-10" />
+            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-9 text-xs" />
           </div>
-          {isSuperAdmin && (
+
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">Ustunlar (mahsulotlar)</Label>
+            <Select value={colScope} onValueChange={(v) => setColScope(v as ColumnScope)}>
+              <SelectTrigger className="h-9 text-xs">
+                <Filter className="h-3.5 w-3.5 mr-1.5 text-muted-foreground" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="sold">Faqat sotilganlar (ixcham)</SelectItem>
+                <SelectItem value="pinned">⭐ Belgilanganlar</SelectItem>
+                <SelectItem value="chart">📊 Grafikdagilar</SelectItem>
+                <SelectItem value="all_chart_and_sold">Sotilgan + Grafikdagilar</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {isSuperAdmin && branches.length > 0 && (
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">Filial</Label>
               <Select value={branchId} onValueChange={setBranchId}>
-                <SelectTrigger className="h-10">
+                <SelectTrigger className="h-9 text-xs">
                   <Building2 className="h-3.5 w-3.5 mr-1.5 text-muted-foreground" />
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">Barcha filiallar</SelectItem>
-                  {branches?.map((b) => (
+                  {branches.map((b) => (
                     <SelectItem key={b.id} value={b.id}>
                       {b.name}
                     </SelectItem>
@@ -454,20 +548,24 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
               </Select>
             </div>
           )}
+
           {embedded && (
             <div className="flex items-end">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="outline" className="h-10 gap-1.5 w-full sm:w-auto">
+                  <Button size="sm" variant="outline" className="h-9 gap-1.5 w-full sm:w-auto text-xs">
                     <Download className="h-3.5 w-3.5" />
                     <span>Eksport</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuItem onClick={() => exportNow("pdf")}>
-                    <FileText className="h-4 w-4 mr-2" /> PDF hujjat
+                  <DropdownMenuItem onClick={() => void exportNow("pdf")}>
+                    <FileText className="h-4 w-4 mr-2" /> PDF (Katakli varaq)
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => exportNow("csv")}>
+                  <DropdownMenuItem onClick={() => void exportNow("print")}>
+                    <Printer className="h-4 w-4 mr-2" /> Chop etish (Print)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void exportNow("csv")}>
                     <Download className="h-4 w-4 mr-2" /> CSV jadval
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -476,29 +574,34 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
           )}
         </div>
 
+        {/* Unassigned sales recovery alert */}
+        <UnassignedSalesRepair />
+
         {/* KPI cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {kpis.map((k) => (
             <div
               key={k.label}
               className={cn(
-                "rounded-xl border p-3 text-center",
+                "rounded-xl border p-2.5 text-center",
                 k.tone === "primary" && "border-primary/30 bg-primary/5",
                 k.tone === "success" && "border-emerald-500/30 bg-emerald-500/5",
                 k.tone === "info" && "border-sky-500/30 bg-sky-500/5",
                 k.tone === "danger" && "border-rose-500/30 bg-rose-500/5",
-                k.tone === "warning" && "border-amber-500/30 bg-amber-500/5",
+                k.tone === "warning" && "border-amber-500/30 bg-amber-500/5"
               )}
             >
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">{k.label}</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground truncate">
+                {k.label}
+              </div>
               <div
                 className={cn(
-                  "mt-1 text-sm font-semibold tabular-nums break-words sm:text-base",
+                  "mt-1 text-xs sm:text-sm font-mono font-semibold tabular-nums",
                   k.tone === "primary" && "text-primary",
-                  k.tone === "success" && "text-emerald-500",
-                  k.tone === "info" && "text-sky-500",
-                  k.tone === "danger" && "text-rose-500",
-                  k.tone === "warning" && "text-amber-500",
+                  k.tone === "success" && "text-emerald-400",
+                  k.tone === "info" && "text-sky-400",
+                  k.tone === "danger" && "text-rose-400",
+                  k.tone === "warning" && "text-amber-400"
                 )}
               >
                 {fmtMoney(k.value)}
@@ -508,76 +611,81 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
         </div>
 
         {/* Pivot table */}
-        <div className="rounded-xl border overflow-x-auto">
-          {enrichedRows.length === 0 ? (
+        <div className="rounded-xl border overflow-x-auto bg-card/50">
+          {rows.length === 0 ? (
             <div className="p-8 text-center text-sm text-muted-foreground">
-              Tanlangan kunda sotuv yoki to'lov yo'q
+              Tanlangan kunda ({date}) sotuv yoki to'lov yo'q
             </div>
           ) : (
-            <table className="w-full text-xs sm:text-sm">
-              <thead className="bg-muted/50 text-muted-foreground">
+            <table className="w-full text-xs border-collapse [&_th]:border [&_td]:border [&_th]:border-border/70 [&_td]:border-border/50">
+              <thead className="bg-muted/60 text-muted-foreground">
                 <tr>
-                  <th className="px-2 py-2 text-left font-medium">№</th>
-                  <th className="px-2 py-2 text-left font-medium">Mijoz</th>
+                  <th className="px-1.5 py-2 text-center font-semibold w-8 sticky left-0 z-10 bg-muted">#</th>
+                  <th className="px-2 py-2 text-left font-semibold sticky left-8 z-10 bg-muted min-w-[130px]">Mijoz</th>
                   {productOrder.map((p) => (
-                    <th key={p} className="px-2 py-2 text-right font-medium whitespace-nowrap">
-                      {p} <span className="text-[10px] text-muted-foreground/70">({getProductUnit(p)})</span>
+                    <th key={p.name} className="px-1.5 py-2 text-center font-medium whitespace-nowrap">
+                      {p.name}{" "}
+                      <span className="text-[10px] text-muted-foreground/70">({p.unit})</span>
                     </th>
                   ))}
-                  <th className="px-2 py-2 text-right font-medium bg-muted">SUMMA</th>
-                  <th className="px-2 py-2 text-right font-medium text-emerald-600">NAQD</th>
-                  <th className="px-2 py-2 text-right font-medium text-sky-600">CLICK</th>
-                  <th className="px-2 py-2 text-right font-medium text-rose-600">QARZ</th>
+                  <th className="px-2 py-2 text-right font-semibold bg-muted border-l-2 border-l-primary/40">SUMMA</th>
+                  <th className="px-2 py-2 text-right font-semibold text-emerald-400">NAQD</th>
+                  <th className="px-2 py-2 text-right font-semibold text-sky-400">CLICK</th>
+                  <th className="px-2 py-2 text-right font-semibold text-rose-400">QARZ</th>
                   <th className="px-2 py-2 text-right font-medium">ESKI QARZ</th>
-                  <th className="px-2 py-2 text-right font-medium text-emerald-600 whitespace-nowrap">
+                  <th className="px-2 py-2 text-right font-medium text-emerald-400 whitespace-nowrap">
                     ESKI QARZ TO'LOVI
                   </th>
-                  <th className="px-2 py-2 text-right font-medium text-amber-600 whitespace-nowrap">
+                  <th className="px-2 py-2 text-right font-semibold text-amber-400 whitespace-nowrap">
                     HOZIRGI QARZ
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {enrichedRows.map((r, i) => {
+                {rows.map((r, i) => {
                   const eskiQarz = r.customerBalance - r.qarz + r.eskiQarzTolovi;
                   return (
-                    <tr key={r.customerId} className="border-t hover:bg-muted/30">
-                      <td className="px-2 py-2 text-muted-foreground">{i + 1}</td>
-                      <td className="px-2 py-2 font-medium whitespace-nowrap max-w-[160px] truncate">
-                        {r.customerName}
-                      </td>
+                  <tr key={r.customerId} className="hover:bg-muted/30">
+                    <td className="px-1.5 py-1.5 text-center font-mono text-muted-foreground sticky left-0 bg-card">{i + 1}</td>
+                    <td className="px-2 py-1.5 font-medium whitespace-nowrap max-w-[160px] truncate sticky left-8 bg-card">
+                      {r.customerName}
+                    </td>
                       {productOrder.map((p) => {
-                        const q = r.productQty.get(p) ?? 0;
+                        const q = r.productQty.get(p.name) ?? 0;
                         return (
-                          <td key={p} className="px-2 py-2 text-right tabular-nums">
-                            {q ? q : <span className="text-muted-foreground/40">—</span>}
+                          <td key={p.name} className="px-2 py-2 text-right tabular-nums font-mono">
+                            {q ? q : <span className="text-muted-foreground/30">—</span>}
                           </td>
                         );
                       })}
-                      <td className="px-2 py-2 text-right tabular-nums font-semibold bg-muted/30">
-                        {r.summa ? fmtMoney(r.summa) : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-1.5 text-right tabular-nums font-mono font-semibold bg-muted/20 border-l-2 border-l-primary/40">
+                        {r.summa ? fmtMoney(r.summa) : <span className="text-muted-foreground/30">—</span>}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-emerald-600">
-                        {r.naqd ? fmtMoney(r.naqd) : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-2 text-right tabular-nums font-mono text-emerald-400">
+                        {r.naqd ? fmtMoney(r.naqd) : <span className="text-muted-foreground/30">—</span>}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-sky-600">
-                        {r.click ? fmtMoney(r.click) : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-2 text-right tabular-nums font-mono text-sky-400">
+                        {r.click ? fmtMoney(r.click) : <span className="text-muted-foreground/30">—</span>}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-rose-600">
-                        {r.qarz ? fmtMoney(r.qarz) : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-2 text-right tabular-nums font-mono text-rose-400">
+                        {r.qarz ? fmtMoney(r.qarz) : <span className="text-muted-foreground/30">—</span>}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
-                        {eskiQarz ? fmtMoney(eskiQarz) : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-2 text-right tabular-nums font-mono text-muted-foreground">
+                        {eskiQarz ? fmtMoney(eskiQarz) : <span className="text-muted-foreground/30">—</span>}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-emerald-600">
-                        {r.eskiQarzTolovi
-                          ? fmtMoney(r.eskiQarzTolovi)
-                          : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-2 text-right tabular-nums font-mono text-emerald-400">
+                        {r.eskiQarzTolovi ? (
+                          fmtMoney(r.eskiQarzTolovi)
+                        ) : (
+                          <span className="text-muted-foreground/30">—</span>
+                        )}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-amber-600 font-medium">
-                        {r.customerBalance
-                          ? fmtMoney(r.customerBalance)
-                          : <span className="text-muted-foreground/40">—</span>}
+                      <td className="px-2 py-2 text-right tabular-nums font-mono text-amber-400 font-medium">
+                        {r.customerBalance ? (
+                          fmtMoney(r.customerBalance)
+                        ) : (
+                          <span className="text-muted-foreground/30">—</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -586,25 +694,25 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
                   <td className="px-2 py-2"></td>
                   <td className="px-2 py-2">JAMI</td>
                   {productOrder.map((p) => (
-                    <td key={p} className="px-2 py-2 text-right tabular-nums">
-                      {totals.productQty.get(p) ?? ""}
+                    <td key={p.name} className="px-2 py-2 text-right tabular-nums font-mono">
+                      {totals.productQty.get(p.name) ?? ""}
                     </td>
                   ))}
-                  <td className="px-2 py-2 text-right tabular-nums">{fmtMoney(totals.summa)}</td>
-                  <td className="px-2 py-2 text-right tabular-nums text-emerald-600">
+                  <td className="px-2 py-2 text-right tabular-nums font-mono">{fmtMoney(totals.summa)}</td>
+                  <td className="px-2 py-2 text-right tabular-nums font-mono text-emerald-400">
                     {fmtMoney(totals.naqd)}
                   </td>
-                  <td className="px-2 py-2 text-right tabular-nums text-sky-600">
+                  <td className="px-2 py-2 text-right tabular-nums font-mono text-sky-400">
                     {fmtMoney(totals.click)}
                   </td>
-                  <td className="px-2 py-2 text-right tabular-nums text-rose-600">
+                  <td className="px-2 py-2 text-right tabular-nums font-mono text-rose-400">
                     {fmtMoney(totals.qarz)}
                   </td>
-                  <td className="px-2 py-2 text-right tabular-nums">{fmtMoney(totals.eskiQarz)}</td>
-                  <td className="px-2 py-2 text-right tabular-nums text-emerald-600">
+                  <td className="px-2 py-2 text-right tabular-nums font-mono">{fmtMoney(totals.eskiQarz)}</td>
+                  <td className="px-2 py-2 text-right tabular-nums font-mono text-emerald-400">
                     {fmtMoney(totals.eskiQarzTolovi)}
                   </td>
-                  <td className="px-2 py-2 text-right tabular-nums text-amber-600">
+                  <td className="px-2 py-2 text-right tabular-nums font-mono text-amber-400">
                     {fmtMoney(totals.customerBalance)}
                   </td>
                 </tr>
@@ -612,7 +720,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
             </table>
           )}
         </div>
-        <div className="text-center text-[10px] text-muted-foreground/40 pt-4 pb-2 select-none pointer-events-none">
+        <div className="text-center text-[10px] text-muted-foreground/40 pt-2 pb-2 select-none pointer-events-none">
           Dasturchi: MuzaffarZed
         </div>
       </div>

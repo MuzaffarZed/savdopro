@@ -3,10 +3,8 @@ import { pollTelegramBotUpdates, loadTelegramSettings } from "@/lib/telegram-ser
 
 /**
  * SavdoPro Enterprise - Background Telegram Bot Poller
- * Foydalanuvchi tizimda ishlayotgan vaqtda Telegram bot yangilanishlarini
- * va mijozlarning savollarini (/balans, /qarz, /start link_...) fon rejimida
- * hech qanday qotishlarsiz avtomatik qayta ishlab turadi.
- *
+ * Faqat internet mavjud bo'lganda va bot tokeni kiritilganda fon rejimida ishlaydi.
+ * Oflayn rejimda hech qanday tarmoq urinishi qilmaydi!
  * Dasturchi: MuzaffarZed
  */
 export function TelegramBotSyncListener() {
@@ -14,33 +12,31 @@ export function TelegramBotSyncListener() {
     if (typeof window === "undefined") return;
 
     let stopped = false;
-    let timer: NodeJS.Timeout | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const scheduleNext = (delayMs: number) => {
       if (stopped) return;
       timer = setTimeout(async () => {
         if (stopped) return;
         const settings = loadTelegramSettings();
-        if (settings.botToken) {
+        if (settings.botToken && navigator.onLine) {
           try {
             await pollTelegramBotUpdates();
           } catch {
             // silent catch
           }
         }
-        // Sahifa ko'rinib tursa har 4s, orqa fonda bo'lsa har 15s
-        const nextDelay = document.visibilityState === "visible" ? 4000 : 15000;
+        const nextDelay = document.visibilityState === "visible" ? 6000 : 20000;
         scheduleNext(nextDelay);
       }, delayMs);
     };
 
-    // Dastlabki 2 soniyadan so'ng ishga tushirish
-    scheduleNext(2000);
+    scheduleNext(3000);
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible" && !stopped) {
+      if (document.visibilityState === "visible" && !stopped && navigator.onLine) {
         if (timer) clearTimeout(timer);
-        scheduleNext(500); // Foydalanuvchi qaytishi bilan darhol tekshirish
+        scheduleNext(800);
       }
     };
 

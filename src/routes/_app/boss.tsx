@@ -1,0 +1,697 @@
+import { useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import {
+  BarChart,
+  Bar,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  CartesianGrid,
+} from "recharts";
+import {
+  Activity,
+  BarChart3,
+  CheckCircle2,
+  Clock,
+  Crown,
+  Download,
+  RefreshCw,
+  ShoppingBag,
+  Users,
+  Wifi,
+  WifiOff,
+  ArrowUpRight,
+} from "lucide-react";
+import { toast } from "sonner";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { StatCard } from "@/components/layout/StatCard";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { fmtDate, fmtMoney, fmtNum, getProductUnit, localDateISO } from "@/lib/format";
+import { roundQty } from "@/lib/accounting";
+import { compareProductsOrder } from "@/lib/local-db";
+import { fetchNetworkOverview, pushLocalChangesToNetwork } from "@/lib/network-sync";
+import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/_app/boss")({
+  component: BossMonitorPage,
+});
+
+function timeAgoLabel(iso: string | null): string {
+  if (!iso) return "Aloqa yo'q";
+  const diffMin = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (diffMin < 1) return "Hozirgina";
+  if (diffMin < 60) return `${diffMin} daqiqa oldin`;
+  const hrs = Math.floor(diffMin / 60);
+  if (hrs < 24) return `${hrs} soat oldin`;
+  return fmtDate(iso);
+}
+
+function isOnlineRecently(iso: string | null): boolean {
+  if (!iso) return false;
+  return Date.now() - new Date(iso).getTime() < 15 * 60 * 1000;
+}
+
+export function BossMonitorPage() {
+  const [date, setDate] = useState<string>(() => localDateISO());
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string>("all");
+  const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts">("visits");
+  const [syncing, setSyncing] = useState(false);
+
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ["boss-network-overview", date, selectedWorkerId],
+    queryFn: () => fetchNetworkOverview({ date, workerId: selectedWorkerId }),
+    refetchInterval: 20000,
+  });
+
+  const handleForceRefresh = async () => {
+    setSyncing(true);
+    try {
+      await pushLocalChangesToNetwork({ silent: true });
+      await refetch();
+      toast.success("Ma'lumotlar yangilandi");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const workers = data?.workers ?? [];
+  const sales = data?.sales ?? [];
+  const payments = data?.payments ?? [];
+  const customers = data?.customers ?? [];
+  const products = data?.products ?? [];
+
+  const selectedWorker = useMemo(
+    () => (selectedWorkerId === "all" ? null : workers.find((w) => w.workerId === selectedWorkerId) ?? null),
+    [workers, selectedWorkerId]
+  );
+
+  const totals = useMemo(() => {
+    const rev = sales.reduce((s, x) => s + Number(x.total_sale || 0), 0);
+    const cash = payments.filter((p) => p.method === "cash").reduce((s, p) => s + Number(p.amount || 0), 0);
+    const click = payments.filter((p) => p.method === "click").reduce((s, p) => s + Number(p.amount || 0), 0);
+    const debt = sales.reduce((s, x) => s + Number(x.remaining_debt || 0), 0);
+    const visitedCustomers = new Set(sales.map((s) => s.customer_id).filter(Boolean)).size;
+    return { rev, cash, click, debt, count: sales.length, visitedCustomers };
+  }, [sales, payments]);
+
+  // Matrix for Selected Worker(s): Customers x Ordered Products
+  const matrixData = useMemo(() => {
+    const custMap = new Map(customers.map((c) => [c.id, c]));
+    const soldProdNames = new Set<string>();
+    const prodMeta = new Map<string, { name: string; unit?: string | null; pinned?: boolean; sort_order?: number; created_at?: string }>();
+    for (const p of products) {
+      prodMeta.set(p.name, p);
+    }
+    for (const s of sales) {
+      for (const it of s.items ?? []) {
+        soldProdNames.add(it.product_name);
+        if (!prodMeta.has(it.product_name)) {
+          prodMeta.set(it.product_name, { name: it.product_name, unit: it.unit, pinned: false });
+        }
+      }
+    }
+    const orderedProducts = Array.from(soldProdNames)
+      .map((name) => {
+        const m = prodMeta.get(name);
+        return {
+          name,
+          unit: getProductUnit(name, null, m?.unit),
+          pinned: m?.pinned,
+          sort_order: m?.sort_order,
+          created_at: m?.created_at,
+        };
+      })
+      .sort(compareProductsOrder);
+
+    type MatrixRow = {
+      customerId: string;
+      customerName: string;
+      workersLabel: string;
+      qtyMap: Map<string, number>;
+      summa: number;
+      naqd: number;
+      click: number;
+      qarz: number;
+      eskiQarz: number;
+      eskiTolov: number;
+      hozirgiQarz: number;
+    };
+
+    const byCust = new Map<string, MatrixRow>();
+    const workerNamesByCust = new Map<string, Set<string>>();
+
+    for (const s of sales) {
+      const cid = s.customer_id || `sale_${s.id}`;
+      let row = byCust.get(cid);
+      if (!row) {
+        const cObj = s.customer_id ? custMap.get(s.customer_id) : undefined;
+        row = {
+          customerId: cid,
+          customerName: cObj?.name ?? s.customer_name ?? "Mijoz",
+          workersLabel: "",
+          qtyMap: new Map(),
+          summa: 0,
+          naqd: 0,
+          click: 0,
+          qarz: 0,
+          eskiQarz: 0,
+          eskiTolov: 0,
+          hozirgiQarz: cObj?.balance ?? 0,
+        };
+        byCust.set(cid, row);
+      }
+      if (!workerNamesByCust.has(cid)) workerNamesByCust.set(cid, new Set());
+      workerNamesByCust.get(cid)!.add(s.worker_name || s.cashier_name || "Ishchi");
+
+      row.summa += Number(s.total_sale || 0);
+      for (const it of s.items ?? []) {
+        row.qtyMap.set(it.product_name, roundQty((row.qtyMap.get(it.product_name) ?? 0) + Number(it.quantity || 0)));
+      }
+    }
+
+    for (const p of payments) {
+      const cid = p.customer_id || `pay_${p.id}`;
+      let row = byCust.get(cid);
+      if (!row) {
+        const cObj = p.customer_id ? custMap.get(p.customer_id) : undefined;
+        row = {
+          customerId: cid,
+          customerName: cObj?.name ?? p.customer_name ?? "Mijoz",
+          workersLabel: p.worker_name || "Ishchi",
+          qtyMap: new Map(),
+          summa: 0,
+          naqd: 0,
+          click: 0,
+          qarz: 0,
+          eskiQarz: 0,
+          eskiTolov: 0,
+          hozirgiQarz: cObj?.balance ?? 0,
+        };
+        byCust.set(cid, row);
+      }
+      if (!workerNamesByCust.has(cid)) workerNamesByCust.set(cid, new Set());
+      workerNamesByCust.get(cid)!.add(p.worker_name || "Ishchi");
+      const amt = Number(p.amount || 0);
+      if (p.method === "click") row.click += amt;
+      else row.naqd += amt;
+    }
+
+    const rows = Array.from(byCust.values()).map((r) => {
+      const paid = r.naqd + r.click;
+      r.qarz = Math.max(0, r.summa - paid);
+      r.eskiTolov = Math.max(0, paid - r.summa);
+      r.eskiQarz = Math.max(0, r.hozirgiQarz - r.qarz + r.eskiTolov);
+      r.workersLabel = Array.from(workerNamesByCust.get(r.customerId) ?? []).join(", ");
+      return r;
+    });
+
+    return { orderedProducts, rows };
+  }, [sales, payments, customers, products]);
+
+  const workerChartData = useMemo(
+    () =>
+      workers
+        .filter((w) => w.totalSales > 0 || w.cashPaid > 0 || w.clickPaid > 0)
+        .map((w) => ({
+          name: w.workerName,
+          Naqd: w.cashPaid,
+          Click: w.clickPaid,
+          Qarz: w.totalDebt,
+          Jami: w.totalSales,
+        })),
+    [workers]
+  );
+
+  const exportBossPdf = () => {
+    if (matrixData.rows.length === 0) {
+      toast.info("PDF uchun ushbu bo'limda hali sotuv yo'q");
+      return;
+    }
+    const cols: PdfReportColumn[] = [
+      { header: "#", key: "n", align: "center", columnGroup: "index", noTotal: true },
+      { header: "Mijoz", key: "mijoz", align: "left", columnGroup: "customer" },
+      ...(selectedWorkerId === "all"
+        ? [{ header: "Ishchi", key: "ishchi", align: "left" as const, columnGroup: "customer" as const }]
+        : []),
+      ...matrixData.orderedProducts.map((p) => ({
+        header: p.name.toLowerCase().includes(p.unit.toLowerCase()) || p.unit === "dona" ? p.name : `${p.name}\n(${p.unit})`,
+        key: `p_${p.name}`,
+        align: "center" as const,
+        number: true,
+        columnGroup: "product" as const,
+      })),
+      { header: "SUMMA", key: "summa", money: true, columnGroup: "finance" },
+      { header: "NAQD", key: "naqd", money: true, columnGroup: "finance" },
+      { header: "CLICK", key: "click", money: true, columnGroup: "finance" },
+      { header: "QARZ", key: "qarz", money: true, columnGroup: "finance" },
+      { header: "HOZIRGI QARZ", key: "hozirgi_qarz", money: true, columnGroup: "finance" },
+    ];
+
+    const pdfRows = matrixData.rows.map((r, idx) => {
+      const obj: Record<string, unknown> = {
+        n: idx + 1,
+        mijoz: r.customerName,
+        ...(selectedWorkerId === "all" ? { ishchi: r.workersLabel || "—" } : {}),
+        summa: r.summa,
+        naqd: r.naqd,
+        click: r.click,
+        qarz: r.qarz,
+        hozirgi_qarz: r.hozirgiQarz,
+      };
+      for (const p of matrixData.orderedProducts) {
+        obj[`p_${p.name}`] = r.qtyMap.get(p.name) || "";
+      }
+      return obj;
+    });
+
+    const totalObj: Record<string, unknown> = {
+      n: "JAMI",
+      mijoz: `${matrixData.rows.length} mijoz`,
+      ...(selectedWorkerId === "all" ? { ishchi: `${workers.length} ishchi` } : {}),
+      summa: totals.rev,
+      naqd: totals.cash,
+      click: totals.click,
+      qarz: totals.debt,
+      hozirgi_qarz: matrixData.rows.reduce((s, r) => s + r.hozirgiQarz, 0),
+    };
+    for (const p of matrixData.orderedProducts) {
+      totalObj[`p_${p.name}`] = matrixData.rows.reduce((s, r) => roundQty(s + (r.qtyMap.get(p.name) ?? 0)), 0) || "";
+    }
+
+    const titleScope = selectedWorker ? `Ishchi: ${selectedWorker.workerName}` : "Barcha ishchilar";
+    const dateLabel = date === "all" ? "Barcha vaqt" : date;
+    generatePdfReport({
+      title: `Boshliq Nazorati — ${titleScope}`,
+      subtitle: `${dateLabel} · ${sales.length} ta chek · ${totals.visitedCustomers} ta mijoz`,
+      columns: cols,
+      rows: [...pdfRows, totalObj],
+      filename: `Boshliq_${selectedWorker ? selectedWorker.workerName : "Umumiy"}_${dateLabel}.pdf`,
+      orientation: "landscape",
+      layout: "ledger",
+    });
+  };
+
+  return (
+    <div className="min-h-screen bg-background">
+      <PageHeader
+        title="Boshliq Nazorat Paneli"
+        description="Yagona tarmoqdagi barcha ishchilar sotuvlari, kirgan mijozlari va grafiklar"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {data?.source === "server" || data?.source === "supabase" ? (
+              <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30 gap-1">
+                <Wifi className="h-3 w-3" />
+                {data.source === "supabase" ? "Bulut (Live)" : "Tarmoq Serveri (Live)"}
+              </Badge>
+            ) : (
+              <Link to="/tarmoq">
+                <Badge variant="outline" className="border-amber-500/40 text-amber-400 gap-1 cursor-pointer hover:bg-amber-500/10">
+                  <WifiOff className="h-3 w-3" /> Lokal rejim (Tarmoqqa ulanish)
+                </Badge>
+              </Link>
+            )}
+            <Button size="sm" variant="outline" onClick={handleForceRefresh} disabled={isFetching || syncing}>
+              <RefreshCw className={cn("h-4 w-4 mr-1.5", (isFetching || syncing) && "animate-spin")} />
+              Yangilash
+            </Button>
+            <Button size="sm" onClick={exportBossPdf}>
+              <Download className="h-4 w-4 mr-1.5" />
+              A4 PDF
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="p-3 lg:p-6 space-y-5 pb-24 lg:pb-8">
+        {/* Error / Server unreachable hint */}
+        {isError && (
+          <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-semibold text-destructive">Markaziy serverga ulanib bo'lmadi</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{(error as Error)?.message}</div>
+            </div>
+            <Link to="/tarmoq">
+              <Button size="sm" variant="outline">Tarmoq sozlamalarini tekshirish</Button>
+            </Link>
+          </div>
+        )}
+
+        {/* Filter bar */}
+        <div className="rounded-xl border bg-card p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="date"
+              value={date === "all" ? "" : date}
+              onChange={(e) => setDate(e.target.value || localDateISO())}
+              className="w-40 h-9 text-sm"
+            />
+            <Button
+              size="sm"
+              variant={date === localDateISO() ? "default" : "outline"}
+              onClick={() => setDate(localDateISO())}
+            >
+              Bugun
+            </Button>
+            <Button
+              size="sm"
+              variant={date === localDateISO(undefined, -1) ? "default" : "outline"}
+              onClick={() => setDate(localDateISO(undefined, -1))}
+            >
+              Kecha
+            </Button>
+            <Button
+              size="sm"
+              variant={date === "all" ? "default" : "outline"}
+              onClick={() => setDate("all")}
+            >
+              Barcha vaqt
+            </Button>
+          </div>
+          <div className="text-xs text-muted-foreground flex items-center gap-2 tabular-nums">
+            <Clock className="h-3.5 w-3.5" />
+            Oxirgi yangilanish: {data?.serverTime ? new Date(data.serverTime).toLocaleTimeString("uz-UZ") : "—"}
+          </div>
+        </div>
+
+        {/* WORKER SELECTOR STRIP — HAR BIR ISHCHI ALOHIDA BO'LIM */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold tracking-tight flex items-center gap-2">
+              <Users className="h-4 w-4 text-primary" />
+              Ishchilar bo'limlari ({workers.length} ta qurilma/xodim)
+            </h2>
+            <Link to="/tarmoq" className="text-xs text-primary hover:underline flex items-center gap-1">
+              Yangi ishchi qo'shish <ArrowUpRight className="h-3 w-3" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* ALL WORKERS CARD */}
+            <button
+              type="button"
+              onClick={() => setSelectedWorkerId("all")}
+              className={cn(
+                "text-left rounded-xl border p-4 transition-transform duration-150 ease-out active:scale-[0.98]",
+                selectedWorkerId === "all"
+                  ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                  : "bg-card hover:border-border/80 hover:bg-accent/40"
+              )}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-primary flex items-center gap-1.5">
+                  <Crown className="h-3.5 w-3.5" /> Barcha ishchilar
+                </span>
+                <Badge variant="secondary" className="tabular-nums text-[10px]">{workers.length} ta</Badge>
+              </div>
+              <div className="mt-2 text-lg font-bold tabular-nums">
+                {fmtMoney(workers.reduce((s, w) => s + w.totalSales, 0))}
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground tabular-nums">
+                {workers.reduce((s, w) => s + w.salesCount, 0)} ta chek · {workers.reduce((s, w) => s + w.customersVisited, 0)} ta tashrif
+              </div>
+            </button>
+
+            {workers.map((w) => {
+              const online = isOnlineRecently(w.lastSeenAt);
+              const selected = selectedWorkerId === w.workerId;
+              return (
+                <button
+                  key={w.workerId}
+                  type="button"
+                  onClick={() => setSelectedWorkerId(w.workerId)}
+                  className={cn(
+                    "text-left rounded-xl border p-4 transition-transform duration-150 ease-out active:scale-[0.98]",
+                    selected
+                      ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                      : "bg-card hover:border-border/80 hover:bg-accent/40"
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span
+                        className={cn(
+                          "h-2.5 w-2.5 rounded-full shrink-0",
+                          online ? "bg-emerald-400" : "bg-zinc-500"
+                        )}
+                      />
+                      <span className="truncate font-semibold text-sm">{w.workerName}</span>
+                    </div>
+                    <Badge variant="outline" className="text-[10px] shrink-0">
+                      {w.branchLabel || "Asosiy"}
+                    </Badge>
+                  </div>
+                  <div className="mt-2 text-lg font-bold tabular-nums">{fmtMoney(w.totalSales)}</div>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+                    <span>{w.salesCount} chek · {w.customersVisited} mijoz</span>
+                    <span>{timeAgoLabel(w.lastSeenAt)}</span>
+                  </div>
+                  {w.pendingCount > 0 && (
+                    <div className="mt-1.5 text-[10px] text-amber-400 font-medium">
+                      Telefonda yuborilmagan: {w.pendingCount} ta
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* SCOPED KPI ROW */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <StatCard
+            label={selectedWorker ? `${selectedWorker.workerName}: Savdo` : "Umumiy savdo"}
+            value={fmtMoney(totals.rev)}
+            hint={`${totals.count} ta sotuv`}
+          />
+          <StatCard label="Naqd tushum" value={fmtMoney(totals.cash)} hint="Kassa naqd" accent="success" />
+          <StatCard label="Click / Karta" value={fmtMoney(totals.click)} hint="Karta orqali" accent="cyan" />
+          <StatCard label="Yangi qarz (Nasiya)" value={fmtMoney(totals.debt)} hint="To'lanmagan qism" accent="destructive" />
+          <StatCard
+            label="Kirilgan mijozlar"
+            value={fmtNum(totals.visitedCustomers)}
+            hint={selectedWorker ? `APK v${selectedWorker.appVersion || "2.5"}` : "Jami tashriflar"}
+            accent="warning"
+          />
+        </div>
+
+        {/* SUB-TABS FOR SELECTED WORKER OR ALL */}
+        <div className="flex flex-wrap items-center gap-2 border-b pb-2">
+          <Button
+            size="sm"
+            variant={activeTab === "visits" ? "default" : "ghost"}
+            onClick={() => setActiveTab("visits")}
+            className="gap-1.5"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            Kimlarga kirdi & Cheklar ({sales.length})
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "grid" ? "default" : "ghost"}
+            onClick={() => setActiveTab("grid")}
+            className="gap-1.5"
+          >
+            <ShoppingBag className="h-4 w-4" />
+            Mahsulotlar & Jadval ({matrixData.orderedProducts.length})
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "charts" ? "default" : "ghost"}
+            onClick={() => setActiveTab("charts")}
+            className="gap-1.5"
+          >
+            <BarChart3 className="h-4 w-4" />
+            Grafiklar & Taqqoslash
+          </Button>
+        </div>
+
+        {isLoading ? (
+          <div className="rounded-xl border bg-card p-10 text-center text-sm text-muted-foreground">
+            Tarmoq ma'lumotlari yuklanmoqda...
+          </div>
+        ) : activeTab === "visits" ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border bg-card overflow-hidden">
+              <div className="border-b px-4 py-3 flex items-center justify-between">
+                <div className="text-sm font-semibold">
+                  {selectedWorker ? `${selectedWorker.workerName} kirgan mijozlar` : "Barcha ishchilar cheklari"}
+                </div>
+                <span className="text-xs text-muted-foreground tabular-nums">{sales.length} ta yozuv</span>
+              </div>
+              {sales.length === 0 ? (
+                <div className="p-8 text-center text-sm text-muted-foreground">
+                  Tanlangan sana va ishchi bo'yicha sotuvlar topilmadi.
+                </div>
+              ) : (
+                <div className="divide-y">
+                  {sales.map((s) => (
+                    <div key={s.id} className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-muted/30">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="text-[11px] font-medium">
+                            {s.worker_name || s.cashier_name || "Ishchi"}
+                          </Badge>
+                          <span className="font-semibold text-sm">{s.customer_name || "Mijoz"}</span>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {new Date(s.created_at).toLocaleTimeString("uz-UZ", { hour: "2-digit", minute: "2-digit" })}
+                          </span>
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {(s.items ?? [])
+                            .map((it) => `${it.product_name} × ${it.quantity} (${fmtMoney(it.sell_price)})`)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                      <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1 shrink-0 tabular-nums">
+                        <div className="font-bold text-sm">{fmtMoney(s.total_sale)}</div>
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          {s.cash_paid > 0 && <span className="text-emerald-400">Naqd: {fmtMoney(s.cash_paid)}</span>}
+                          {s.click_paid > 0 && <span className="text-sky-400">Click: {fmtMoney(s.click_paid)}</span>}
+                          {s.remaining_debt > 0 && <span className="text-rose-400 font-semibold">Qarz: {fmtMoney(s.remaining_debt)}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {payments.filter((p) => !p.sale_id).length > 0 && (
+              <div className="rounded-xl border bg-card overflow-hidden">
+                <div className="border-b px-4 py-3 text-sm font-semibold">
+                  Eski qarz to'lovlari ({payments.filter((p) => !p.sale_id).length})
+                </div>
+                <div className="divide-y">
+                  {payments
+                    .filter((p) => !p.sale_id)
+                    .map((p) => (
+                      <div key={p.id} className="p-3 sm:px-4 flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline">{p.worker_name || "Ishchi"}</Badge>
+                          <span className="font-medium text-sm">{p.customer_name || "Mijoz"}</span>
+                          <span className="text-muted-foreground">{p.method === "click" ? "Click" : "Naqd"}</span>
+                        </div>
+                        <span className="font-bold text-emerald-400 tabular-nums">+{fmtMoney(p.amount)}</span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : activeTab === "grid" ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border bg-card overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-muted/60 border-b">
+                    <th className="p-2.5 text-center border-r font-semibold">#</th>
+                    <th className="p-2.5 text-left border-r font-semibold min-w-[140px]">Mijoz</th>
+                    {selectedWorkerId === "all" && (
+                      <th className="p-2.5 text-left border-r font-semibold">Ishchi</th>
+                    )}
+                    {matrixData.orderedProducts.map((p) => (
+                      <th key={p.name} className="p-2 text-center border-r font-semibold whitespace-nowrap">
+                        {p.name}
+                      </th>
+                    ))}
+                    <th className="p-2.5 text-right border-r font-semibold">SUMMA</th>
+                    <th className="p-2.5 text-right border-r font-semibold">NAQD</th>
+                    <th className="p-2.5 text-right border-r font-semibold">CLICK</th>
+                    <th className="p-2.5 text-right font-semibold">QARZ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y tabular-nums">
+                  {matrixData.rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6 + matrixData.orderedProducts.length} className="p-8 text-center text-muted-foreground">
+                        Jadval bo'sh
+                      </td>
+                    </tr>
+                  ) : (
+                    matrixData.rows.map((r, i) => (
+                      <tr key={r.customerId} className="hover:bg-muted/30">
+                        <td className="p-2 text-center border-r text-muted-foreground">{i + 1}</td>
+                        <td className="p-2 border-r font-medium">{r.customerName}</td>
+                        {selectedWorkerId === "all" && (
+                          <td className="p-2 border-r text-muted-foreground">{r.workersLabel || "—"}</td>
+                        )}
+                        {matrixData.orderedProducts.map((p) => (
+                          <td key={p.name} className="p-2 text-center border-r font-semibold">
+                            {r.qtyMap.get(p.name) || ""}
+                          </td>
+                        ))}
+                        <td className="p-2 text-right border-r font-semibold">{fmtMoney(r.summa)}</td>
+                        <td className="p-2 text-right border-r text-emerald-400">{fmtMoney(r.naqd)}</td>
+                        <td className="p-2 text-right border-r text-sky-400">{fmtMoney(r.click)}</td>
+                        <td className="p-2 text-right text-rose-400 font-semibold">{fmtMoney(r.qarz)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border bg-card p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-primary" /> Ishchilar bo'yicha sotuv (Naqd / Click / Qarz)
+                </h3>
+              </div>
+              <div className="h-72 w-full">
+                {workerChartData.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
+                    Grafik uchun sotuv ma'lumoti yo'q
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={workerChartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                      <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#94a3b8" }} />
+                      <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} />
+                      <Tooltip
+                        formatter={(val: number) => fmtMoney(val)}
+                        contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", fontSize: 12 }}
+                      />
+                      <Bar dataKey="Naqd" stackId="a" fill="#10b981" radius={[0, 0, 0, 0]} />
+                      <Bar dataKey="Click" stackId="a" fill="#38bdf8" radius={[0, 0, 0, 0]} />
+                      <Bar dataKey="Qarz" stackId="a" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-card p-4 space-y-3">
+              <h3 className="text-sm font-semibold">Soatlik tushum dinamikasi</h3>
+              <div className="h-72 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={(data?.hourlyChart ?? []).slice(6, 23)}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                    <XAxis dataKey="hour" tick={{ fontSize: 10, fill: "#94a3b8" }} />
+                    <YAxis tick={{ fontSize: 10, fill: "#94a3b8" }} />
+                    <Tooltip
+                      formatter={(val: number) => fmtMoney(val)}
+                      contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", fontSize: 12 }}
+                    />
+                    <Area type="monotone" dataKey="total" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.2} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

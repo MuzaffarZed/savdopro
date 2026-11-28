@@ -16,6 +16,7 @@ import { Route as AppWarehousesRouteImport } from './routes/_app/warehouses'
 import { Route as AppUsersRouteImport } from './routes/_app/users'
 import { Route as AppTransfersRouteImport } from './routes/_app/transfers'
 import { Route as AppTelegramNotificationsRouteImport } from './routes/_app/telegram-notifications'
+import { Route as AppTarmoqRouteImport } from './routes/_app/tarmoq'
 import { Route as AppShiftsRouteImport } from './routes/_app/shifts'
 import { Route as AppSalesRouteImport } from './routes/_app/sales'
 import { Route as AppReportsRouteImport } from './routes/_app/reports'
@@ -29,6 +30,7 @@ import { Route as AppDamagesRouteImport } from './routes/_app/damages'
 import { Route as AppDailyReportRouteImport } from './routes/_app/daily-report'
 import { Route as AppCustomersRouteImport } from './routes/_app/customers'
 import { Route as AppBranchesRouteImport } from './routes/_app/branches'
+import { Route as AppBossRouteImport } from './routes/_app/boss'
 import { Route as AppAuditRouteImport } from './routes/_app/audit'
 import { Route as AppSalesIdRouteImport } from './routes/_app/sales.$id'
 import { Route as AppCustomersIdRouteImport } from './routes/_app/customers.$id'
@@ -68,6 +70,11 @@ const AppTelegramNotificationsRoute =
     path: '/telegram-notifications',
     getParentRoute: () => AppRoute,
   } as any)
+const AppTarmoqRoute = AppTarmoqRouteImport.update({
+  id: '/tarmoq',
+  path: '/tarmoq',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppShiftsRoute = AppShiftsRouteImport.update({
   id: '/shifts',
   path: '/shifts',
@@ -133,6 +140,11 @@ const AppBranchesRoute = AppBranchesRouteImport.update({
   path: '/branches',
   getParentRoute: () => AppRoute,
 } as any)
+const AppBossRoute = AppBossRouteImport.update({
+  id: '/boss',
+  path: '/boss',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppAuditRoute = AppAuditRouteImport.update({
   id: '/audit',
   path: '/audit',
@@ -153,6 +165,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/audit': typeof AppAuditRoute
+  '/boss': typeof AppBossRoute
   '/branches': typeof AppBranchesRoute
   '/customers': typeof AppCustomersRouteWithChildren
   '/daily-report': typeof AppDailyReportRoute
@@ -166,6 +179,7 @@ export interface FileRoutesByFullPath {
   '/reports': typeof AppReportsRoute
   '/sales': typeof AppSalesRouteWithChildren
   '/shifts': typeof AppShiftsRoute
+  '/tarmoq': typeof AppTarmoqRoute
   '/telegram-notifications': typeof AppTelegramNotificationsRoute
   '/transfers': typeof AppTransfersRoute
   '/users': typeof AppUsersRoute
@@ -177,6 +191,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/audit': typeof AppAuditRoute
+  '/boss': typeof AppBossRoute
   '/branches': typeof AppBranchesRoute
   '/customers': typeof AppCustomersRouteWithChildren
   '/daily-report': typeof AppDailyReportRoute
@@ -190,6 +205,7 @@ export interface FileRoutesByTo {
   '/reports': typeof AppReportsRoute
   '/sales': typeof AppSalesRouteWithChildren
   '/shifts': typeof AppShiftsRoute
+  '/tarmoq': typeof AppTarmoqRoute
   '/telegram-notifications': typeof AppTelegramNotificationsRoute
   '/transfers': typeof AppTransfersRoute
   '/users': typeof AppUsersRoute
@@ -203,6 +219,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
   '/_app/audit': typeof AppAuditRoute
+  '/_app/boss': typeof AppBossRoute
   '/_app/branches': typeof AppBranchesRoute
   '/_app/customers': typeof AppCustomersRouteWithChildren
   '/_app/daily-report': typeof AppDailyReportRoute
@@ -216,6 +233,7 @@ export interface FileRoutesById {
   '/_app/reports': typeof AppReportsRoute
   '/_app/sales': typeof AppSalesRouteWithChildren
   '/_app/shifts': typeof AppShiftsRoute
+  '/_app/tarmoq': typeof AppTarmoqRoute
   '/_app/telegram-notifications': typeof AppTelegramNotificationsRoute
   '/_app/transfers': typeof AppTransfersRoute
   '/_app/users': typeof AppUsersRoute
@@ -229,6 +247,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/audit'
+    | '/boss'
     | '/branches'
     | '/customers'
     | '/daily-report'
@@ -242,6 +261,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/sales'
     | '/shifts'
+    | '/tarmoq'
     | '/telegram-notifications'
     | '/transfers'
     | '/users'
@@ -253,6 +273,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/audit'
+    | '/boss'
     | '/branches'
     | '/customers'
     | '/daily-report'
@@ -266,6 +287,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/sales'
     | '/shifts'
+    | '/tarmoq'
     | '/telegram-notifications'
     | '/transfers'
     | '/users'
@@ -278,6 +300,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/login'
     | '/_app/audit'
+    | '/_app/boss'
     | '/_app/branches'
     | '/_app/customers'
     | '/_app/daily-report'
@@ -291,6 +314,7 @@ export interface FileRouteTypes {
     | '/_app/reports'
     | '/_app/sales'
     | '/_app/shifts'
+    | '/_app/tarmoq'
     | '/_app/telegram-notifications'
     | '/_app/transfers'
     | '/_app/users'
@@ -354,6 +378,13 @@ declare module '@tanstack/react-router' {
       path: '/telegram-notifications'
       fullPath: '/telegram-notifications'
       preLoaderRoute: typeof AppTelegramNotificationsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/tarmoq': {
+      id: '/_app/tarmoq'
+      path: '/tarmoq'
+      fullPath: '/tarmoq'
+      preLoaderRoute: typeof AppTarmoqRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/shifts': {
@@ -447,6 +478,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBranchesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/boss': {
+      id: '/_app/boss'
+      path: '/boss'
+      fullPath: '/boss'
+      preLoaderRoute: typeof AppBossRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/audit': {
       id: '/_app/audit'
       path: '/audit'
@@ -497,6 +535,7 @@ const AppSalesRouteWithChildren = AppSalesRoute._addFileChildren(
 
 interface AppRouteChildren {
   AppAuditRoute: typeof AppAuditRoute
+  AppBossRoute: typeof AppBossRoute
   AppBranchesRoute: typeof AppBranchesRoute
   AppCustomersRoute: typeof AppCustomersRouteWithChildren
   AppDailyReportRoute: typeof AppDailyReportRoute
@@ -510,6 +549,7 @@ interface AppRouteChildren {
   AppReportsRoute: typeof AppReportsRoute
   AppSalesRoute: typeof AppSalesRouteWithChildren
   AppShiftsRoute: typeof AppShiftsRoute
+  AppTarmoqRoute: typeof AppTarmoqRoute
   AppTelegramNotificationsRoute: typeof AppTelegramNotificationsRoute
   AppTransfersRoute: typeof AppTransfersRoute
   AppUsersRoute: typeof AppUsersRoute
@@ -518,6 +558,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppAuditRoute: AppAuditRoute,
+  AppBossRoute: AppBossRoute,
   AppBranchesRoute: AppBranchesRoute,
   AppCustomersRoute: AppCustomersRouteWithChildren,
   AppDailyReportRoute: AppDailyReportRoute,
@@ -531,6 +572,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppReportsRoute: AppReportsRoute,
   AppSalesRoute: AppSalesRouteWithChildren,
   AppShiftsRoute: AppShiftsRoute,
+  AppTarmoqRoute: AppTarmoqRoute,
   AppTelegramNotificationsRoute: AppTelegramNotificationsRoute,
   AppTransfersRoute: AppTransfersRoute,
   AppUsersRoute: AppUsersRoute,

@@ -7,7 +7,7 @@ export const Route = createFileRoute("/")({
 });
 
 function Index() {
-  const { session, loading } = useAuth();
+  const { loading } = useAuth();
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center">
@@ -15,5 +15,5 @@ function Index() {
       </div>
     );
   }
-  return <Navigate to={session ? "/dashboard" : "/login"} />;
+  return <Navigate to="/pos" />;
 }

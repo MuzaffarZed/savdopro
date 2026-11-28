@@ -7,13 +7,7 @@ async function main() {
   const res = await server.fetch(req);
   let html = await res.text();
 
-  // Ensure relative assets or base href compatibility for GitHub Pages and WebView
-  // Replace absolute /assets/ with ./assets/
-  html = html.replaceAll('"/assets/', '"./assets/');
-  html = html.replaceAll("'/assets/", "'./assets/");
-  html = html.replaceAll('"/favicon.png"', '"./favicon.png"');
-  html = html.replaceAll('"/manifest.json"', '"./manifest.json"');
-
+  // Keep untouched SSR HTML on dist/client/index.html so React hydrateRoot(document) matches 100% with zero #418 mismatch
   const clientDir = path.resolve('dist/client');
   if (!fs.existsSync(clientDir)) {
     fs.mkdirSync(clientDir, { recursive: true });
@@ -23,9 +17,12 @@ async function main() {
   const fallbackPath = path.join(clientDir, '404.html');
 
   fs.writeFileSync(indexPath, html, 'utf-8');
-  fs.writeFileSync(fallbackPath, html, 'utf-8');
 
-  console.log('✅ Successfully generated dist/client/index.html & 404.html with relative asset paths!');
+  // 404.html safely bounces deep links back to /savdopro/ or / preserving path without breaking ./assets/
+  const fallbackHtml = `<!DOCTYPE html><html lang="uz"><head><meta charset="utf-8"><title>SavdoPro</title><script>(function(){try{var path=location.pathname;if(path.indexOf('/savdopro/')===0||path==='/savdopro'){location.replace('/savdopro/?_sp_r='+encodeURIComponent(path+location.search+location.hash));}else{location.replace('/?_sp_r='+encodeURIComponent(path+location.search+location.hash));}}catch(e){location.replace('/');}})();</script></head><body></body></html>`;
+  fs.writeFileSync(fallbackPath, fallbackHtml, 'utf-8');
+
+  console.log('✅ Successfully generated dist/client/index.html & SPA 404.html with relative assets!');
 }
 
 main().catch((err) => {

@@ -1,7 +1,7 @@
 import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { listLocalCustomers } from "@/lib/local-db";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -109,22 +109,18 @@ function TelegramNotificationsPage() {
     }
   };
 
-  // Load customers
+  // Load customers purely from local offline DB (100% autonomous)
   const { data: customers = [] } = useQuery({
     queryKey: ["customers-telegram-list"],
     queryFn: async () => {
-      const { data } = await supabase
-        .from("customers")
-        .select("id, name, phone, balance, credit_limit")
-        .is("deleted_at", null)
-        .order("name");
-      return (data || []) as Array<{
-        id: string;
-        name: string;
-        phone: string | null;
-        balance: number;
-        credit_limit: number;
-      }>;
+      const list = await listLocalCustomers();
+      return list.map((c) => ({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        balance: c.balance,
+        credit_limit: c.credit_limit,
+      }));
     },
   });
 
@@ -566,7 +562,7 @@ function TelegramNotificationsPage() {
                     <TableCell className="font-mono text-muted-foreground">{c.phone || "—"}</TableCell>
                     <TableCell className="font-mono">
                       <span className={Number(c.balance) > 0 ? "text-amber-400 font-semibold" : "text-emerald-400"}>
-                        {fmtMoney(c.balance)} so'm
+                        {fmtMoney(c.balance)}
                       </span>
                     </TableCell>
                     <TableCell className="text-right">

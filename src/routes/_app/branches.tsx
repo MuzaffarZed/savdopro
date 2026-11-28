@@ -1,8 +1,6 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +9,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogT
 import { Plus, Trash2, Building2, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "@/lib/format";
+import {
+  createLocalBranch,
+  deleteLocalBranch,
+  listLocalBranches,
+  updateLocalBranch,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/branches")({ component: BranchesPage });
 
@@ -22,7 +26,6 @@ type Branch = {
 };
 
 function BranchesPage() {
-  const { isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -33,18 +36,11 @@ function BranchesPage() {
 
   const { data: branches } = useQuery({
     queryKey: ["branches"],
-    queryFn: async () =>
-      ((await supabase.from("branches").select("*").is("deleted_at", null).order("created_at")).data ?? []) as Branch[],
+    queryFn: listLocalBranches,
   });
 
   const create = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase.from("branches").insert({ name: name.trim(), address: address.trim() || null });
-      if (error) throw error;
-      // Create branch warehouse
-      const { data: b } = await supabase.from("branches").select("id").eq("name", name.trim()).order("created_at", { ascending: false }).limit(1).single();
-      if (b) await supabase.from("warehouses").insert({ name: `${name.trim()} ombori`, type: "branch", branch_id: b.id });
-    },
+    mutationFn: () => createLocalBranch(name.trim(), address.trim() || null),
     onSuccess: () => {
       toast.success("Filial yaratildi");
       setOpen(false); setName(""); setAddress("");
@@ -55,10 +51,7 @@ function BranchesPage() {
   });
 
   const softDelete = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("branches").update({ deleted_at: new Date().toISOString() }).eq("id", id);
-      if (error) throw error;
-    },
+    mutationFn: (id: string) => deleteLocalBranch(id),
     onSuccess: () => { toast.success("O'chirildi"); qc.invalidateQueries({ queryKey: ["branches"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -66,14 +59,7 @@ function BranchesPage() {
   const update = useMutation({
     mutationFn: async () => {
       if (!editing) return;
-      const { error } = await supabase
-        .from("branches")
-        .update({
-          name: eName.trim(),
-          address: eAddress.trim() || null,
-        })
-        .eq("id", editing.id);
-      if (error) throw error;
+      await updateLocalBranch(editing.id, eName.trim(), eAddress.trim() || null);
     },
     onSuccess: () => {
       toast.success("Saqlandi");
@@ -88,8 +74,6 @@ function BranchesPage() {
     setEName(b.name);
     setEAddress(b.address ?? "");
   }
-
-  if (!isSuperAdmin) return <Navigate to="/dashboard" />;
 
   return (
     <>

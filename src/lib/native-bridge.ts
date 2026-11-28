@@ -1,0 +1,108 @@
+/**
+ * SavdoPro Native Bridge (Android APK WebView + Desktop Browser Universal File & Print Adapter)
+ * Android WebView'da blob: URL orqali DownloadManager qulashini (IllegalArgumentException) oldini oladi.
+ * Dasturchi: MuzaffarZed
+ */
+
+export interface SavdoProNativeBridgeAPI {
+  checkForUpdates?: () => void;
+  getUpdateStateJson?: () => string;
+  applyPendingOta?: () => void;
+  getVersionName?: () => string;
+  getVersionCode?: () => number;
+  isNative?: () => boolean;
+  saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
+  printHtml?: (html: string, jobName: string) => boolean;
+}
+
+export function getNativeBridge(): SavdoProNativeBridgeAPI | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as unknown as { SavdoProNative?: SavdoProNativeBridgeAPI }).SavdoProNative;
+  return bridge ?? null;
+}
+
+export function isAndroidNativeApp(): boolean {
+  const b = getNativeBridge();
+  return !!(b && typeof b.isNative === "function" && b.isNative());
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export async function saveExportBlob(blob: Blob, fileName: string, mimeType = "application/octet-stream"): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (bridge?.saveBase64File) {
+    try {
+      const buf = await blob.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      const ok = bridge.saveBase64File(b64, fileName, mimeType);
+      if (ok) return true;
+    } catch (err) {
+      console.warn("Native saveBase64File fallback:", err);
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  }
+  return false;
+}
+
+export function saveExportDataUrl(dataUri: string, fileName: string, mimeType = "application/pdf"): boolean {
+  const bridge = getNativeBridge();
+  const base64Match = dataUri.includes(",") ? dataUri.split(",")[1] : dataUri;
+  if (bridge?.saveBase64File && base64Match) {
+    try {
+      const ok = bridge.saveBase64File(base64Match, fileName, mimeType);
+      if (ok) return true;
+    } catch (err) {
+      console.warn("Native saveBase64File error:", err);
+    }
+  }
+  if (typeof document !== "undefined") {
+    const a = document.createElement("a");
+    a.href = dataUri;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return true;
+  }
+  return false;
+}
+
+export function printHtmlDocument(html: string, jobName = "SavdoPro Chek"): boolean {
+  const bridge = getNativeBridge();
+  if (bridge?.printHtml) {
+    try {
+      if (bridge.printHtml(html, jobName)) return true;
+    } catch (err) {
+      console.warn("Native printHtml error:", err);
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    const w = window.open("", "_blank", "width=420,height=680");
+    if (!w) return false;
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}

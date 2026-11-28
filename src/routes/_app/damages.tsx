@@ -1,7 +1,6 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -12,15 +11,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { AlertTriangle, Loader2, Package, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { fmtMoney, fmtNum, fmtDate, newIdempotencyKey } from "@/lib/format";
-import { fetchAll } from "@/lib/fetch-all";
+import { fmtMoney, fmtNum, fmtDate } from "@/lib/format";
+import {
+  deleteLocalDamage,
+  getPOSCatalog,
+  listLocalDamages,
+  listLocalWarehouses,
+  processLocalDamage,
+  updateLocalDamage,
+} from "@/lib/local-db";
 
 export const Route = createFileRoute("/_app/damages")({ component: DamagesPage });
 
 const REASONS = ["Sinish/Buzilish", "Muddati o'tgan", "Yo'qolgan", "Sifatsiz", "Boshqa"];
 
 function DamagesPage() {
-  const { user, isSuperAdmin, profile } = useAuth();
+  const { user, isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [warehouseId, setWarehouseId] = useState<string>("");
@@ -36,15 +42,10 @@ function DamagesPage() {
 
   const { data: warehouses } = useQuery({
     queryKey: ["warehouses-all"],
-    queryFn: async () => (await supabase.from("warehouses").select("id,name,type,branch_id").is("deleted_at", null).order("name")).data ?? [],
+    queryFn: listLocalWarehouses,
   });
 
-  // Sotuvchi faqat o'z filiali skladidan brak qila oladi
-  const allowedWarehouses = useMemo(() => {
-    if (!warehouses) return [];
-    if (isSuperAdmin) return warehouses;
-    return warehouses.filter((w) => w.branch_id === profile?.branch_id);
-  }, [warehouses, isSuperAdmin, profile?.branch_id]);
+  const allowedWarehouses = useMemo(() => warehouses ?? [], [warehouses]);
 
   useEffect(() => {
     if (!warehouseId && allowedWarehouses.length > 0) setWarehouseId(allowedWarehouses[0].id);
@@ -52,18 +53,7 @@ function DamagesPage() {
 
   const { data: stock } = useQuery({
     queryKey: ["damage-stock", warehouseId],
-    queryFn: async () => {
-      if (!warehouseId) return [] as { product_id: string; name: string; total: number }[];
-      const { data } = await supabase.from("inventory_batches").select("product_id,remaining,products(name)").eq("warehouse_id", warehouseId).gt("remaining", 0);
-      const map = new Map<string, { product_id: string; name: string; total: number }>();
-      (data ?? []).forEach((b) => {
-        const p = b.products as unknown as { name: string } | null;
-        const ex = map.get(b.product_id);
-        if (ex) ex.total += Number(b.remaining);
-        else map.set(b.product_id, { product_id: b.product_id, name: p?.name ?? "—", total: Number(b.remaining) });
-      });
-      return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-    },
+    queryFn: () => getPOSCatalog(warehouseId || undefined),
     enabled: !!warehouseId,
   });
 
@@ -72,21 +62,8 @@ function DamagesPage() {
 
   const { data: damages, refetch } = useQuery({
     queryKey: ["damages-list"],
-    queryFn: async () => fetchAll<any>(supabase
-      .from("damages")
-      .select("id,created_at,quantity,total_cost,reason,note,warehouse_id,product_id,products(name),warehouses(name)")
-      .order("created_at", { ascending: false })),
+    queryFn: listLocalDamages,
   });
-
-  useEffect(() => {
-    const ch = supabase.channel("damages-rt")
-      .on("postgres_changes", { event: "*", schema: "public", table: "damages" }, () => {
-        refetch();
-        qc.invalidateQueries({ queryKey: ["damage-stock"] });
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [refetch, qc]);
 
   const submit = useMutation({
     mutationFn: async () => {
@@ -94,18 +71,14 @@ function DamagesPage() {
       if (!productId) throw new Error("Mahsulotni tanlang");
       const q = Number(quantity);
       if (!q || q <= 0) throw new Error("Miqdor noto'g'ri");
-      if (selectedProduct && q > selectedProduct.total) throw new Error("Qoldiq yetarli emas");
-      const { data, error } = await supabase.rpc("process_damage", {
-        _product_id: productId,
-        _warehouse_id: warehouseId,
-        _quantity: q,
-        _reason: reason,
-        _note: note || null,
-        _user_id: user!.id,
-        _idempotency_key: newIdempotencyKey(),
-      } as never);
-      if (error) throw error;
-      return data;
+      return processLocalDamage({
+        product_id: productId,
+        warehouse_id: warehouseId,
+        quantity: q,
+        reason,
+        note: note || null,
+        user_id: user?.id ?? "local-owner",
+      });
     },
     onSuccess: () => {
       toast.success("Brak qayd etildi", { description: "Qoldiqdan ayrildi" });
@@ -117,10 +90,7 @@ function DamagesPage() {
   });
 
   const remove = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.rpc("delete_damage", { _damage_id: id, _user_id: user!.id } as never);
-      if (error) throw error;
-    },
+    mutationFn: (id: string) => deleteLocalDamage(id),
     onSuccess: () => { toast.success("O'chirildi", { description: "Qoldiq tiklandi" }); qc.invalidateQueries(); refetch(); },
     onError: (e: Error) => toast.error("Xato", { description: e.message }),
   });
@@ -130,22 +100,11 @@ function DamagesPage() {
       if (!editing) throw new Error("—");
       const q = Number(editQty);
       if (!q || q <= 0) throw new Error("Miqdor noto'g'ri");
-      const { error } = await supabase.rpc("update_damage", {
-        _damage_id: editing.id,
-        _quantity: q,
-        _reason: editReason,
-        _note: editNote || null,
-        _user_id: user!.id,
-      } as never);
-      if (error) throw error;
+      await updateLocalDamage(editing.id, q, editReason, editNote || null);
     },
     onSuccess: () => { toast.success("Yangilandi"); setEditing(null); qc.invalidateQueries(); refetch(); },
     onError: (e: Error) => toast.error("Xato", { description: e.message }),
   });
-
-  if (!isSuperAdmin && allowedWarehouses.length === 0) {
-    return <Navigate to="/dashboard" />;
-  }
 
   return (
     <>

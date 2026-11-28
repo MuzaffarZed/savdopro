@@ -12,10 +12,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { usePricelist, upsertOverride } from "@/lib/use-pricelist";
-import { fmtMoney } from "@/lib/format";
+import { fmtMoney, localDateISO } from "@/lib/format";
 import { loadNasiyaSettings, sendTelegramMessage } from "@/lib/nasiya-notify";
 import { Send, History, CheckCircle2, TrendingUp, Sparkles, Share2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { updateLocalProduct } from "@/lib/local-db";
 
 export interface EggPriceRecord {
   timestamp: number;
@@ -138,15 +139,15 @@ export function DailyEggPriceDialog({
 
     setSaving(true);
     try {
-      if (d1Item && numD1 > 0) {
-        await upsertOverride(d1Item.product_id, { price: numD1 });
-      }
-      if (d2Item && numD2 > 0) {
-        await upsertOverride(d2Item.product_id, { price: numD2 });
-      }
-      if (d3Item && numD3 > 0) {
-        await upsertOverride(d3Item.product_id, { price: numD3 });
-      }
+      const updateTarget = async (item: { product_id: string } | undefined, price: number) => {
+        if (!item || price <= 0) return;
+        await upsertOverride(item.product_id, { price });
+        await updateLocalProduct(item.product_id, { sell_price: price }).catch(() => {});
+      };
+
+      await updateTarget(d1Item, numD1);
+      await updateTarget(d2Item, numD2);
+      await updateTarget(d3Item, numD3);
 
       // Record in history
       saveEggPriceHistory({ d1: numD1, d2: numD2, d3: numD3 });
@@ -154,16 +155,23 @@ export function DailyEggPriceDialog({
 
       // Invalidate queries so POS and web update immediately
       qc.invalidateQueries({ queryKey: ["pricelist-overrides"] });
+      qc.invalidateQueries({ queryKey: ["pos-catalog"] });
+      qc.invalidateQueries({ queryKey: ["products"] });
       qc.invalidateQueries({ queryKey: ["inventory-batches"] });
 
       toast.success("Tuxum narxlari muvaffaqiyatli yangilandi!", {
-        description: "POS, Web sayt va APK tizimida darhol kuchga kirdi",
+        description: "Oflayn kassa va narxnomada darhol kuchga kirdi",
       });
 
-      // Broadcast to Telegram if requested
+      // Broadcast to Telegram if requested & online
       if (broadcastTelegram) {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          toast.info("Internet yo'q — narxlar lokal saqlandi, Telegramga e'lon yuborilmadi.");
+          onOpenChange(false);
+          return;
+        }
         const settings = loadNasiyaSettings();
-        const dateStr = new Date().toLocaleDateString("uz-UZ");
+        const dateStr = localDateISO();
         const msg = [
           `🥚 <b>SAVDOPRO — BUGUNGI KUNLIK TUXUM NARXLARI</b>`,
           `📅 <b>Sana:</b> ${dateStr}`,
