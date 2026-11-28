@@ -1675,7 +1675,7 @@ function CustomerSearch({
           return matcher(c.name) || matchPhone(c.phone, q);
         });
     return {
-      items: list.slice(0, 60),
+      items: list.slice(0, 150),
       totalMatched: list.length,
     };
   }, [customers, query]);
@@ -1710,14 +1710,14 @@ function CustomerSearch({
             <ChevronsUpDown className="ml-1.5 h-3.5 w-3.5 shrink-0 opacity-60" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-[300px] p-0" align="start">
+        <PopoverContent portal={false} className="w-[min(320px,calc(100vw-2rem))] p-0 z-[70]" align="start">
           <Command shouldFilter={false}>
             <CommandInput
               placeholder="Mijoz ismi yoki telefoni..."
               value={query}
               onValueChange={setQuery}
             />
-            <CommandList>
+            <CommandList className="max-h-[48vh]">
               {visibleCustomers.items.length === 0 && (
                 <div className="py-4 text-center text-xs text-muted-foreground">Mijoz topilmadi</div>
               )}
