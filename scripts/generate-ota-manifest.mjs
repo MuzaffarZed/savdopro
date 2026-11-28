@@ -44,9 +44,9 @@ function main() {
   const buildHash = crypto.createHash('sha256').update(digestInput).digest('hex').slice(0, 8);
 
   const manifest = {
-    versionName: versionMeta.versionName || '2.5.1',
-    otaVersion: `${versionMeta.versionName || '2.5.1'}+${buildHash}`,
-    nativeVersionCode: Number(versionMeta.versionCode || 14),
+    versionName: versionMeta.versionName || '2.5.2',
+    otaVersion: `${versionMeta.versionName || '2.5.2'}+${buildHash}`,
+    nativeVersionCode: Number(versionMeta.versionCode || 15),
     minNativeVersionCode: 13,
     baseUrl: 'https://muzaffarzed.github.io/savdopro/ota/',
     releaseNotes: versionMeta.releaseNotes || '',

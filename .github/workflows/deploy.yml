@@ -1,4 +1,4 @@
-name: Deploy SavdoPro to GitHub Pages
+name: Deploy SavdoPro to GitHub Pages & Release APK
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -39,7 +39,7 @@ jobs:
           rm -rf gh-site-ota
           cp -r dist/client gh-site-ota
 
-      - name: Build Web Dashboard (/savdopro/ subpath)
+      - name: Build Web Dashboard (/savdopro/ subpath) & Attach APK
         env:
           VITE_BASE_PATH: /savdopro/
         run: |
@@ -48,6 +48,22 @@ jobs:
           mkdir -p dist/client/ota
           cp -r gh-site-ota/* dist/client/ota/
           cp gh-site-ota/ota-manifest.json dist/client/ota-manifest.json
+          if [ -f release/SavdoPro.apk ]; then
+            cp release/SavdoPro.apk dist/client/SavdoPro.apk
+          fi
+
+      - name: Publish GitHub Release APK
+        if: hashFiles('release/SavdoPro.apk') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(node -p "require('./public/version.json').versionName")
+          TAG="v${VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/SavdoPro.apk --clobber
+          else
+            gh release create "$TAG" release/SavdoPro.apk --title "SavdoPro $TAG" --notes "SavdoPro Android APK $TAG - Dasturchi: MuzaffarZed"
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

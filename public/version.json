@@ -1,9 +1,10 @@
 {
-  "versionCode": 14,
-  "versionName": "2.5.1",
-  "apkUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
+  "versionCode": 15,
+  "versionName": "2.5.2",
+  "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
+  "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.5.1 — Tezlik & Barqarorlik sayqali:\n- Mobil ro'yxat va mijoz qidiruvidagi laglar butunlay olib tashlandi (60fps)\n- GitHub Pages (/savdopro/) Boshliq veb-sayti to'g'rilandi\n- Tarmoqda 2+ ishchi katalogni tortganda mijozlar dublikati va narxlar sinxronizatsiyasi mukammallashtirildi\n- Hot Web OTA soxta xabar berish holati bartaraf etildi",
+  "releaseNotes": "SavdoPro v2.5.2 — Ichki Yangilanish Tuzatildi:\n- Dastur ichidan APK yuklab olish va yangilash 404 xatosi bartaraf etildi\n- Ko'p serverli zaxira yuklash (GitHub Pages + GitHub Releases) va fayl tekshiruvi qo'shildi\n- Barcha v2.5.1 tezlik (60fps skroll, O(1) qidiruv) va Yagona Tarmoq funksiyalari saqlandi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }
