@@ -57,6 +57,9 @@ jobs:
         with:
           path: "./dist/client"
 
+      - name: Wait for artifact consistency
+        run: sleep 6
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
