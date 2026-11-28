@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { dayBoundsMs, roundQty } from "@/lib/accounting";
 import { fmtDate, fmtMoney, fmtNum, localDateISO } from "@/lib/format";
+import { useBusinessDayRollover } from "@/lib/use-business-day";
 import {
   compareProductsOrder,
   exportFullBackup,
@@ -50,8 +51,8 @@ export const Route = createFileRoute("/_app/dashboard")({
 export function DashboardPage() {
   const [prodTab, setProdTab] = useState<"sold" | "pinned" | "chart">("sold");
 
-  const today = localDateISO();
-  const yesterday = localDateISO(undefined, -1);
+  const today = useBusinessDayRollover();
+  const yesterday = localDateISO(today, -1);
   const [todayFrom, todayTo] = useMemo(() => dayBoundsMs(today), [today]);
   const [yestFrom, yestTo] = useMemo(() => dayBoundsMs(yesterday), [yesterday]);
 

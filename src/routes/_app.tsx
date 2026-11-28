@@ -60,7 +60,7 @@ const NAV: { to: string; label: string; icon: React.ComponentType<{ className?: 
   { to: "/reports", label: "Hisobotlar", icon: FileBarChart },
   { to: "/tarmoq", label: "Tarmoq & Yangilanish", icon: Wifi },
   { to: "/shifts", label: "Smena (Kassa)", icon: Clock },
-  { to: "/inventory", label: "Sklad qoldiqlari", icon: Boxes },
+  { to: "/inventory", label: "Astatka (Qoldiqlar)", icon: Boxes },
   { to: "/purchases", label: "Xaridlar (Kirim)", icon: Warehouse },
   { to: "/transfers", label: "Transferlar", icon: ArrowRightLeft },
   { to: "/damages", label: "Brak (Defekt)", icon: AlertTriangle },

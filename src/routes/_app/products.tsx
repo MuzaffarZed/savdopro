@@ -34,6 +34,7 @@ function ProductsPage() {
   const [unit, setUnit] = useState("dona");
   const [sellPrice, setSellPrice] = useState("");
   const [costPrice, setCostPrice] = useState("");
+  const [initialStock, setInitialStock] = useState("0");
   const [pinned, setPinned] = useState(true);
   const [inChart, setInChart] = useState(true);
 
@@ -48,6 +49,7 @@ function ProductsPage() {
     unit: string;
     sell_price: string;
     cost_price: string;
+    stock_qty: string;
     pinned: boolean;
     in_chart: boolean;
   } | null>(null);
@@ -67,6 +69,7 @@ function ProductsPage() {
         unit,
         sell_price: Number(sellPrice || 0),
         cost_price: Number(costPrice || 0),
+        initial_stock: Number(initialStock || 0),
         pinned,
         in_chart: inChart,
       });
@@ -80,6 +83,7 @@ function ProductsPage() {
       setUnit("dona");
       setSellPrice("");
       setCostPrice("");
+      setInitialStock("0");
       setPinned(true);
       setInChart(true);
       void qc.invalidateQueries();
@@ -108,6 +112,7 @@ function ProductsPage() {
         unit: editing.unit,
         sell_price: Number(editing.sell_price || 0),
         cost_price: Number(editing.cost_price || 0),
+        stock_qty: Number(editing.stock_qty || 0),
         pinned: editing.pinned,
         in_chart: editing.in_chart,
       });
@@ -147,6 +152,7 @@ function ProductsPage() {
       unit: p.unit ?? "dona",
       sell_price: String(p.sell_price ?? 0),
       cost_price: String(p.cost_price ?? 0),
+      stock_qty: String(p.stock_qty ?? 0),
       pinned: !!p.pinned,
       in_chart: p.in_chart ?? true,
     });
@@ -207,7 +213,7 @@ function ProductsPage() {
                     <Input type="number" inputMode="decimal" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} placeholder="0" />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1.5">
                     <Label>Kategoriya</Label>
                     <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Parashok / Tuxum" />
@@ -215,6 +221,10 @@ function ProductsPage() {
                   <div className="space-y-1.5">
                     <Label>Birlik</Label>
                     <Input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="dona / qop / kg" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Astatka (Qoldiq)</Label>
+                    <Input type="number" inputMode="decimal" value={initialStock} onChange={(e) => setInitialStock(e.target.value)} placeholder="0" />
                   </div>
                 </div>
                 <div className="space-y-1.5">
@@ -284,9 +294,13 @@ function ProductsPage() {
                     <span className="font-mono font-semibold text-primary">{fmtMoney(p.sell_price)}</span>
                     <span>· {p.unit || "dona"}</span>
                     {p.sold_qty > 0 && <span className="text-emerald-400 font-mono">Sotildi: {fmtNum(p.sold_qty)}</span>}
-                    <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground">
-                      <InfinityIcon className="h-3 w-3" /> Cheksiz
-                    </span>
+                    {p.stock_qty > 0 ? (
+                      <span className="font-mono text-sky-400 font-medium">Astatka: {fmtNum(p.stock_qty)}</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground">
+                        <InfinityIcon className="h-3 w-3" /> Cheksiz
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-0.5 shrink-0">
@@ -323,6 +337,7 @@ function ProductsPage() {
                   <th className="px-4 py-2.5 text-left">Nomi</th>
                   <th className="px-4 py-2.5 text-left">Kategoriya</th>
                   <th className="px-4 py-2.5 text-right">Umumiy narx</th>
+                  <th className="px-4 py-2.5 text-right">Astatka</th>
                   <th className="px-4 py-2.5 text-right">Sotilgan</th>
                   <th className="px-4 py-2.5 text-center">Holat</th>
                   <th className="px-4 py-2.5 w-44" />
@@ -340,6 +355,13 @@ function ProductsPage() {
                     </td>
                     <td className="px-4 py-2.5 text-muted-foreground">{p.category || "—"}</td>
                     <td className="px-4 py-2.5 text-right font-mono font-semibold text-primary">{fmtMoney(p.sell_price)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono text-xs">
+                      {p.stock_qty > 0 ? (
+                        <span className="text-sky-400 font-semibold">{fmtNum(p.stock_qty)} {p.unit || "dona"}</span>
+                      ) : (
+                        <span className="text-muted-foreground">∞ Cheksiz</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-right font-mono">{fmtNum(p.sold_qty)} {p.unit || "dona"}</td>
                     <td className="px-4 py-2.5">
                       <div className="flex items-center justify-center gap-1.5">
@@ -380,8 +402,8 @@ function ProductsPage() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-12 text-center text-muted-foreground">Mahsulotlar yo'q</td>
+                <tr>
+                    <td colSpan={8} className="px-4 py-12 text-center text-muted-foreground">Mahsulotlar yo'q</td>
                   </tr>
                 )}
               </tbody>
@@ -414,7 +436,7 @@ function ProductsPage() {
                   <Input type="number" inputMode="decimal" value={editing.cost_price} onChange={(e) => setEditing({ ...editing, cost_price: e.target.value })} />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-3 gap-2">
                 <div className="space-y-1.5">
                   <Label>Kategoriya</Label>
                   <Input value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} />
@@ -422,6 +444,10 @@ function ProductsPage() {
                 <div className="space-y-1.5">
                   <Label>Birlik</Label>
                   <Input value={editing.unit} onChange={(e) => setEditing({ ...editing, unit: e.target.value })} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Astatka (Qoldiq)</Label>
+                  <Input type="number" inputMode="decimal" value={editing.stock_qty} onChange={(e) => setEditing({ ...editing, stock_qty: e.target.value })} />
                 </div>
               </div>
               <div className="space-y-1.5">

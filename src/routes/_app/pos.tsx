@@ -32,6 +32,8 @@ import {
   Flame,
   AlertTriangle,
   ArrowUpDown,
+  Calculator,
+  RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,6 +93,8 @@ import {
 import {
   calculateLineTotal,
   calculateSaleFinancials,
+  evaluateCalcExpression,
+  parseNumericOrCalc,
   roundQty,
   safeNumber,
 } from "@/lib/accounting";
@@ -101,6 +105,7 @@ import {
   listLocalBranches,
   listLocalCustomers,
   getAllCustomerLastPrices,
+  getCustomerLastSale,
   processLocalSale,
   createLocalProduct,
   updateLocalProduct,
@@ -108,6 +113,7 @@ import {
   compareProductsOrder,
   createLocalCustomer,
   type LocalCustomer,
+  type LocalSale,
 } from "@/lib/local-db";
 import { useActiveShift } from "@/lib/use-active-shift";
 import { printReceipt } from "@/lib/receipt";
@@ -203,6 +209,7 @@ export function POSPage() {
   const [editingProduct, setEditingProduct] = useState<CatalogProduct | null>(null);
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
   const [zeroPriceConfirmOpen, setZeroPriceConfirmOpen] = useState(false);
 
   useEffect(() => {
@@ -247,6 +254,12 @@ export function POSPage() {
   const { data: customerLastPrices = {} } = useQuery({
     queryKey: ["customer-last-prices", customerId],
     queryFn: () => getAllCustomerLastPrices(customerId),
+    enabled: Boolean(customerId && customerId !== "walkin"),
+  });
+
+  const { data: lastCustomerOrder = null } = useQuery({
+    queryKey: ["customer-last-sale", customerId],
+    queryFn: () => getCustomerLastSale(customerId),
     enabled: Boolean(customerId && customerId !== "walkin"),
   });
 
@@ -635,6 +648,34 @@ export function POSPage() {
     }
   };
 
+  const handleLoadLastOrder = () => {
+    if (!lastCustomerOrder?.items?.length) return;
+    const catById = new Map(catalog.map((p) => [p.product_id, p]));
+    const loaded: CartItem[] = [];
+    for (const it of lastCustomerOrder.items) {
+      const cat = catById.get(it.product_id);
+      const qty = roundQty(it.quantity);
+      if (qty <= 0) continue;
+      const sellP = cat ? (customerLastPrices[cat.product_id] ?? cat.sell_price) : it.sell_price;
+      loaded.push({
+        product_id: it.product_id,
+        name: cat?.name ?? it.product_name,
+        category: cat?.category ?? it.category ?? null,
+        barcode: cat?.barcode ?? null,
+        unit: cat?.unit ?? it.unit ?? null,
+        quantity: qty,
+        available: cat?.total ?? 0,
+        sell_price: sellP > 0 ? sellP : it.sell_price,
+        catalog_sell_price: cat?.sell_price ?? it.sell_price,
+        cost_price: cat?.minCost ?? it.cost_price ?? 0,
+      });
+    }
+    if (loaded.length > 0) {
+      setCart(loaded);
+      toast.success(`O'tgan safargi zakazdan ${loaded.length} xil mahsulot savatga tushdi!`);
+    }
+  };
+
   const itemCount = useMemo(
     () => Math.round(cart.reduce((s, c) => s + c.quantity, 0) * 100) / 100,
     [cart]
@@ -654,6 +695,16 @@ export function POSPage() {
             >
               <PackagePlus className="h-3.5 w-3.5" />
               <span>+ Yangi</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCalcOpen(true)}
+              className="border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 gap-1.5 text-xs font-semibold h-8 px-2.5"
+              title="Zamonaviy kalkulyator (To'langan summaga o'tkazish)"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Kalkulyator</span>
             </Button>
             <Button
               variant="outline"
@@ -1199,6 +1250,9 @@ export function POSPage() {
             onOpenAddCustomer={() => setAddCustomerOpen(true)}
             isSubmitting={checkingOut}
             activeShift={activeShift}
+            lastCustomerOrder={lastCustomerOrder}
+            onLoadLastOrder={handleLoadLastOrder}
+            onOpenCalculator={() => setCalcOpen(true)}
           />
         </div>
       </div>
@@ -1271,6 +1325,9 @@ export function POSPage() {
               onOpenAddCustomer={() => setAddCustomerOpen(true)}
               isSubmitting={checkingOut}
               activeShift={activeShift}
+              lastCustomerOrder={lastCustomerOrder}
+              onLoadLastOrder={handleLoadLastOrder}
+              onOpenCalculator={() => setCalcOpen(true)}
             />
           </div>
         </SheetContent>
@@ -1370,6 +1427,17 @@ export function POSPage() {
 
       <ProductOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
 
+      <QuickCalculatorDialog
+        open={calcOpen}
+        onOpenChange={setCalcOpen}
+        totalDue={financials.total_sale}
+        onApplyToPaid={(val) => {
+          setPaidInput(String(Math.max(0, Math.round(val))));
+          if (method === "split") setMethod("cash");
+          toast.success(`Kalkulyator natijasi to'lovga kiritildi: ${fmtMoney(val)}`);
+        }}
+      />
+
       <QuickAddCustomerDialog
         open={addCustomerOpen}
         onOpenChange={setAddCustomerOpen}
@@ -1432,7 +1500,7 @@ function CartItemRow({
           <div className="font-semibold text-xs sm:text-sm leading-tight truncate">{item.name}</div>
           <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
             <span className="text-[10px] font-mono text-muted-foreground">
-              Sklad: {item.available > 0 ? `${fmtNum(item.available)} ${unit}` : `${fmtNum(item.available)} (cheksiz)`}
+              Astatka: {item.available > 0 ? `${fmtNum(item.available)} ${unit}` : `∞ (cheksiz)`}
             </span>
             {lastCustomerPrice !== undefined && lastCustomerPrice !== item.sell_price && (
               <button
@@ -1480,18 +1548,20 @@ function CartItemRow({
             onFocus={() => setFocusedField("qty")}
             onBlur={() => {
               setFocusedField(null);
-              const n = parseFloat(qtyDraft.replace(",", "."));
-              if (!Number.isFinite(n) || n <= 0) {
+              const n = evaluateCalcExpression(qtyDraft);
+              if (n === null || !Number.isFinite(n) || n <= 0) {
                 setQtyDraft(String(item.quantity));
               } else {
-                onUpdate({ quantity: roundQty(n), custom_total: undefined });
+                const rounded = roundQty(n);
+                setQtyDraft(String(rounded));
+                onUpdate({ quantity: rounded, custom_total: undefined });
               }
             }}
             onChange={(e) => {
               const raw = e.target.value;
               setQtyDraft(raw);
-              const n = parseFloat(raw.replace(",", "."));
-              if (Number.isFinite(n) && n > 0) {
+              const n = evaluateCalcExpression(raw);
+              if (n !== null && Number.isFinite(n) && n > 0) {
                 onUpdate({ quantity: roundQty(n), custom_total: undefined });
               }
             }}
@@ -1542,20 +1612,23 @@ function CartItemRow({
           </div>
           <Input
             type="text"
-            inputMode="numeric"
+            inputMode="decimal"
             value={priceDraft}
             onFocus={() => setFocusedField("price")}
             onBlur={() => {
               setFocusedField(null);
-              const n = safeNumber(priceDraft.replace(/\s+/g, ""), item.sell_price);
-              onUpdate({ sell_price: Math.max(0, Math.round(n)), custom_total: undefined });
+              const evaluated = evaluateCalcExpression(priceDraft);
+              const n = evaluated !== null ? evaluated : item.sell_price;
+              const safe = Math.max(0, Math.round(n));
+              setPriceDraft(String(safe));
+              onUpdate({ sell_price: safe, custom_total: undefined });
             }}
             onChange={(e) => {
               const raw = e.target.value;
               setPriceDraft(raw);
-              const clean = raw.replace(/\s+/g, "");
-              if (clean !== "" && Number.isFinite(Number(clean))) {
-                onUpdate({ sell_price: Math.max(0, Math.round(Number(clean))), custom_total: undefined });
+              const evaluated = evaluateCalcExpression(raw);
+              if (evaluated !== null && Number.isFinite(evaluated)) {
+                onUpdate({ sell_price: Math.max(0, Math.round(evaluated)), custom_total: undefined });
               }
             }}
             className="h-7 font-mono text-xs text-right px-2"
@@ -1571,22 +1644,24 @@ function CartItemRow({
           </div>
           <Input
             type="text"
-            inputMode="numeric"
+            inputMode="decimal"
             value={totalDraft}
             onFocus={() => setFocusedField("total")}
             onBlur={() => {
               setFocusedField(null);
-              const n = safeNumber(totalDraft.replace(/\s+/g, ""), lineTotal);
+              const evaluated = evaluateCalcExpression(totalDraft);
+              const n = evaluated !== null ? evaluated : lineTotal;
               const safeTotal = Math.max(0, Math.round(n));
               const unitP = item.quantity > 0 ? Math.round((safeTotal / item.quantity) * 100) / 100 : 0;
+              setTotalDraft(String(safeTotal));
               onUpdate({ custom_total: safeTotal, sell_price: unitP });
             }}
             onChange={(e) => {
               const raw = e.target.value;
               setTotalDraft(raw);
-              const clean = raw.replace(/\s+/g, "");
-              if (clean !== "" && Number.isFinite(Number(clean))) {
-                const safeTotal = Math.max(0, Math.round(Number(clean)));
+              const evaluated = evaluateCalcExpression(raw);
+              if (evaluated !== null && Number.isFinite(evaluated)) {
+                const safeTotal = Math.max(0, Math.round(evaluated));
                 const unitP = item.quantity > 0 ? Math.round((safeTotal / item.quantity) * 100) / 100 : 0;
                 onUpdate({ custom_total: safeTotal, sell_price: unitP });
               }
@@ -1772,6 +1847,9 @@ function CartPanel(props: {
   onOpenAddCustomer: () => void;
   isSubmitting: boolean;
   activeShift: unknown;
+  lastCustomerOrder?: LocalSale | null;
+  onLoadLastOrder?: () => void;
+  onOpenCalculator?: () => void;
 }) {
   const {
     cart,
@@ -1804,11 +1882,20 @@ function CartPanel(props: {
     onOpenAddCustomer,
     isSubmitting,
     activeShift,
+    lastCustomerOrder,
+    onLoadLastOrder,
+    onOpenCalculator,
   } = props;
 
+  const previousDebt = selectedCustomer?.balance ?? 0;
   const newCustomerBalance = selectedCustomer
-    ? selectedCustomer.balance + financials.net_debt_delta
+    ? Math.round((previousDebt + financials.net_debt_delta) * 100) / 100
     : financials.remaining_debt;
+
+  const incrementSinglePaid = (delta: number) => {
+    const cur = paidInput.trim() === "" ? 0 : Math.max(0, Math.round(parseNumericOrCalc(paidInput, 0)));
+    setPaidInput(String(cur + delta));
+  };
 
   return (
     <div className="rounded-xl border bg-card/90 p-3.5 space-y-3 shadow-sm">
@@ -1838,6 +1925,22 @@ function CartPanel(props: {
         onChange={setCustomerId}
         onAddNew={onOpenAddCustomer}
       />
+
+      {selectedCustomer && lastCustomerOrder && cart.length === 0 && onLoadLastOrder && (
+        <button
+          type="button"
+          onClick={onLoadLastOrder}
+          className="w-full flex items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-left text-xs text-sky-300 hover:bg-sky-500/20 active:scale-[0.99] transition-transform"
+        >
+          <span className="flex items-center gap-1.5 font-medium truncate">
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              O'tgan zakazni takrorlash ({lastCustomerOrder.items.length} xil)
+            </span>
+          </span>
+          <span className="font-mono font-bold shrink-0">{fmtMoney(lastCustomerOrder.total_sale)}</span>
+        </button>
+      )}
 
       {/* Cart items */}
       <div className="max-h-[300px] overflow-y-auto space-y-2 pr-0.5">
@@ -1933,60 +2036,155 @@ function CartPanel(props: {
             </div>
 
             {method === "split" ? (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-muted-foreground">Naqd summa</label>
-                  <Input
-                    type="number"
-                    placeholder="0"
-                    value={cashSplitInput}
-                    onChange={(e) => setCashSplitInput(e.target.value)}
-                    className="h-8 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-muted-foreground">Click summa</label>
-                  <Input
-                    type="number"
-                    placeholder="0"
-                    value={clickSplitInput}
-                    onChange={(e) => setClickSplitInput(e.target.value)}
-                    className="h-8 text-xs font-mono"
-                  />
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex items-center justify-between mb-0.5">
+                      <label className="text-[10px] text-muted-foreground">Naqd summa</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clickVal = Math.max(0, Math.round(parseNumericOrCalc(clickSplitInput, 0)));
+                          setCashSplitInput(String(Math.max(0, financials.total_sale - clickVal)));
+                        }}
+                        className="text-[10px] text-primary hover:underline font-medium"
+                      >
+                        Qolgani
+                      </button>
+                    </div>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0 (yoki 500000+200000)"
+                      value={cashSplitInput}
+                      onChange={(e) => setCashSplitInput(e.target.value)}
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-0.5">
+                      <label className="text-[10px] text-muted-foreground">Click summa</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cashVal = Math.max(0, Math.round(parseNumericOrCalc(cashSplitInput, 0)));
+                          setClickSplitInput(String(Math.max(0, financials.total_sale - cashVal)));
+                        }}
+                        className="text-[10px] text-primary hover:underline font-medium"
+                      >
+                        Qolgani
+                      </button>
+                    </div>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0"
+                      value={clickSplitInput}
+                      onChange={(e) => setClickSplitInput(e.target.value)}
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="number"
-                  placeholder="To'landi (bo'sh = to'liq)"
-                  value={paidInput}
-                  onChange={(e) => setPaidInput(e.target.value)}
-                  className="h-8 text-xs font-mono flex-1"
-                />
-                {paidInput !== "0" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setPaidInput("0")}
-                    className="h-8 px-2 text-[11px] shrink-0 text-amber-400 border-amber-500/40"
-                    title="To'liq nasiyaga yozish"
-                  >
-                    Qarzga
-                  </Button>
-                )}
-                {paidInput !== "" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setPaidInput("")}
-                    className="h-8 px-2 text-[11px] shrink-0"
-                  >
-                    To'liq
-                  </Button>
-                )}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                  <span>Kiritilgan summa (kalkulyator: +, -, *)</span>
+                  {paidInput.trim() !== "" && (
+                    <span className="font-mono font-bold text-emerald-400">
+                      = {fmtMoney(financials.amount_paid)}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="To'landi (bo'sh = to'liq, yoki 500000+200000)"
+                    value={paidInput}
+                    onChange={(e) => setPaidInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && paidInput.trim()) {
+                        const v = evaluateCalcExpression(paidInput);
+                        if (v !== null) setPaidInput(String(Math.max(0, Math.round(v))));
+                      }
+                    }}
+                    className="h-9 text-xs font-mono flex-1"
+                  />
+                  {onOpenCalculator && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onOpenCalculator}
+                      className="h-9 w-9 p-0 shrink-0 text-sky-400 border-sky-500/40"
+                      title="Kalkulyatorda hisoblash"
+                    >
+                      <Calculator className="h-4 w-4" />
+                    </Button>
+                  )}
+                  {paidInput !== "0" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPaidInput("0")}
+                      className="h-9 px-2 text-[11px] shrink-0 text-amber-400 border-amber-500/40"
+                      title="To'liq nasiyaga yozish"
+                    >
+                      Qarzga
+                    </Button>
+                  )}
+                  {paidInput !== "" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPaidInput("")}
+                      className="h-9 px-2 text-[11px] shrink-0"
+                    >
+                      To'liq
+                    </Button>
+                  )}
+                </div>
+                {/* Quick banknote / half / old-debt buttons */}
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none">
+                  {[
+                    { label: "+50k", delta: 50000 },
+                    { label: "+100k", delta: 100000 },
+                    { label: "+500k", delta: 500000 },
+                  ].map((b) => (
+                    <button
+                      key={b.label}
+                      type="button"
+                      onClick={() => incrementSinglePaid(b.delta)}
+                      className="shrink-0 rounded-md border border-border/70 bg-background/80 px-2 py-1 text-[10px] font-mono font-semibold text-muted-foreground hover:text-primary hover:border-primary/40 transition-colors"
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                  {financials.total_sale > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPaidInput(String(Math.round(financials.total_sale / 2)))}
+                      className="shrink-0 rounded-md border border-border/70 bg-background/80 px-2 py-1 text-[10px] font-mono font-semibold text-muted-foreground hover:text-primary hover:border-primary/40 transition-colors"
+                    >
+                      50%
+                    </button>
+                  )}
+                  {selectedCustomer && previousDebt > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPaidInput(String(Math.round(financials.total_sale + previousDebt)))
+                      }
+                      className="shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[10px] font-mono font-semibold text-emerald-400 hover:bg-emerald-500/20 transition-colors"
+                      title="Bugungi sotuv + eski qarzni ham bittada yopish"
+                    >
+                      + Eski qarz bilan
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1998,38 +2196,128 @@ function CartPanel(props: {
             />
           </div>
 
-          {/* Live deterministic summary */}
-          <div className="rounded-lg bg-muted/40 p-2.5 space-y-1 text-xs font-mono">
-            {financials.discount_amount > 0 && (
-              <div className="flex justify-between text-muted-foreground">
-                <span>Oraliq: {fmtMoney(financials.subtotal)}</span>
-                <span className="text-emerald-400">-{fmtMoney(financials.discount_amount)}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-sm font-bold">
-              <span>Jami sotuv:</span>
-              <span className="text-primary">{fmtMoney(financials.total_sale)}</span>
-            </div>
-            <div className="flex justify-between text-muted-foreground">
-              <span>To'landi:</span>
-              <span className="text-emerald-400 font-semibold">{fmtMoney(financials.amount_paid)}</span>
-            </div>
-            {financials.remaining_debt > 0 && (
-              <div className="flex justify-between text-amber-400 font-semibold">
-                <span>Qarzga yoziladi:</span>
-                <span>{fmtMoney(financials.remaining_debt)}</span>
-              </div>
-            )}
-            {selectedCustomer && (
-              <div className="flex justify-between border-t border-border/50 pt-1 text-[11px]">
-                <span className="text-muted-foreground">Mijoz balansi:</span>
-                <span className={newCustomerBalance > 0 ? "text-amber-400 font-bold" : "text-emerald-400 font-bold"}>
-                  {newCustomerBalance > 0
-                    ? `${fmtMoney(newCustomerBalance)} qarz`
-                    : newCustomerBalance < 0
-                      ? `${fmtMoney(Math.abs(newCustomerBalance))} avans`
-                      : "0 so'm"}
+          {/* MUKAMMAL SUMMA NAZORATI PANELI (Jami / Kiritilgan / Yana yetmayapti / Mijoz qarzi) */}
+          <div className="rounded-xl border border-border/80 bg-muted/40 p-3 space-y-2 text-xs">
+            {/* Progress header */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold uppercase tracking-wide text-muted-foreground">
+                  Summa nazorati
                 </span>
+                <span
+                  className={cn(
+                    "font-mono font-bold tabular-nums",
+                    financials.overpaid > 0
+                      ? "text-sky-400"
+                      : financials.shortfall > 0
+                        ? "text-amber-400"
+                        : "text-emerald-400"
+                  )}
+                >
+                  {financials.overpaid > 0
+                    ? "100%+ ortig'i bilan"
+                    : `${financials.covered_percent}% kiritildi`}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-background overflow-hidden">
+                <div
+                  className={cn(
+                    "h-full transition-all duration-200",
+                    financials.overpaid > 0
+                      ? "bg-sky-500"
+                      : financials.shortfall > 0
+                        ? "bg-amber-400"
+                        : "bg-emerald-500"
+                  )}
+                  style={{ width: `${Math.max(0, Math.min(100, financials.covered_percent))}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1 font-mono tabular-nums pt-0.5">
+              {financials.discount_amount > 0 && (
+                <div className="flex justify-between text-[11px] text-muted-foreground">
+                  <span>Tovar: {fmtMoney(financials.subtotal)}</span>
+                  <span className="text-emerald-400">Chegirma: -{fmtMoney(financials.discount_amount)}</span>
+                </div>
+              )}
+
+              <div className="flex justify-between items-center text-sm font-bold">
+                <span>Jami sotuv summasi:</span>
+                <span className="text-primary">{fmtMoney(financials.total_sale)}</span>
+              </div>
+
+              <div className="flex justify-between items-center">
+                <span className="text-muted-foreground">
+                  Yozilgan / kiritilgan
+                  {!financials.is_explicit_payment && method !== "split" ? " (avto)" : ""}:
+                </span>
+                <span className="text-emerald-400 font-bold">{fmtMoney(financials.amount_paid)}</span>
+              </div>
+
+              {method === "split" && (financials.cash_paid > 0 || financials.click_paid > 0) && (
+                <div className="flex justify-end gap-2 text-[10px] text-muted-foreground">
+                  <span>Naqd: {fmtMoney(financials.cash_paid)}</span>
+                  <span>·</span>
+                  <span>Click: {fmtMoney(financials.click_paid)}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Yana qancha pul yetmagani / To'liq / Ortiqcha */}
+            {financials.shortfall > 0 ? (
+              <div className="rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-2 flex items-center justify-between gap-2 font-mono tabular-nums">
+                <div>
+                  <div className="text-[11px] font-bold text-amber-300">Yana pul yetmayapti:</div>
+                  <div className="text-[10px] text-amber-200/80">Mijoz qarziga yoziladi</div>
+                </div>
+                <div className="text-sm font-extrabold text-amber-300 shrink-0">
+                  {fmtMoney(financials.shortfall)}
+                </div>
+              </div>
+            ) : financials.overpaid > 0 ? (
+              <div className="rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-2 flex items-center justify-between gap-2 font-mono tabular-nums">
+                <div>
+                  <div className="text-[11px] font-bold text-sky-300">Ortiqcha kiritildi:</div>
+                  <div className="text-[10px] text-sky-200/80">
+                    {previousDebt > 0
+                      ? "Eski qarzidan chegiriladi"
+                      : "Mijozga qaytim / avans"}
+                  </div>
+                </div>
+                <div className="text-sm font-extrabold text-sky-300 shrink-0">
+                  +{fmtMoney(financials.overpaid)}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex items-center justify-between gap-2 font-mono tabular-nums text-[11px]">
+                <span className="font-semibold text-emerald-400">✓ To'liq qoplandi</span>
+                <span className="font-bold text-emerald-400">0 so'm yetmayapti</span>
+              </div>
+            )}
+
+            {selectedCustomer && (
+              <div className="border-t border-border/50 pt-1.5 space-y-0.5 font-mono tabular-nums text-[11px]">
+                {previousDebt !== 0 && (
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Oldingi qarz:</span>
+                    <span>
+                      {previousDebt > 0
+                        ? fmtMoney(previousDebt)
+                        : `${fmtMoney(Math.abs(previousDebt))} avans`}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center">
+                  <span className="text-muted-foreground">Yakuniy mijoz balansi:</span>
+                  <span className={newCustomerBalance > 0 ? "text-amber-400 font-bold" : "text-emerald-400 font-bold"}>
+                    {newCustomerBalance > 0
+                      ? `${fmtMoney(newCustomerBalance)} qarz`
+                      : newCustomerBalance < 0
+                        ? `${fmtMoney(Math.abs(newCustomerBalance))} avans`
+                        : "0 so'm (toza)"}
+                  </span>
+                </div>
               </div>
             )}
           </div>
@@ -2273,6 +2561,7 @@ function QuickEditProductDialog({
   const [category, setCategory] = useState("");
   const [sellPrice, setSellPrice] = useState("");
   const [costPrice, setCostPrice] = useState("");
+  const [stockQty, setStockQty] = useState("0");
   const [unit, setUnit] = useState("dona");
   const [pinned, setPinned] = useState(false);
   const [inChart, setInChart] = useState(true);
@@ -2285,6 +2574,7 @@ function QuickEditProductDialog({
       setCategory(product.category ?? "");
       setSellPrice(String(product.sell_price));
       setCostPrice(String(product.minCost ?? 0));
+      setStockQty(String(product.total ?? 0));
       setUnit(getProductUnit(product.name, product.category, product.unit));
       setPinned(product.pinned);
       setInChart(product.in_chart);
@@ -2317,6 +2607,7 @@ function QuickEditProductDialog({
         category: category.trim() || null,
         sell_price: safeNumber(sellPrice, product.sell_price),
         cost_price: safeNumber(costPrice, product.minCost),
+        stock_qty: Math.max(0, safeNumber(stockQty, product.total)),
         unit,
         pinned,
         in_chart: inChart,
@@ -2343,7 +2634,7 @@ function QuickEditProductDialog({
             <Label className="text-xs">Nomi</Label>
             <Input value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <div>
               <Label className="text-xs">Sotuv narxi</Label>
               <Input
@@ -2361,6 +2652,16 @@ function QuickEditProductDialog({
                 value={costPrice}
                 onChange={(e) => setCostPrice(e.target.value)}
                 className="font-mono"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Astatka</Label>
+              <Input
+                type="number"
+                inputMode="decimal"
+                value={stockQty}
+                onChange={(e) => setStockQty(e.target.value)}
+                className="font-mono text-sky-400 font-semibold"
               />
             </div>
           </div>
@@ -2513,6 +2814,140 @@ function QuickAddCustomerDialog({
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function QuickCalculatorDialog({
+  open,
+  onOpenChange,
+  totalDue,
+  onApplyToPaid,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  totalDue: number;
+  onApplyToPaid: (val: number) => void;
+}) {
+  const [expr, setExpr] = useState("");
+  const evaluated = useMemo(() => evaluateCalcExpression(expr), [expr]);
+
+  const append = (tok: string) => setExpr((p) => p + tok);
+  const backspace = () => setExpr((p) => p.slice(0, -1));
+  const solve = () => {
+    if (evaluated !== null) {
+      setExpr(String(Math.round(evaluated * 100) / 100));
+    }
+  };
+
+  const keys = [
+    ["7", "8", "9", "÷"],
+    ["4", "5", "6", "×"],
+    ["1", "2", "3", "-"],
+    ["0", "00", "000", "+"],
+  ];
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-xs p-4">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <Calculator className="h-4 w-4 text-sky-400" />
+            Zamonaviy Kalkulyator
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            Sotuv summasi: <span className="font-mono font-semibold text-foreground">{fmtMoney(totalDue)}</span>
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="rounded-xl border bg-background/80 p-3 space-y-1 text-right">
+          <Input
+            type="text"
+            inputMode="decimal"
+            value={expr}
+            onChange={(e) => setExpr(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                solve();
+              }
+            }}
+            placeholder="0"
+            className="border-0 bg-transparent text-right font-mono text-sm h-7 px-0 focus-visible:ring-0"
+          />
+          <div className="font-mono text-xl font-extrabold text-primary tabular-nums truncate">
+            {evaluated !== null ? fmtMoney(Math.round(evaluated)) : "0 so'm"}
+          </div>
+          {totalDue > 0 && evaluated !== null && (
+            <div className="text-[11px] font-mono text-muted-foreground tabular-nums">
+              {evaluated < totalDue
+                ? `Yetmayapti: ${fmtMoney(Math.round(totalDue - evaluated))}`
+                : evaluated > totalDue
+                  ? `Ortiqcha: +${fmtMoney(Math.round(evaluated - totalDue))}`
+                  : "✓ Savat bilan teng"}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-4 gap-1.5">
+          <Button type="button" variant="outline" size="sm" onClick={() => setExpr("")} className="h-10 text-destructive font-bold">
+            C
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={backspace} className="h-10 font-mono font-bold">
+            ⌫
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setExpr(totalDue > 0 ? String(totalDue) : "")}
+            className="h-10 text-xs font-semibold text-amber-400"
+          >
+            Jami
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={solve} className="h-10 bg-primary/15 text-primary font-bold text-base">
+            =
+          </Button>
+
+          {keys.flat().map((k) => {
+            const isOp = ["+", "-", "×", "÷"].includes(k);
+            return (
+              <Button
+                key={k}
+                type="button"
+                variant={isOp ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => append(k === "×" ? "*" : k === "÷" ? "/" : k)}
+                className={cn(
+                  "h-11 font-mono font-bold text-sm active:scale-95",
+                  isOp && "text-sky-400 text-base"
+                )}
+              >
+                {k}
+              </Button>
+            );
+          })}
+        </div>
+
+        <DialogFooter className="grid grid-cols-2 gap-2 sm:grid-cols-2">
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            Yopish
+          </Button>
+          <Button
+            type="button"
+            disabled={evaluated === null || evaluated < 0}
+            onClick={() => {
+              if (evaluated !== null) {
+                onApplyToPaid(Math.max(0, Math.round(evaluated)));
+                onOpenChange(false);
+              }
+            }}
+            className="font-semibold"
+          >
+            To'lovga kiritish
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

@@ -8,6 +8,7 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import { roundMoney, roundQty } from "./accounting";
+import { localDateISO } from "./format";
 import {
   applySyncedCatalogFromServer,
   compareProductsOrder,
@@ -354,6 +355,9 @@ export async function pullCatalogFromNetwork(): Promise<{ productsMerged: number
     throw new Error("Katalogni tortish uchun internet/Wi-Fi kerak");
   }
 
+  // Avval qurilmadagi yuborilmagan sotuv/to'lovlarni yuboramiz, so'ng markaziy balansni tortamiz
+  await pushLocalChangesToNetwork({ silent: true }).catch(() => null);
+
   let products: Partial<LocalProduct>[] = [];
   let customers: Partial<LocalCustomer>[] = [];
 
@@ -371,7 +375,7 @@ export async function pullCatalogFromNetwork(): Promise<{ productsMerged: number
     customers = Array.isArray(res.customers) ? res.customers : [];
   }
 
-  const merged = await applySyncedCatalogFromServer({ products, customers });
+  const merged = await applySyncedCatalogFromServer({ products, customers, syncCustomerBalances: true });
   await saveSyncNetworkConfig({ lastPullAt: new Date().toISOString(), lastSyncError: null });
   return merged;
 }
@@ -410,14 +414,7 @@ function buildOverviewFromRecords(params: {
     }))
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 
-  const sameLocalDay = (iso: string) => {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 10) === filterDate;
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}` === filterDate;
-  };
+  const sameLocalDay = (iso: string) => localDateISO(iso) === filterDate;
 
   const dateSales = filterDate && filterDate !== "all" ? completedSales.filter((s) => sameLocalDay(s.created_at)) : completedSales;
   const datePayments =

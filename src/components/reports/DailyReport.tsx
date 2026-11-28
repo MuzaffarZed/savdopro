@@ -24,6 +24,7 @@ import { dayBoundsMs, roundQty } from "@/lib/accounting";
 import { useAuth } from "@/lib/auth-context";
 import { downloadCSV } from "@/lib/csv";
 import { fmtMoney, getProductUnit, localDateISO } from "@/lib/format";
+import { useBusinessDayRollover } from "@/lib/use-business-day";
 import {
   compareProductsOrder,
   listLocalBranches,
@@ -47,6 +48,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
   const { isSuperAdmin } = useAuth();
 
   const [date, setDate] = useState(() => localDateISO());
+  const currentBusinessDay = useBusinessDayRollover(date, setDate);
   const [branchId, setBranchId] = useState<string>("all");
   const [colScope, setColScope] = useState<ColumnScope>("sold");
 
@@ -476,7 +478,7 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
               Kunlik grafik va hisobot
             </h1>
             <div className="text-xs text-muted-foreground sm:text-sm truncate">
-              {date} · {branchLabel} · {rows.length} ta mijoz
+              {date} · {branchLabel} · {rows.length} ta mijoz · Ish kuni: 02:00 — 02:00
             </div>
           </div>
           <div className="shrink-0">
@@ -507,10 +509,21 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
 
       <div className={cn("space-y-3", !embedded && "px-3 lg:px-6 pb-24")}>
         {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[180px_180px_220px_auto] gap-2 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[230px_220px_200px_auto] gap-2 items-end">
           <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Sana</Label>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-9 text-xs" />
+            <div className="flex items-center justify-between">
+              <Label className="text-xs text-muted-foreground">Savdo kuni (02:00 gacha)</Label>
+              {date !== currentBusinessDay && (
+                <button
+                  type="button"
+                  onClick={() => setDate(currentBusinessDay)}
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  Bugunga qaytish
+                </button>
+              )}
+            </div>
+            <Input type="date" value={date} onChange={(e) => setDate(e.target.value || currentBusinessDay)} className="h-9 text-xs" />
           </div>
 
           <div className="space-y-1">

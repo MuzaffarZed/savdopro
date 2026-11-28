@@ -3,7 +3,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
-import { fmtMoney, fmtDate, getProductUnit } from "@/lib/format";
+import { calendarDateISO, fmtMoney, fmtDate, getProductUnit } from "@/lib/format";
+import { dayBoundsMs } from "@/lib/accounting";
 import { ShoppingCart, Download, ExternalLink, Pencil, Trash2, Loader2, Package, Plus, X, CalendarIcon } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -68,12 +69,8 @@ function SalesPage() {
   const { data: sales } = useQuery({
     queryKey: ["sales", fromDate?.getTime() ?? null, toDate?.getTime() ?? null, branchFilter],
     queryFn: async () => {
-      const fromTs = fromDate
-        ? new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate(), 0, 0, 0, 0).getTime()
-        : undefined;
-      const toTs = toDate
-        ? new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate(), 23, 59, 59, 999).getTime()
-        : undefined;
+      const [fromTs] = fromDate ? dayBoundsMs(calendarDateISO(fromDate)) : [undefined, undefined];
+      const [, toTs] = toDate ? dayBoundsMs(calendarDateISO(toDate)) : [undefined, undefined];
       return (await listLocalSales({
         fromTs,
         toTs,

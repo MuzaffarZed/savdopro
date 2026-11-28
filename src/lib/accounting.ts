@@ -1,14 +1,106 @@
-import { localDateISO } from "./format";
+import { BUSINESS_DAY_CUTOFF_HOUR, localDateISO } from "./format";
 
 /**
  * Deterministic Fintech Accounting Engine for SavdoPro
- * Xisob-kitobda suzuvchi vergul (IEEE-754) va vaqt zonasi (UTC+5) xatolarini 100% yo'qotadi.
+ * Xisob-kitobda suzuvchi vergul (IEEE-754) va vaqt zonasi (02:00 savdo kuni) xatolarini 100% yo'qotadi.
  * Dasturchi: MuzaffarZed
  */
 
 export function safeNumber(val: unknown, fallback = 0): number {
   const n = Number(val);
   return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Xavfsiz kalkulyator ifodasini hisoblash (eval() siz!):
+ * Masalan: "500000+350000", "5*30+12", "1 200 000 - 50 000", "(10+5)*24000"
+ */
+export function evaluateCalcExpression(raw: string): number | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw
+    .trim()
+    .replace(/\s+/g, "")
+    .replace(/,/g, ".")
+    .replace(/[×х]/gi, "*")
+    .replace(/[÷:]/g, "/");
+  if (!cleaned) return null;
+  if (!/^[0-9+\-*/().]+$/.test(cleaned)) return null;
+
+  // Shunting-yard / recursive descent parser for +, -, *, / and parentheses
+  let pos = 0;
+
+  const parseExpression = (): number | null => {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < cleaned.length && (cleaned[pos] === "+" || cleaned[pos] === "-")) {
+      const op = cleaned[pos++];
+      // Ignore trailing binary operator while user is still typing (e.g. "500000+")
+      if (pos >= cleaned.length) return left;
+      const right = parseTerm();
+      if (right === null) return left;
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number | null => {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (pos < cleaned.length && (cleaned[pos] === "*" || cleaned[pos] === "/")) {
+      const op = cleaned[pos++];
+      if (pos >= cleaned.length) return left;
+      const right = parseFactor();
+      if (right === null) return left;
+      if (op === "/") {
+        if (Math.abs(right) < 1e-9) return null;
+        left = left / right;
+      } else {
+        left = left * right;
+      }
+    }
+    return left;
+  };
+
+  const parseFactor = (): number | null => {
+    if (pos >= cleaned.length) return null;
+    if (cleaned[pos] === "+") {
+      pos++;
+      return parseFactor();
+    }
+    if (cleaned[pos] === "-") {
+      pos++;
+      const val = parseFactor();
+      return val === null ? null : -val;
+    }
+    if (cleaned[pos] === "(") {
+      pos++;
+      const inner = parseExpression();
+      if (pos < cleaned.length && cleaned[pos] === ")") pos++;
+      return inner;
+    }
+    const start = pos;
+    let dots = 0;
+    while (pos < cleaned.length && ((cleaned[pos] >= "0" && cleaned[pos] <= "9") || cleaned[pos] === ".")) {
+      if (cleaned[pos] === ".") {
+        dots++;
+        if (dots > 1) return null;
+      }
+      pos++;
+    }
+    if (pos === start) return null;
+    const num = Number(cleaned.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  };
+
+  const result = parseExpression();
+  if (result === null || !Number.isFinite(result)) return null;
+  return result;
+}
+
+export function parseNumericOrCalc(raw: string | undefined, fallback = 0): number {
+  if (!raw || !raw.trim()) return fallback;
+  const evaluated = evaluateCalcExpression(raw);
+  return evaluated !== null && Number.isFinite(evaluated) ? evaluated : fallback;
 }
 
 /** Round quantity cleanly up to 3 decimal places */
@@ -24,7 +116,9 @@ export function roundMoney(val: unknown): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Local timezone [startMs, endMs] inclusive bounds for YYYY-MM-DD */
+/**
+ * Ish kuni [startMs, endMs] oralig'i: YYYY-MM-DD 02:00:00.000 dan keyingi kun 01:59:59.999 gacha!
+ */
 export function dayBoundsMs(dateISO: string): [number, number] {
   const parts = dateISO.split("-").map((x) => parseInt(x, 10));
   if (parts.length !== 3 || parts.some((p) => Number.isNaN(p))) {
@@ -32,8 +126,8 @@ export function dayBoundsMs(dateISO: string): [number, number] {
     return dayBoundsMs(today);
   }
   const [y, m, d] = parts;
-  const start = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
-  const end = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+  const start = new Date(y, m - 1, d, BUSINESS_DAY_CUTOFF_HOUR, 0, 0, 0).getTime();
+  const end = new Date(y, m - 1, d + 1, BUSINESS_DAY_CUTOFF_HOUR, 0, 0, 0).getTime() - 1;
   return [start, end];
 }
 
@@ -75,6 +169,14 @@ export interface SaleCalculationResult {
   amount_paid: number;
   cash_paid: number;
   click_paid: number;
+  /** Jami summadan yana qancha pul yetmagani (>= 0) -> qarzga yoziladi */
+  shortfall: number;
+  /** Jami summadan ortiqcha kiritilgan summa (>= 0) -> eski qarzni yopadi yoki qaytim */
+  overpaid: number;
+  /** Necha foiz to'landi (0..100) */
+  covered_percent: number;
+  /** Foydalanuvchi summani qo'lda kiritdimi (yoki bo'sh = avto to'liq) */
+  is_explicit_payment: boolean;
   /** Customer-facing debt (>= 0) stored on sale */
   remaining_debt: number;
   /** Net effect on customer balance: >0 adds debt, <0 reduces existing debt (overpayment) */
@@ -132,17 +234,20 @@ export function calculateSaleFinancials(input: SaleCalculationInput): SaleCalcul
   let click_paid = 0;
   let amount_paid = 0;
   let stored_method: "cash" | "click" = "cash";
+  let is_explicit_payment = false;
 
   if (input.payment_method === "split") {
-    cash_paid = Math.max(0, Math.round(safeNumber(input.cash_paid_raw, 0)));
-    click_paid = Math.max(0, Math.round(safeNumber(input.click_paid_raw, 0)));
+    is_explicit_payment =
+      Boolean(input.cash_paid_raw?.trim()) || Boolean(input.click_paid_raw?.trim());
+    cash_paid = Math.max(0, Math.round(parseNumericOrCalc(input.cash_paid_raw, 0)));
+    click_paid = Math.max(0, Math.round(parseNumericOrCalc(input.click_paid_raw, 0)));
     amount_paid = cash_paid + click_paid;
     stored_method = click_paid > cash_paid ? "click" : "cash";
   } else {
-    const paidVal =
-      input.amount_paid_raw.trim() === ""
-        ? total_sale
-        : Math.max(0, Math.round(safeNumber(input.amount_paid_raw, 0)));
+    is_explicit_payment = input.amount_paid_raw.trim() !== "";
+    const paidVal = !is_explicit_payment
+      ? total_sale
+      : Math.max(0, Math.round(parseNumericOrCalc(input.amount_paid_raw, 0)));
     amount_paid = paidVal;
     if (input.payment_method === "click") {
       click_paid = paidVal;
@@ -155,6 +260,12 @@ export function calculateSaleFinancials(input: SaleCalculationInput): SaleCalcul
 
   const net_debt_delta = total_sale - amount_paid;
   const remaining_debt = Math.max(0, net_debt_delta);
+  const shortfall = remaining_debt;
+  const overpaid = Math.max(0, amount_paid - total_sale);
+  const covered_percent =
+    total_sale <= 0
+      ? 100
+      : Math.min(100, Math.round((amount_paid / total_sale) * 100));
 
   return {
     lines,
@@ -166,6 +277,10 @@ export function calculateSaleFinancials(input: SaleCalculationInput): SaleCalcul
     amount_paid,
     cash_paid,
     click_paid,
+    shortfall,
+    overpaid,
+    covered_percent,
+    is_explicit_payment,
     remaining_debt,
     net_debt_delta,
     stored_method,

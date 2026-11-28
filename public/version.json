@@ -1,10 +1,10 @@
 {
-  "versionCode": 15,
-  "versionName": "2.5.2",
+  "versionCode": 16,
+  "versionName": "2.6.0",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.5.2 — Ichki Yangilanish Tuzatildi:\n- Dastur ichidan APK yuklab olish va yangilash 404 xatosi bartaraf etildi\n- Ko'p serverli zaxira yuklash (GitHub Pages + GitHub Releases) va fayl tekshiruvi qo'shildi\n- Barcha v2.5.1 tezlik (60fps skroll, O(1) qidiruv) va Yagona Tarmoq funksiyalari saqlandi",
+  "releaseNotes": "SavdoPro v2.6.0 — Kalkulyator, Astatka va Soat 02:00 Grafik:\n- Sotuvda aniq Summa nazorati: Jami summa, Kiritilgan summa, Yana pul yetmayapti va Ortiqcha/Eski qarz\n- Zamonaviy Kalkulyator (qator va to'lov ichida + - * /, +50k/+100k/+500k, O'tgan zakazni takrorlash)\n- Qo'lda Astatka kiritish (Astatka bo'limi, Mahsulotlar va Narxnoma jadvalida)\n- Har kecha soat 02:00 da yangilanib toza kungi grafikaga o'tish\n- Ishchilararo mijoz qarzi balansi avtomatik sinxronizatsiyasi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

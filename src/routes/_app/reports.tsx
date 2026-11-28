@@ -12,7 +12,7 @@ import {
   ChevronRight, Sparkles, Wallet, CreditCard, FileText, BarChart3, Search, CalendarDays,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { fmtMoney, fmtDate, localDateISO } from "@/lib/format";
+import { calendarDateISO, fmtMoney, fmtDate, localDateISO } from "@/lib/format";
 import { dayBoundsMs } from "@/lib/accounting";
 import { downloadCSV } from "@/lib/csv";
 import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
@@ -205,11 +205,11 @@ function ReportsPage() {
     const map = new Map<string, number>();
     const [fy, fm, fd] = from.split("-").map(Number);
     const [ty, tm, td] = to.split("-").map(Number);
-    const cursor = new Date(fy, fm - 1, fd);
-    const end = new Date(ty, tm - 1, td);
+    const cursor = new Date(fy, fm - 1, fd, 12, 0, 0);
+    const end = new Date(ty, tm - 1, td, 12, 0, 0);
     let safety = 0;
     while (cursor <= end && safety < 400) {
-      map.set(localDateISO(cursor), 0);
+      map.set(calendarDateISO(cursor), 0);
       cursor.setDate(cursor.getDate() + 1);
       safety++;
     }

@@ -92,6 +92,7 @@ export interface LocalCustomer {
   branch_id: string | null;
   balance: number;
   opening_balance: number;
+  external_balance_offset?: number; // Boshqa ishchilar orqali tushgan sotuv/to'lov farqi
   credit_limit: number;
   pinned?: boolean; // Tezkor tanlov uchun ⭐ qotirilgan mijoz
   created_by?: string | null;
@@ -867,6 +868,15 @@ export async function createLocalProduct(input: {
   return prod;
 }
 
+async function zeroProductRemainingBatches(db: IDBPDatabase, productId: string): Promise<void> {
+  const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+  for (const b of allBatches) {
+    if (b.product_id === productId && b.remaining > 0) {
+      await db.put(STORES.batches, { ...b, remaining: 0 });
+    }
+  }
+}
+
 export async function updateLocalProduct(
   id: string,
   patch: Partial<Omit<LocalProduct, "id" | "created_at">>
@@ -874,6 +884,8 @@ export async function updateLocalProduct(
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.products, id)) as LocalProduct | undefined;
   if (!prev) throw new Error("Mahsulot topilmadi");
+  const nextStock =
+    patch.stock_qty !== undefined ? roundQty(Math.max(0, safeNumber(patch.stock_qty, 0))) : prev.stock_qty;
   const next: LocalProduct = {
     ...prev,
     ...patch,
@@ -883,8 +895,13 @@ export async function updateLocalProduct(
     unit: patch.unit !== undefined ? (patch.unit?.trim() || null) : prev.unit,
     sell_price: patch.sell_price !== undefined ? Math.max(0, roundMoney(patch.sell_price)) : prev.sell_price,
     cost_price: patch.cost_price !== undefined ? Math.max(0, roundMoney(patch.cost_price)) : prev.cost_price,
+    stock_qty: nextStock,
   };
   await db.put(STORES.products, next);
+  if (patch.stock_qty !== undefined) {
+    await zeroProductRemainingBatches(db, id);
+    notifyChange(STORES.batches);
+  }
   if (patch.sell_price !== undefined) {
     await db.put(STORES.overrides, {
       product_id: id,
@@ -949,15 +966,16 @@ export async function reorderLocalProducts(orderedIds: string[]): Promise<void> 
 }
 
 /**
- * Ko'p mahsulotlar narxini bitta jadvaldan tezkor yangilash (Batch Price Update).
+ * Ko'p mahsulotlar narxi va qo'lda astatkasini bitta jadvaldan tezkor yangilash (Batch Price + Stock Update).
  */
 export async function batchUpdateLocalPrices(
-  updates: Array<{ id: string; sell_price: number; cost_price?: number }>
+  updates: Array<{ id: string; sell_price: number; cost_price?: number; stock_qty?: number }>
 ): Promise<number> {
   if (!updates.length) return 0;
   const db = await ensureLocalDB();
   const now = new Date().toISOString();
   let updatedCount = 0;
+  let stockChanged = false;
 
   for (const u of updates) {
     const prev = (await db.get(STORES.products, u.id)) as LocalProduct | undefined;
@@ -965,18 +983,29 @@ export async function batchUpdateLocalPrices(
     const nextSell = Math.max(0, roundMoney(u.sell_price));
     const nextCost =
       u.cost_price !== undefined ? Math.max(0, roundMoney(u.cost_price)) : prev.cost_price;
+    const nextStock =
+      u.stock_qty !== undefined ? roundQty(Math.max(0, safeNumber(u.stock_qty, 0))) : prev.stock_qty;
 
-    if (prev.sell_price === nextSell && prev.cost_price === nextCost) continue;
+    if (prev.sell_price === nextSell && prev.cost_price === nextCost && prev.stock_qty === nextStock) {
+      continue;
+    }
     await db.put(STORES.products, {
       ...prev,
       sell_price: nextSell,
       cost_price: nextCost,
+      stock_qty: nextStock,
     });
-    await db.put(STORES.overrides, {
-      product_id: prev.id,
-      price: nextSell,
-      updated_at: now,
-    } satisfies LocalPricelistOverride);
+    if (prev.sell_price !== nextSell) {
+      await db.put(STORES.overrides, {
+        product_id: prev.id,
+        price: nextSell,
+        updated_at: now,
+      } satisfies LocalPricelistOverride);
+    }
+    if (u.stock_qty !== undefined && prev.stock_qty !== nextStock) {
+      await zeroProductRemainingBatches(db, prev.id);
+      stockChanged = true;
+    }
     updatedCount += 1;
   }
 
@@ -986,8 +1015,54 @@ export async function batchUpdateLocalPrices(
     });
     notifyChange(STORES.products);
     notifyChange(STORES.overrides);
+    if (stockChanged) notifyChange(STORES.batches);
   }
   return updatedCount;
+}
+
+/**
+ * Qo'lda kiritilgan mahsulot qoldiqlarini (Astatka) tezkor saqlash.
+ */
+export async function batchUpdateLocalStock(
+  updates: Array<{ id: string; stock_qty: number }>
+): Promise<number> {
+  if (!updates.length) return 0;
+  const db = await ensureLocalDB();
+  let updatedCount = 0;
+
+  for (const u of updates) {
+    const prev = (await db.get(STORES.products, u.id)) as LocalProduct | undefined;
+    if (!prev || prev.deleted_at) continue;
+    const nextStock = roundQty(Math.max(0, safeNumber(u.stock_qty, 0)));
+    await db.put(STORES.products, {
+      ...prev,
+      stock_qty: nextStock,
+    });
+    await zeroProductRemainingBatches(db, prev.id);
+    updatedCount += 1;
+  }
+
+  if (updatedCount > 0) {
+    await logAudit(db, "products", null, "UPDATE", null, {
+      batch_stock_updates: updatedCount,
+    });
+    notifyChange(STORES.products);
+    notifyChange(STORES.batches);
+  }
+  return updatedCount;
+}
+
+/**
+ * Mijozning eng oxirgi muvaffaqiyatli zakazini olish ("O'tgan safargi zakazni 1 bosishda takrorlash" uchun).
+ */
+export async function getCustomerLastSale(customerId: string): Promise<LocalSale | null> {
+  if (!customerId || customerId === "walkin") return null;
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.sales)) as LocalSale[];
+  const matching = all
+    .filter((s) => s.customer_id === customerId && s.status === "completed" && s.items.length > 0)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return matching[0] ?? null;
 }
 
 /**
@@ -1220,11 +1295,12 @@ export async function recalcCustomerBalance(customerId: string, existingDb?: IDB
   const completedSales = allSales.filter((s) => s.customer_id === customerId && s.status === "completed");
   const debtOnlyPayments = allPayments.filter((p) => p.customer_id === customerId && !p.sale_id);
 
-  const newBal = computeCustomerBalance({
+  const localLedgerBal = computeCustomerBalance({
     opening_balance: cust.opening_balance,
     completedSales,
     debtOnlyPayments,
   });
+  const newBal = roundMoney(localLedgerBal + safeNumber(cust.external_balance_offset, 0));
 
   if (cust.balance !== newBal) {
     await db.put(STORES.customers, { ...cust, balance: newBal });
@@ -2550,16 +2626,31 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
 export async function applySyncedCatalogFromServer(payload: {
   products?: Array<Partial<LocalProduct> & { updated_at?: string }>;
   customers?: Partial<LocalCustomer>[];
+  syncCustomerBalances?: boolean;
 }): Promise<{ productsMerged: number; customersMerged: number }> {
   const db = await ensureLocalDB();
   const now = new Date().toISOString();
   let productsMerged = 0;
   let customersMerged = 0;
 
-  const [existingProducts, existingCustomers] = await Promise.all([
+  const [existingProducts, existingCustomers, syncedMap, salesAll, paymentsAll] = await Promise.all([
     db.getAll(STORES.products) as Promise<LocalProduct[]>,
     db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+    getSyncedKeysMap(),
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
   ]);
+
+  // Identify customers that still have un-pushed offline sales/payments so we never clobber unsynced local debt!
+  const dirtyCustomerIds = new Set<string>();
+  for (const s of salesAll) {
+    const k = `sale:${s.idempotency_key || s.id}:${s.status}`;
+    if (!syncedMap[k] && s.customer_id) dirtyCustomerIds.add(s.customer_id);
+  }
+  for (const p of paymentsAll) {
+    const k = `pay:${p.idempotency_key || p.id}`;
+    if (!syncedMap[k] && p.customer_id) dirtyCustomerIds.add(p.customer_id);
+  }
 
   const prodById = new Map(existingProducts.map((p) => [p.id, p]));
   const prodByName = new Map(
@@ -2627,11 +2718,30 @@ export async function applySyncedCatalogFromServer(payload: {
   }
 
   if (Array.isArray(payload.customers)) {
+    const completedSalesByCust = new Map<string, LocalSale[]>();
+    for (const s of salesAll) {
+      if (s.customer_id && s.status === "completed") {
+        const arr = completedSalesByCust.get(s.customer_id) ?? [];
+        arr.push(s);
+        completedSalesByCust.set(s.customer_id, arr);
+      }
+    }
+    const debtPaysByCust = new Map<string, LocalPayment[]>();
+    for (const p of paymentsAll) {
+      if (p.customer_id && !p.sale_id) {
+        const arr = debtPaysByCust.get(p.customer_id) ?? [];
+        arr.push(p);
+        debtPaysByCust.set(p.customer_id, arr);
+      }
+    }
+
     for (const rc of payload.customers) {
       if (!rc?.id || !rc.name) continue;
       const norm = rc.name.trim().toLowerCase();
       const existing = custById.get(rc.id) ?? custByName.get(norm);
       if (!existing) {
+        const remoteBal = safeNumber(rc.balance, 0);
+        const opBal = safeNumber(rc.opening_balance, 0);
         const created: LocalCustomer = {
           id: rc.id,
           name: rc.name.trim(),
@@ -2641,8 +2751,9 @@ export async function applySyncedCatalogFromServer(payload: {
           longitude: rc.longitude ?? null,
           image_url: rc.image_url ?? null,
           branch_id: rc.branch_id ?? null,
-          balance: safeNumber(rc.balance, 0),
-          opening_balance: safeNumber(rc.opening_balance, 0),
+          balance: remoteBal,
+          opening_balance: opBal,
+          external_balance_offset: roundMoney(remoteBal - opBal),
           credit_limit: safeNumber(rc.credit_limit, 0),
           pinned: rc.pinned ?? false,
           created_by: rc.created_by ?? null,
@@ -2654,14 +2765,35 @@ export async function applySyncedCatalogFromServer(payload: {
         custById.set(created.id, created);
         custByName.set(norm, created);
         customersMerged += 1;
-      } else if ((!existing.phone && rc.phone) || (!existing.address && rc.address)) {
-        const updated = {
-          ...existing,
-          phone: existing.phone ?? rc.phone ?? null,
-          address: existing.address ?? rc.address ?? null,
-        };
-        await db.put(STORES.customers, updated);
-        customersMerged += 1;
+      } else {
+        const shouldSyncBal =
+          payload.syncCustomerBalances !== false &&
+          rc.balance !== undefined &&
+          !dirtyCustomerIds.has(existing.id) &&
+          Math.abs(roundMoney(existing.balance) - roundMoney(rc.balance)) > 0.01;
+        const needPhone = !existing.phone && rc.phone;
+        const needAddr = !existing.address && rc.address;
+        if (shouldSyncBal || needPhone || needAddr) {
+          const localOnlyBal = computeCustomerBalance({
+            opening_balance: existing.opening_balance,
+            completedSales: completedSalesByCust.get(existing.id) ?? [],
+            debtOnlyPayments: debtPaysByCust.get(existing.id) ?? [],
+          });
+          const serverBal = roundMoney(rc.balance);
+          const updated = {
+            ...existing,
+            phone: existing.phone ?? rc.phone ?? null,
+            address: existing.address ?? rc.address ?? null,
+            ...(shouldSyncBal
+              ? {
+                  balance: serverBal,
+                  external_balance_offset: roundMoney(serverBal - localOnlyBal),
+                }
+              : {}),
+          };
+          await db.put(STORES.customers, updated);
+          customersMerged += 1;
+        }
       }
     }
   }

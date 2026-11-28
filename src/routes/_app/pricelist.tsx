@@ -29,6 +29,7 @@ function PricelistPage() {
   const [batchMode, setBatchMode] = useState(false);
   const [batchSell, setBatchSell] = useState<Record<string, string>>({});
   const [batchCost, setBatchCost] = useState<Record<string, string>>({});
+  const [batchStock, setBatchStock] = useState<Record<string, string>>({});
   const [batchSaving, setBatchSaving] = useState(false);
 
   const setMarkupSafe = async (n: number) => {
@@ -155,30 +156,35 @@ function PricelistPage() {
   const enterBatchMode = () => {
     const nextSell: Record<string, string> = {};
     const nextCost: Record<string, string> = {};
+    const nextStock: Record<string, string> = {};
     rows.forEach((r) => {
       nextSell[r.product_id] = String(r.sell);
       nextCost[r.product_id] = String(Math.round(r.avgCost));
+      nextStock[r.product_id] = String(r.qty);
     });
     setBatchSell(nextSell);
     setBatchCost(nextCost);
+    setBatchStock(nextStock);
     setEditingId(null);
     setBatchMode(true);
   };
 
   const batchChanges = useMemo(() => {
-    const out: Array<{ id: string; sell_price: number; cost_price: number }> = [];
+    const out: Array<{ id: string; sell_price: number; cost_price: number; stock_qty: number }> = [];
     if (!batchMode) return out;
     for (const r of rows) {
       const s = Number(batchSell[r.product_id] ?? r.sell);
       const c = Number(batchCost[r.product_id] ?? r.avgCost);
+      const st = Number(batchStock[r.product_id] ?? r.qty);
       const safeS = Number.isFinite(s) && s >= 0 ? Math.round(s) : r.sell;
       const safeC = Number.isFinite(c) && c >= 0 ? Math.round(c) : Math.round(r.avgCost);
-      if (safeS !== r.sell || safeC !== Math.round(r.avgCost)) {
-        out.push({ id: r.product_id, sell_price: safeS, cost_price: safeC });
+      const safeSt = Number.isFinite(st) && st >= 0 ? Math.round(st * 1000) / 1000 : r.qty;
+      if (safeS !== r.sell || safeC !== Math.round(r.avgCost) || safeSt !== r.qty) {
+        out.push({ id: r.product_id, sell_price: safeS, cost_price: safeC, stock_qty: safeSt });
       }
     }
     return out;
-  }, [batchMode, rows, batchSell, batchCost]);
+  }, [batchMode, rows, batchSell, batchCost, batchStock]);
 
   const saveBatchPrices = async () => {
     if (batchChanges.length === 0) {
@@ -334,7 +340,7 @@ function PricelistPage() {
                     )}
                   </div>
                   {batchMode && (
-                    <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div className="mt-2 grid grid-cols-3 gap-1.5">
                       <div>
                         <Label className="text-[10px]">Sotuv narxi</Label>
                         <Input
@@ -353,6 +359,16 @@ function PricelistPage() {
                           value={batchCost[r.product_id] ?? String(Math.round(r.avgCost))}
                           onChange={(e) => setBatchCost((p) => ({ ...p, [r.product_id]: e.target.value }))}
                           className="h-9 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px]">Astatka</Label>
+                        <Input
+                          type="number"
+                          inputMode="decimal"
+                          value={batchStock[r.product_id] ?? String(r.qty)}
+                          onChange={(e) => setBatchStock((p) => ({ ...p, [r.product_id]: e.target.value }))}
+                          className="h-9 font-mono text-sky-400"
                         />
                       </div>
                     </div>
@@ -401,6 +417,7 @@ function PricelistPage() {
                 <tr>
                   <th className="px-4 py-2 text-left">Mahsulot</th>
                   <th className="px-4 py-2 text-left">Kategoriya</th>
+                  <th className="px-4 py-2 text-right">Astatka</th>
                   <th className="px-4 py-2 text-right">Sotilgan</th>
                   <th className="px-4 py-2 text-right">Tannarx</th>
                   <th className="px-4 py-2 text-right">Ustama %</th>
@@ -415,6 +432,19 @@ function PricelistPage() {
                     <tr key={r.product_id} className={cn("border-b last:border-0 hover:bg-muted/20", isEditing && "bg-primary/5")}>
                       <td className="px-4 py-2 font-medium">{r.name}</td>
                       <td className="px-4 py-2 text-muted-foreground">{r.category ?? "—"}</td>
+                      <td className="px-4 py-2 text-right font-mono">
+                        {batchMode ? (
+                          <Input
+                            type="number"
+                            inputMode="decimal"
+                            value={batchStock[r.product_id] ?? String(r.qty)}
+                            onChange={(e) => setBatchStock((p) => ({ ...p, [r.product_id]: e.target.value }))}
+                            className="h-8 w-24 ml-auto font-mono text-right text-sky-400"
+                          />
+                        ) : (
+                          fmtNum(r.qty)
+                        )}
+                      </td>
                       <td className="px-4 py-2 text-right font-mono">{fmtNum(r.sold_qty)}</td>
                       <td className="px-4 py-2 text-right font-mono text-muted-foreground">
                         {batchMode ? (
@@ -494,7 +524,7 @@ function PricelistPage() {
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-12 text-center text-sm text-muted-foreground">Mahsulot topilmadi</td>
+                    <td colSpan={8} className="px-4 py-12 text-center text-sm text-muted-foreground">Mahsulot topilmadi</td>
                   </tr>
                 )}
               </tbody>

@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { fmtDate, fmtMoney, fmtNum, getProductUnit, localDateISO } from "@/lib/format";
+import { useBusinessDayRollover } from "@/lib/use-business-day";
 import { roundQty } from "@/lib/accounting";
 import { compareProductsOrder } from "@/lib/local-db";
 import { fetchNetworkOverview, pushLocalChangesToNetwork } from "@/lib/network-sync";
@@ -60,6 +61,9 @@ function isOnlineRecently(iso: string | null): boolean {
 
 export function BossMonitorPage() {
   const [date, setDate] = useState<string>(() => localDateISO());
+  const currentBusinessDay = useBusinessDayRollover(date, (next) => {
+    setDate((prev) => (prev === "all" ? prev : next));
+  });
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>("all");
   const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts">("visits");
   const [syncing, setSyncing] = useState(false);
@@ -351,20 +355,20 @@ export function BossMonitorPage() {
             <Input
               type="date"
               value={date === "all" ? "" : date}
-              onChange={(e) => setDate(e.target.value || localDateISO())}
+              onChange={(e) => setDate(e.target.value || currentBusinessDay)}
               className="w-40 h-9 text-sm"
             />
             <Button
               size="sm"
-              variant={date === localDateISO() ? "default" : "outline"}
-              onClick={() => setDate(localDateISO())}
+              variant={date === currentBusinessDay ? "default" : "outline"}
+              onClick={() => setDate(currentBusinessDay)}
             >
               Bugun
             </Button>
             <Button
               size="sm"
-              variant={date === localDateISO(undefined, -1) ? "default" : "outline"}
-              onClick={() => setDate(localDateISO(undefined, -1))}
+              variant={date === localDateISO(currentBusinessDay, -1) ? "default" : "outline"}
+              onClick={() => setDate(localDateISO(currentBusinessDay, -1))}
             >
               Kecha
             </Button>
@@ -375,6 +379,9 @@ export function BossMonitorPage() {
             >
               Barcha vaqt
             </Button>
+            <span className="text-[11px] text-muted-foreground px-1">
+              Soat 02:00 yangilanish
+            </span>
           </div>
           <div className="text-xs text-muted-foreground flex items-center gap-2 tabular-nums">
             <Clock className="h-3.5 w-3.5" />

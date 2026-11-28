@@ -125,10 +125,13 @@ function roundQty(n) {
   return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0;
 }
 
+const BUSINESS_DAY_CUTOFF_HOUR = 2;
+
 function normalizeDatePrefix(isoStr) {
   if (!isoStr) return "";
   const d = new Date(isoStr);
   if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 10);
+  d.setHours(d.getHours() - BUSINESS_DAY_CUTOFF_HOUR);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
@@ -317,7 +320,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: "savdopro-sync",
-      version: "2.5.1",
+      version: "2.6.0",
       workersCount: Object.keys(db.workers).length,
       salesCount: Object.values(db.sales).filter((s) => s.status !== "rolled_back").length,
       customersCount: Object.values(db.customers).filter((c) => !c.deleted_at).length,
