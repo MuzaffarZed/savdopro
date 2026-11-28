@@ -1000,8 +1000,8 @@ export function POSPage() {
             </div>
           )}
 
-          {/* Product Grid or List — NEVER overflow horizontally */}
-          <div className="min-w-0">
+          {/* Product Grid or List — NEVER overflow horizontally; extra bottom padding on mobile so floating cart bar never covers the last row */}
+          <div className={cn("min-w-0", cart.length > 0 ? "pb-28 lg:pb-0" : "pb-4 lg:pb-0")}>
             {stockLoading ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                 {Array.from({ length: 8 }).map((_, i) => (

@@ -36,7 +36,7 @@ function main() {
   }
   const versionMeta = fs.existsSync(versionFile)
     ? JSON.parse(fs.readFileSync(versionFile, 'utf-8'))
-    : { versionCode: 19, versionName: '2.6.3', releaseNotes: '' };
+    : { versionCode: 20, versionName: '2.6.4', releaseNotes: '' };
 
   const files = walkFiles(clientDir, clientDir).sort((a, b) => a.path.localeCompare(b.path));
   const totalBytes = files.reduce((s, f) => s + f.size, 0);
