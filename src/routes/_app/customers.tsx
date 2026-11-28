@@ -879,15 +879,13 @@ function CustomersPage() {
           const totalDebt = debtors.reduce((s, c) => s + Number(c.balance), 0);
           return (
             <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              <div className="relative overflow-hidden rounded-xl border border-blue-500/20 bg-card/75 backdrop-blur-md p-3 sm:p-4 shadow-sm">
-                <div className="absolute -top-8 -right-8 h-20 w-20 rounded-full bg-blue-500/10 blur-xl pointer-events-none" />
+              <div className="relative overflow-hidden rounded-xl border border-blue-500/20 bg-card p-3 sm:p-4 shadow-sm">
                 <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                   <Users className="h-3.5 w-3.5 text-blue-400" /> Jami mijoz
                 </div>
                 <div className="mt-1.5 text-lg sm:text-2xl font-bold font-mono text-foreground">{all.length}</div>
               </div>
-              <div className="relative overflow-hidden rounded-xl border border-amber-500/25 bg-card/75 backdrop-blur-md p-3 sm:p-4 shadow-sm">
-                <div className="absolute -top-8 -right-8 h-20 w-20 rounded-full bg-amber-500/10 blur-xl pointer-events-none" />
+              <div className="relative overflow-hidden rounded-xl border border-amber-500/25 bg-card p-3 sm:p-4 shadow-sm">
                 <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-amber-400/90 font-semibold">
                   <AlertCircle className="h-3.5 w-3.5 text-amber-400" /> Qarzdorlar
                 </div>
@@ -895,8 +893,7 @@ function CustomersPage() {
                   {debtors.length}
                 </div>
               </div>
-              <div className="relative overflow-hidden rounded-xl border border-rose-500/25 bg-card/75 backdrop-blur-md p-3 sm:p-4 shadow-sm">
-                <div className="absolute -top-8 -right-8 h-20 w-20 rounded-full bg-rose-500/10 blur-xl pointer-events-none" />
+              <div className="relative overflow-hidden rounded-xl border border-rose-500/25 bg-card p-3 sm:p-4 shadow-sm">
                 <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-rose-400/90 font-semibold">
                   <Wallet className="h-3.5 w-3.5 text-rose-400" /> Jami nasiya
                 </div>
@@ -909,7 +906,7 @@ function CustomersPage() {
         })()}
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative flex-1 min-w-[200px] max-w-md rounded-xl border border-border/60 bg-card/75 backdrop-blur-md p-0.5 flex items-center shadow-sm">
+          <div className="relative flex-1 min-w-[200px] max-w-md rounded-xl border border-border/60 bg-card p-0.5 flex items-center shadow-sm">
             <Search className="ml-2.5 h-4 w-4 text-muted-foreground shrink-0" />
             <Input
               placeholder="Ism yoki telefon raqami..."
@@ -918,7 +915,7 @@ function CustomersPage() {
               className="border-0 bg-transparent shadow-none pl-2 h-9 text-sm focus-visible:ring-0 focus-visible:ring-offset-0"
             />
           </div>
-          <Button variant="outline" size="sm" onClick={() => setInactiveOpen(true)} className="rounded-xl border-border/60 bg-card/70 backdrop-blur">
+          <Button variant="outline" size="sm" onClick={() => setInactiveOpen(true)} className="rounded-xl border-border/60 bg-card">
             <Clock className="h-3.5 w-3.5 mr-1" /> Faolsiz
             {inactiveList.length > 0 && (
               <span className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold text-amber-400 border border-amber-500/30">
@@ -928,7 +925,7 @@ function CustomersPage() {
           </Button>
         </div>
 
-        {/* Premium card grid (mobile + tablet) */}
+        {/* Fast opaque card grid (mobile + tablet — 60fps scroll without backdrop-blur lag) */}
         <div className="grid sm:hidden gap-2.5">
           {filtered.map((c) => {
             const bal = Number(c.balance);
@@ -950,9 +947,9 @@ function CustomersPage() {
                 key={c.id}
                 onClick={() => setQuickId(c.id)}
                 className={cn(
-                  "group relative text-left rounded-xl border p-3.5 active:scale-[0.99] transition-all overflow-hidden",
-                  "bg-card/75 backdrop-blur-md border-border/60 hover:border-primary/40 hover:shadow-lg hover:shadow-primary/5",
-                  bal > 0 && (isOverLimit ? "border-rose-500/40 bg-rose-500/[0.02]" : "border-amber-500/30 bg-amber-500/[0.02]"),
+                  "group relative text-left rounded-xl border p-3.5 active:scale-[0.99] transition-colors duration-150 overflow-hidden",
+                  "bg-card border-border/60 hover:border-primary/40",
+                  bal > 0 && (isOverLimit ? "border-rose-500/40" : "border-amber-500/30"),
                 )}
               >
                 {bal > 0 && (
@@ -1088,7 +1085,7 @@ function CustomersPage() {
         </div>
 
         {/* Desktop table */}
-        <div className="hidden sm:block rounded-xl border border-border/60 bg-card/80 backdrop-blur-md overflow-hidden shadow-sm">
+        <div className="hidden sm:block rounded-xl border border-border/60 bg-card overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-sm min-w-[620px]">
               <thead className="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground border-b border-border/50">

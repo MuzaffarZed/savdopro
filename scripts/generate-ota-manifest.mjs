@@ -44,11 +44,11 @@ function main() {
   const buildHash = crypto.createHash('sha256').update(digestInput).digest('hex').slice(0, 8);
 
   const manifest = {
-    versionName: versionMeta.versionName || '2.5.0',
-    otaVersion: `${versionMeta.versionName || '2.5.0'}+${buildHash}`,
-    nativeVersionCode: Number(versionMeta.versionCode || 13),
-    minNativeVersionCode: 12,
-    baseUrl: 'https://muzaffarzed.github.io/savdopro/',
+    versionName: versionMeta.versionName || '2.5.1',
+    otaVersion: `${versionMeta.versionName || '2.5.1'}+${buildHash}`,
+    nativeVersionCode: Number(versionMeta.versionCode || 14),
+    minNativeVersionCode: 13,
+    baseUrl: 'https://muzaffarzed.github.io/savdopro/ota/',
     releaseNotes: versionMeta.releaseNotes || '',
     totalBytes,
     fileCount: files.length,

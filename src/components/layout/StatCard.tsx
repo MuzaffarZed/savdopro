@@ -49,7 +49,7 @@ export function StatCard({ label, value, hint, icon, accent = "primary", classNa
   return (
     <div
       className={cn(
-        "relative overflow-hidden rounded-xl border border-white/[0.08] bg-card/90 p-4 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/40",
+        "relative overflow-hidden rounded-xl border border-white/[0.08] bg-card p-4 transition-colors duration-150 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/30",
         current.border,
         className
       )}

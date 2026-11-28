@@ -583,7 +583,13 @@ export async function saveSyncNetworkConfig(
     value: next,
     updated_at: new Date().toISOString(),
   });
-  notifyChange(STORES.meta);
+  const identityChanged =
+    prev.workerName !== next.workerName ||
+    prev.workerRole !== next.workerRole ||
+    prev.workerId !== next.workerId ||
+    prev.branchLabel !== next.branchLabel ||
+    prev.enabled !== next.enabled;
+  notifyChange(identityChanged ? STORES.meta : "sync_meta");
   return next;
 }
 
@@ -2483,13 +2489,13 @@ export async function markSyncKeysDone(keys: string[]): Promise<void> {
     if (k) next[k] = now;
   }
   await db.put(STORES.meta, { key: "synced_keys_v1", value: next, updated_at: now });
-  notifyChange(STORES.meta);
+  notifyChange("sync_meta");
 }
 
 export async function clearSyncedKeysMap(): Promise<void> {
   const db = await ensureLocalDB();
   await db.put(STORES.meta, { key: "synced_keys_v1", value: {}, updated_at: new Date().toISOString() });
-  notifyChange(STORES.meta);
+  notifyChange("sync_meta");
 }
 
 export async function getSyncOutboxPayload(includeAll = false): Promise<{
@@ -2542,7 +2548,7 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
 }
 
 export async function applySyncedCatalogFromServer(payload: {
-  products?: Partial<LocalProduct>[];
+  products?: Array<Partial<LocalProduct> & { updated_at?: string }>;
   customers?: Partial<LocalCustomer>[];
 }): Promise<{ productsMerged: number; customersMerged: number }> {
   const db = await ensureLocalDB();
@@ -2550,14 +2556,29 @@ export async function applySyncedCatalogFromServer(payload: {
   let productsMerged = 0;
   let customersMerged = 0;
 
+  const [existingProducts, existingCustomers] = await Promise.all([
+    db.getAll(STORES.products) as Promise<LocalProduct[]>,
+    db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+  ]);
+
+  const prodById = new Map(existingProducts.map((p) => [p.id, p]));
+  const prodByName = new Map(
+    existingProducts.filter((p) => !p.deleted_at).map((p) => [p.name.trim().toLowerCase(), p])
+  );
+  const custById = new Map(existingCustomers.map((c) => [c.id, c]));
+  const custByName = new Map(
+    existingCustomers.filter((c) => !c.deleted_at).map((c) => [c.name.trim().toLowerCase(), c])
+  );
+
   if (Array.isArray(payload.products)) {
     for (const rp of payload.products) {
       if (!rp?.id || !rp.name) continue;
-      const existing = (await db.get(STORES.products, rp.id)) as LocalProduct | undefined;
+      const norm = rp.name.trim().toLowerCase();
+      const existing = prodById.get(rp.id) ?? prodByName.get(norm);
       if (!existing) {
-        await db.put(STORES.products, {
+        const created: LocalProduct = {
           id: rp.id,
-          name: rp.name,
+          name: rp.name.trim(),
           category: rp.category ?? null,
           barcode: rp.barcode ?? null,
           unit: rp.unit ?? "dona",
@@ -2570,8 +2591,37 @@ export async function applySyncedCatalogFromServer(payload: {
           sort_order: rp.sort_order,
           created_at: rp.created_at ?? now,
           deleted_at: rp.deleted_at ?? null,
-        } satisfies LocalProduct);
+        };
+        await db.put(STORES.products, created);
+        prodById.set(created.id, created);
+        prodByName.set(norm, created);
         productsMerged += 1;
+      } else {
+        // Safely update price/order/flags if server carries an updated price/sort order
+        const nextSell = rp.sell_price !== undefined ? safeNumber(rp.sell_price, existing.sell_price) : existing.sell_price;
+        const nextCost = rp.cost_price !== undefined ? safeNumber(rp.cost_price, existing.cost_price) : existing.cost_price;
+        const nextOrder = rp.sort_order ?? existing.sort_order;
+        if (
+          nextSell !== existing.sell_price ||
+          nextCost !== existing.cost_price ||
+          nextOrder !== existing.sort_order
+        ) {
+          const updated = {
+            ...existing,
+            sell_price: nextSell,
+            cost_price: nextCost,
+            sort_order: nextOrder,
+            pinned: rp.pinned !== undefined ? rp.pinned : existing.pinned,
+            in_chart: rp.in_chart !== undefined ? rp.in_chart : existing.in_chart,
+          };
+          await db.put(STORES.products, updated);
+          await db.put(STORES.overrides, {
+            product_id: existing.id,
+            price: nextSell,
+            updated_at: now,
+          } satisfies LocalPricelistOverride);
+          productsMerged += 1;
+        }
       }
     }
   }
@@ -2579,11 +2629,12 @@ export async function applySyncedCatalogFromServer(payload: {
   if (Array.isArray(payload.customers)) {
     for (const rc of payload.customers) {
       if (!rc?.id || !rc.name) continue;
-      const existing = (await db.get(STORES.customers, rc.id)) as LocalCustomer | undefined;
+      const norm = rc.name.trim().toLowerCase();
+      const existing = custById.get(rc.id) ?? custByName.get(norm);
       if (!existing) {
-        await db.put(STORES.customers, {
+        const created: LocalCustomer = {
           id: rc.id,
-          name: rc.name,
+          name: rc.name.trim(),
           phone: rc.phone ?? null,
           address: rc.address ?? null,
           latitude: rc.latitude ?? null,
@@ -2598,13 +2649,27 @@ export async function applySyncedCatalogFromServer(payload: {
           worker_name: rc.worker_name ?? null,
           created_at: rc.created_at ?? now,
           deleted_at: rc.deleted_at ?? null,
-        } satisfies LocalCustomer);
+        };
+        await db.put(STORES.customers, created);
+        custById.set(created.id, created);
+        custByName.set(norm, created);
+        customersMerged += 1;
+      } else if ((!existing.phone && rc.phone) || (!existing.address && rc.address)) {
+        const updated = {
+          ...existing,
+          phone: existing.phone ?? rc.phone ?? null,
+          address: existing.address ?? rc.address ?? null,
+        };
+        await db.put(STORES.customers, updated);
         customersMerged += 1;
       }
     }
   }
 
-  if (productsMerged > 0) notifyChange(STORES.products);
+  if (productsMerged > 0) {
+    notifyChange(STORES.products);
+    notifyChange(STORES.overrides);
+  }
   if (customersMerged > 0) notifyChange(STORES.customers);
   return { productsMerged, customersMerged };
 }

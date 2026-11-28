@@ -133,7 +133,9 @@ export function TarmoqAndUpdatesPage() {
       const saved = await saveSyncNetworkConfig(cfg);
       setCfg(saved);
       const res = await testNetworkServerConnection(saved);
-      if (res.lanUrls?.length) setLanSuggestions(res.lanUrls);
+      if (res.lanUrls?.length) {
+        setLanSuggestions(res.lanUrls);
+      }
       if (res.ok) toast.success(res.message);
       else toast.error("Ulanishda muammo", { description: res.message });
     } catch (e) {

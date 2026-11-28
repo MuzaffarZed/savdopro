@@ -84,7 +84,8 @@ function AppLayout() {
   }, [pathname]);
 
   useEffect(() => {
-    const unsubDb = subscribeLocalDB(() => {
+    const unsubDb = subscribeLocalDB((store) => {
+      if (store === "sync_meta") return;
       void qc.invalidateQueries();
     });
     const unsubSync = subscribeNetworkSyncState(() => {
@@ -116,7 +117,7 @@ function AppLayout() {
       <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r bg-sidebar">
         <div className="flex h-14 items-center gap-2.5 border-b px-4">
           <img
-            src="./savdopro_logo.png"
+            src={`${import.meta.env.BASE_URL}savdopro_logo.png`}
             className="h-7 w-7 rounded-md object-cover shadow-sm"
             alt="SavdoPro"
             onError={(e) => {
@@ -213,7 +214,7 @@ function AppLayout() {
         <header className="lg:hidden flex h-12 items-center justify-between border-b bg-sidebar px-3 safe-top">
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src="./savdopro_logo.png"
+              src={`${import.meta.env.BASE_URL}savdopro_logo.png`}
               className="h-6 w-6 rounded-md object-cover shadow-sm shrink-0"
               alt="SavdoPro"
               onError={(e) => {

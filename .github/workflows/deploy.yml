@@ -33,11 +33,21 @@ jobs:
       - name: Install dependencies
         run: npm ci || npm install
 
-      - name: Build
-        run: npm run build
+      - name: Build Android Hot OTA Bundle (root / assets)
+        run: |
+          npm run build
+          rm -rf gh-site-ota
+          cp -r dist/client gh-site-ota
 
-      - name: Setup SPA fallback for GitHub Pages
-        run: cp dist/client/index.html dist/client/404.html
+      - name: Build Web Dashboard (/savdopro/ subpath)
+        env:
+          VITE_BASE_PATH: /savdopro/
+        run: |
+          rm -rf dist
+          npm run build
+          mkdir -p dist/client/ota
+          cp -r gh-site-ota/* dist/client/ota/
+          cp gh-site-ota/ota-manifest.json dist/client/ota-manifest.json
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

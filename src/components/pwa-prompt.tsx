@@ -46,7 +46,7 @@ export function PwaInstallPrompt() {
 
     // Register Service Worker
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+      navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
     }
 
     return () => {
@@ -70,11 +70,11 @@ export function PwaInstallPrompt() {
   return (
     <aside
       aria-label="Ilovani o'rnatish"
-      className="fixed bottom-4 left-4 right-4 z-50 flex items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-[#090D16]/95 p-3.5 shadow-2xl backdrop-blur-xl sm:left-auto sm:right-6 sm:w-96"
+      className="fixed bottom-4 left-4 right-4 z-50 flex items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-[#090D16] p-3.5 shadow-2xl sm:left-auto sm:right-6 sm:w-96"
     >
       <div className="flex items-center gap-3">
         <img
-          src="/savdopro_logo.png"
+          src={`${import.meta.env.BASE_URL}savdopro_logo.png`}
           alt="SavdoPro"
           className="h-10 w-10 rounded-xl border border-white/10 object-cover shadow-sm"
         />

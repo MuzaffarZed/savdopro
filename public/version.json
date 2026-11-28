@@ -1,9 +1,9 @@
 {
-  "versionCode": 13,
-  "versionName": "2.5.0",
+  "versionCode": 14,
+  "versionName": "2.5.1",
   "apkUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
-  "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.5.0 — Yagona Tarmoq, Boshliq Nazorati va 2 Soniyali Tez Yangilanish:\n- Tez Hot Web OTA yangilanishi (APK o'rnatmasdan 2 soniyada yangilanadi)\n- Yagona Tarmoq: Ishchilar oflayn sotadi, internet chiqqanda avtomatik serverga tushadi\n- Boshliq Nazorat Paneli (/boss): Hamma ishchilarni va xar birini alohida bo'limlar, grafiklar va 'kimlarga kirdi' bo'yicha kuzatish\n- Ishchilar bitta mijozga sotganda ham qarz hisobi buzilmaydi",
+  "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
+  "releaseNotes": "SavdoPro v2.5.1 — Tezlik & Barqarorlik sayqali:\n- Mobil ro'yxat va mijoz qidiruvidagi laglar butunlay olib tashlandi (60fps)\n- GitHub Pages (/savdopro/) Boshliq veb-sayti to'g'rilandi\n- Tarmoqda 2+ ishchi katalogni tortganda mijozlar dublikati va narxlar sinxronizatsiyasi mukammallashtirildi\n- Hot Web OTA soxta xabar berish holati bartaraf etildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

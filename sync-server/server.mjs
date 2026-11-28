@@ -77,8 +77,21 @@ function loadDb() {
 
 function persistDbSync(state) {
   const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
+  fs.writeFileSync(tmpPath, JSON.stringify(state), "utf-8");
   fs.renameSync(tmpPath, DB_PATH);
+}
+
+function readTunnelUrl() {
+  try {
+    const p = path.join(DATA_DIR, "tunnel-url.txt");
+    if (fs.existsSync(p)) {
+      const url = fs.readFileSync(p, "utf-8").trim();
+      if (url.startsWith("https://")) return url;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 let db = loadDb();
@@ -304,11 +317,12 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: "savdopro-sync",
-      version: "2.5.0",
+      version: "2.5.1",
       workersCount: Object.keys(db.workers).length,
       salesCount: Object.values(db.sales).filter((s) => s.status !== "rolled_back").length,
       customersCount: Object.values(db.customers).filter((c) => !c.deleted_at).length,
       productsCount: Object.values(db.products).filter((p) => !p.deleted_at).length,
+      tunnelUrl: readTunnelUrl(),
       lanUrls: getLanAddresses(),
       uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       serverTime: new Date().toISOString(),
@@ -707,13 +721,21 @@ const server = http.createServer(async (req, res) => {
 });
 
 export function startSyncServer() {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once("error", (err) => {
+      if (err && err.code === "EADDRINUSE") {
+        console.error(`\n⚠️ Port ${PORT} allaqachon band! SavdoPro serveri orqa fonda ishlayotgan bo'lishi mumkin: http://localhost:${PORT}/boss\n`);
+      }
+      reject(err);
+    });
     server.listen(PORT, HOST, () => {
       console.log(`\n🚀 SavdoPro Yagona Tarmoq Serveri ishga tushdi!`);
       console.log(`   Mahalliy Boshliq Paneli: http://localhost:${PORT}/boss`);
       for (const lan of getLanAddresses()) {
         console.log(`   Wi-Fi / Tarmoq manzili:  ${lan}`);
       }
+      const tunnel = readTunnelUrl();
+      if (tunnel) console.log(`   4G / Tashqi HTTPS manzil: ${tunnel}`);
       console.log(`   Ma'lumotlar bazasi:     ${DB_PATH}`);
       console.log(`   Tarmoq kodi:             ${db.networkCode}`);
       console.log(`   Dasturchi: MuzaffarZed\n`);

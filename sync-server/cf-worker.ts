@@ -159,6 +159,9 @@ export default {
 
     if (url.pathname === "/api/sync/overview" && request.method === "GET") {
       if (!(await verifyCode(env, code))) return json({ error: "Tarmoq paroli noto'g'ri" }, 401);
+      const filterDate = url.searchParams.get("date") || "";
+      const filterWorker = url.searchParams.get("workerId") || "all";
+
       const [workersRes, prodRes, custRes, salesRes, payRes] = await Promise.all([
         env.DB.prepare("SELECT * FROM sp_workers").all(),
         env.DB.prepare("SELECT * FROM sp_products WHERE deleted_at IS NULL ORDER BY COALESCE(sort_order, 999999) ASC").all(),
@@ -166,27 +169,138 @@ export default {
         env.DB.prepare("SELECT * FROM sp_sales WHERE status <> 'rolled_back' ORDER BY created_at DESC").all(),
         env.DB.prepare("SELECT * FROM sp_payments ORDER BY created_at DESC").all(),
       ]);
-      const sales = salesRes.results.map((s) => ({
+
+      const allSales = salesRes.results.map((s) => ({
         ...s,
         items: JSON.parse(String(s.items_json || "[]")),
-      }));
-      return json({
-        ok: true,
-        serverTime: new Date().toISOString(),
-        workers: workersRes.results.map((w) => ({
+      })) as Array<Record<string, unknown>>;
+      const allPayments = payRes.results as Array<Record<string, unknown>>;
+
+      const custBalMap = new Map<string, number>();
+      const visitedByCust = new Map<string, Set<string>>();
+      for (const c of custRes.results) {
+        custBalMap.set(String(c.id), roundMoney(c.opening_balance));
+      }
+      for (const s of allSales) {
+        const cid = String(s.customer_id || "");
+        if (!cid) continue;
+        custBalMap.set(cid, roundMoney((custBalMap.get(cid) ?? 0) + (roundMoney(s.total_sale) - roundMoney(s.amount_paid))));
+        if (!visitedByCust.has(cid)) visitedByCust.set(cid, new Set());
+        visitedByCust.get(cid)!.add(String(s.worker_name || s.worker_id || "Ishchi"));
+      }
+      for (const p of allPayments) {
+        if (p.sale_id || !p.customer_id) continue;
+        const cid = String(p.customer_id);
+        custBalMap.set(cid, roundMoney((custBalMap.get(cid) ?? 0) - roundMoney(p.amount)));
+      }
+
+      const dateMatch = (iso: unknown) => !filterDate || filterDate === "all" || String(iso || "").slice(0, 10) === filterDate;
+      const dateSales = allSales.filter((s) => dateMatch(s.created_at));
+      const datePayments = allPayments.filter((p) => dateMatch(p.created_at));
+
+      const wMap = new Map<string, Record<string, unknown>>();
+      for (const w of workersRes.results) {
+        wMap.set(String(w.worker_id), {
           workerId: w.worker_id,
           workerName: w.worker_name,
           workerRole: w.worker_role,
           branchLabel: w.branch_label,
           deviceId: w.device_id,
           appVersion: w.app_version,
-          pendingCount: w.pending_count,
+          pendingCount: Number(w.pending_count || 0),
           lastSeenAt: w.last_seen_at,
+          salesCount: 0,
+          totalSales: 0,
+          cashPaid: 0,
+          clickPaid: 0,
+          totalDebt: 0,
+          oldDebtCollected: 0,
+          _visited: new Set<string>(),
+          allTimeSalesCount: 0,
+          allTimeTotal: 0,
+        });
+      }
+      const ensureW = (id: string, name: string) => {
+        if (!wMap.has(id)) {
+          wMap.set(id, {
+            workerId: id, workerName: name, workerRole: "worker", branchLabel: "Asosiy",
+            deviceId: id, appVersion: "2.5.1", pendingCount: 0, lastSeenAt: null,
+            salesCount: 0, totalSales: 0, cashPaid: 0, clickPaid: 0, totalDebt: 0,
+            oldDebtCollected: 0, _visited: new Set<string>(), allTimeSalesCount: 0, allTimeTotal: 0,
+          });
+        }
+        return wMap.get(id)!;
+      };
+
+      for (const s of allSales) {
+        const st = ensureW(String(s.worker_id || "local-owner"), String(s.worker_name || "Ishchi"));
+        st.allTimeSalesCount = Number(st.allTimeSalesCount) + 1;
+        st.allTimeTotal = roundMoney(Number(st.allTimeTotal) + roundMoney(s.total_sale));
+      }
+      for (const s of dateSales) {
+        const st = ensureW(String(s.worker_id || "local-owner"), String(s.worker_name || "Ishchi"));
+        st.salesCount = Number(st.salesCount) + 1;
+        st.totalSales = roundMoney(Number(st.totalSales) + roundMoney(s.total_sale));
+        st.totalDebt = roundMoney(Number(st.totalDebt) + roundMoney(s.remaining_debt));
+        if (s.customer_id) (st._visited as Set<string>).add(String(s.customer_id));
+      }
+      for (const p of datePayments) {
+        const st = ensureW(String(p.worker_id || "local-owner"), String(p.worker_name || "Ishchi"));
+        const amt = roundMoney(p.amount);
+        if (p.method === "click") st.clickPaid = roundMoney(Number(st.clickPaid) + amt);
+        else st.cashPaid = roundMoney(Number(st.cashPaid) + amt);
+        if (!p.sale_id) st.oldDebtCollected = roundMoney(Number(st.oldDebtCollected) + amt);
+        if (p.customer_id) (st._visited as Set<string>).add(String(p.customer_id));
+      }
+
+      const workers = Array.from(wMap.values()).map(({ _visited, ...rest }) => ({
+        ...rest,
+        customersVisited: (_visited as Set<string>).size,
+      }));
+      const scopedSales = filterWorker === "all" ? dateSales : dateSales.filter((s) => s.worker_id === filterWorker);
+      const scopedPayments = filterWorker === "all" ? datePayments : datePayments.filter((p) => p.worker_id === filterWorker);
+
+      const hourlyChart = Array.from({ length: 24 }, (_, hour) => ({
+        hour: `${String(hour).padStart(2, "0")}:00`,
+        total: 0,
+        count: 0,
+      }));
+      for (const s of scopedSales) {
+        const h = new Date(String(s.created_at)).getUTCHours();
+        if (hourlyChart[h]) {
+          hourlyChart[h].total = roundMoney(hourlyChart[h].total + roundMoney(s.total_sale));
+          hourlyChart[h].count += 1;
+        }
+      }
+
+      return json({
+        ok: true,
+        serverTime: new Date().toISOString(),
+        workers,
+        products: prodRes.results.map((p) => ({ ...p, pinned: Boolean(p.pinned), in_chart: Boolean(p.in_chart) })),
+        customers: custRes.results.map((c) => ({
+          ...c,
+          pinned: Boolean(c.pinned),
+          balance: custBalMap.get(String(c.id)) ?? 0,
+          visitedByWorkers: Array.from(visitedByCust.get(String(c.id)) ?? []),
         })),
+        sales: scopedSales,
+        payments: scopedPayments,
+        hourlyChart,
+      });
+    }
+
+    if (url.pathname === "/api/sync/catalog" && request.method === "GET") {
+      if (!(await verifyCode(env, code))) return json({ error: "Tarmoq paroli noto'g'ri" }, 401);
+      const [prodRes, custRes] = await Promise.all([
+        env.DB.prepare("SELECT * FROM sp_products WHERE deleted_at IS NULL ORDER BY COALESCE(sort_order, 999999) ASC").all(),
+        env.DB.prepare("SELECT * FROM sp_customers WHERE deleted_at IS NULL").all(),
+      ]);
+      return json({
+        ok: true,
+        serverTime: new Date().toISOString(),
         products: prodRes.results.map((p) => ({ ...p, pinned: Boolean(p.pinned), in_chart: Boolean(p.in_chart) })),
         customers: custRes.results.map((c) => ({ ...c, pinned: Boolean(c.pinned) })),
-        sales,
-        payments: payRes.results,
       });
     }
 

@@ -7,8 +7,8 @@
 
 import { getNativeBridge } from "./native-bridge";
 
-export const APP_VERSION_NAME = "2.5.0";
-export const APP_VERSION_CODE = 13;
+export const APP_VERSION_NAME = "2.5.1";
+export const APP_VERSION_CODE = 14;
 
 export interface OtaUpdateState {
   isNative: boolean;
@@ -29,7 +29,8 @@ export interface WebUpdateCheckResult {
 }
 
 const MANIFEST_URLS = [
-  "./ota-manifest.json",
+  `${import.meta.env.BASE_URL}ota-manifest.json`,
+  "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
   "https://muzaffarzed.github.io/savdopro/ota-manifest.json",
 ];
 

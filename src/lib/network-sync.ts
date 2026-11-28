@@ -206,7 +206,10 @@ export async function testNetworkServerConnection(cfg?: SyncNetworkConfig): Prom
   return {
     ok: true,
     message: `Server ulandi! (${health.salesCount ?? 0} ta sotuv, ${health.workersCount ?? 0} ta xodim)`,
-    lanUrls: Array.isArray(health.lanUrls) ? health.lanUrls : [],
+    lanUrls: [
+      ...(health.tunnelUrl ? [String(health.tunnelUrl)] : []),
+      ...(Array.isArray(health.lanUrls) ? health.lanUrls.map(String) : []),
+    ],
     details: health,
   };
 }
@@ -512,16 +515,31 @@ function buildOverviewFromRecords(params: {
     }
   }
 
-  // Compute canonical customer visitedByWorkers + balance when using RPC/local
+  // Compute canonical cross-worker customer balance & visitedByWorkers cleanly
   const custVisitedMap = new Map<string, Set<string>>();
+  const custBalanceMap = new Map<string, number>();
+  for (const c of params.rawCustomers) {
+    custBalanceMap.set(c.id, roundMoney(c.opening_balance ?? 0));
+  }
   for (const s of completedSales) {
     if (!s.customer_id) continue;
     if (!custVisitedMap.has(s.customer_id)) custVisitedMap.set(s.customer_id, new Set());
     custVisitedMap.get(s.customer_id)!.add(s.worker_name);
+    const prevBal = custBalanceMap.get(s.customer_id) ?? 0;
+    custBalanceMap.set(
+      s.customer_id,
+      roundMoney(prevBal + (Number(s.total_sale || 0) - Number(s.amount_paid || 0)))
+    );
+  }
+  for (const p of normalizedPayments) {
+    if (!p.customer_id || p.sale_id) continue;
+    const prevBal = custBalanceMap.get(p.customer_id) ?? 0;
+    custBalanceMap.set(p.customer_id, roundMoney(prevBal - Number(p.amount || 0)));
   }
 
   const customers = params.rawCustomers.map((c) => ({
     ...c,
+    balance: params.source === "local" ? c.balance : (custBalanceMap.get(c.id) ?? c.balance ?? 0),
     visitedByWorkers: Array.from(custVisitedMap.get(c.id) ?? []),
   }));
 

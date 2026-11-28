@@ -935,7 +935,7 @@ export function POSPage() {
                 type="button"
                 onClick={() => setCategory("all")}
                 className={cn(
-                  "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-all",
+                  "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors duration-150",
                   category === "all"
                     ? "border-primary/50 bg-primary/15 text-primary font-semibold"
                     : "border-border/60 bg-card/60 text-muted-foreground hover:text-foreground"
@@ -949,7 +949,7 @@ export function POSPage() {
                   type="button"
                   onClick={() => setCategory(c)}
                   className={cn(
-                    "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-all",
+                    "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors duration-150",
                     category === c
                       ? "border-primary/50 bg-primary/15 text-primary font-semibold"
                       : "border-border/60 bg-card/60 text-muted-foreground hover:text-foreground"
@@ -1613,11 +1613,32 @@ function CustomerSearch({
   onAddNew: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const selected = !value || value === "walkin" ? null : customers.find((c) => c.id === value) ?? null;
+
+  const visibleCustomers = useMemo(() => {
+    const q = query.trim();
+    const list = !q
+      ? customers
+      : customers.filter((c) => {
+          const matcher = createSearchMatcher(q);
+          return matcher(c.name) || matchPhone(c.phone, q);
+        });
+    return {
+      items: list.slice(0, 60),
+      totalMatched: list.length,
+    };
+  }, [customers, query]);
 
   return (
     <div className="flex items-center gap-1.5">
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setQuery("");
+        }}
+      >
         <PopoverTrigger asChild>
           <Button
             type="button"
@@ -1640,18 +1661,16 @@ function CustomerSearch({
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[300px] p-0" align="start">
-          <Command
-            filter={(val, q) => {
-              if (val === "__add_new__") return 1;
-              if (!q) return 1;
-              const c = customers.find((x) => x.id === val);
-              if (!c) return 0;
-              return createSearchMatcher(q)(c.name) || matchPhone(c.phone, q) ? 1 : 0;
-            }}
-          >
-            <CommandInput placeholder="Mijoz ismi yoki telefoni..." />
+          <Command shouldFilter={false}>
+            <CommandInput
+              placeholder="Mijoz ismi yoki telefoni..."
+              value={query}
+              onValueChange={setQuery}
+            />
             <CommandList>
-              <CommandEmpty>Mijoz topilmadi</CommandEmpty>
+              {visibleCustomers.items.length === 0 && (
+                <div className="py-4 text-center text-xs text-muted-foreground">Mijoz topilmadi</div>
+              )}
               <CommandGroup>
                 <CommandItem
                   value="__add_new__"
@@ -1664,7 +1683,7 @@ function CustomerSearch({
                   <UserPlus className="mr-2 h-3.5 w-3.5" />
                   <span>+ Yangi mijoz qo'shish</span>
                 </CommandItem>
-                {customers.map((c) => (
+                {visibleCustomers.items.map((c) => (
                   <CommandItem
                     key={c.id}
                     value={c.id}
@@ -1695,6 +1714,11 @@ function CustomerSearch({
                     </div>
                   </CommandItem>
                 ))}
+                {visibleCustomers.totalMatched > visibleCustomers.items.length && (
+                  <div className="px-3 py-1.5 text-[10px] text-muted-foreground text-center border-t">
+                    Yana {visibleCustomers.totalMatched - visibleCustomers.items.length} ta mijoz — qidiruvga yozing
+                  </div>
+                )}
               </CommandGroup>
             </CommandList>
           </Command>

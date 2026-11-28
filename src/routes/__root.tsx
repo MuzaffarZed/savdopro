@@ -45,9 +45,9 @@ export const Route = createRootRoute({
       { name: "application-name", content: "SavdoPro" },
     ],
     links: [
-      { rel: "manifest", href: "/manifest.json" },
-      { rel: "icon", type: "image/png", href: "/favicon.png" },
-      { rel: "apple-touch-icon", href: "/savdopro_logo.png" },
+      { rel: "manifest", href: `${import.meta.env.BASE_URL}manifest.json` },
+      { rel: "icon", type: "image/png", href: `${import.meta.env.BASE_URL}favicon.png` },
+      { rel: "apple-touch-icon", href: `${import.meta.env.BASE_URL}savdopro_logo.png` },
       {
         rel: "stylesheet",
         href: appCss,

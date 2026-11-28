@@ -209,7 +209,7 @@ export function BossMonitorPage() {
       const paid = r.naqd + r.click;
       r.qarz = Math.max(0, r.summa - paid);
       r.eskiTolov = Math.max(0, paid - r.summa);
-      r.eskiQarz = Math.max(0, r.hozirgiQarz - r.qarz + r.eskiTolov);
+      r.eskiQarz = r.hozirgiQarz - r.qarz + r.eskiTolov;
       r.workersLabel = Array.from(workerNamesByCust.get(r.customerId) ?? []).join(", ");
       return r;
     });
