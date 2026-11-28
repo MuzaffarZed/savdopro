@@ -1272,16 +1272,20 @@ export function POSPage() {
 
       {/* Mobile full-screen cart sheet */}
       <Sheet open={mobileCartOpen} onOpenChange={setMobileCartOpen}>
-        <SheetContent side="right" className="w-full sm:max-w-md p-0 overflow-y-auto">
+        <SheetContent
+          side="right"
+          className="w-full max-w-full sm:max-w-md p-0 overflow-y-auto overflow-x-hidden touch-pan-y"
+        >
           <SheetTitle className="sr-only">Savat</SheetTitle>
-          <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-card px-3 py-2">
-            <Button variant="ghost" size="sm" onClick={() => setMobileCartOpen(false)} className="h-7 px-2 text-xs">
+          <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-card px-3 py-2.5 safe-top">
+            <Button variant="ghost" size="sm" onClick={() => setMobileCartOpen(false)} className="h-8 px-2 text-xs">
               <ArrowLeft className="h-4 w-4 mr-1" /> Orqaga
             </Button>
             <span className="font-semibold text-sm">Savat · {cart.length} xil</span>
           </div>
-          <div className="p-2">
+          <div className="p-2.5 pb-8 safe-bottom min-w-0">
             <CartPanel
+              isMobileSheet
               cart={cart}
               customers={customers}
               customerId={customerId}
@@ -1824,6 +1828,7 @@ function CartPanel(props: {
   activeShift: unknown;
   lastCustomerOrder?: LocalSale | null;
   onLoadLastOrder?: () => void;
+  isMobileSheet?: boolean;
 }) {
   const {
     cart,
@@ -1858,6 +1863,7 @@ function CartPanel(props: {
     activeShift,
     lastCustomerOrder,
     onLoadLastOrder,
+    isMobileSheet = false,
   } = props;
 
   const previousDebt = selectedCustomer?.balance ?? 0;
@@ -1866,7 +1872,12 @@ function CartPanel(props: {
     : financials.remaining_debt;
 
   return (
-    <div className="rounded-xl border bg-card/90 p-2.5 space-y-2 shadow-sm">
+    <div
+      className={cn(
+        "min-w-0 space-y-2.5",
+        isMobileSheet ? "p-0" : "rounded-xl border bg-card/90 p-2.5 shadow-sm"
+      )}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <span className="font-semibold text-xs sm:text-sm">Savat ({cart.length})</span>
@@ -1910,8 +1921,13 @@ function CartPanel(props: {
         </button>
       )}
 
-      {/* Cart items */}
-      <div className="max-h-[260px] overflow-y-auto space-y-1.5 pr-0.5">
+      {/* Cart items: mobile expands freely so ALL items show cleanly without a cramped 260px box; desktop scrolls */}
+      <div
+        className={cn(
+          "space-y-1.5 min-w-0",
+          !isMobileSheet && "lg:max-h-[340px] lg:overflow-y-auto lg:pr-0.5"
+        )}
+      >
         {cart.length === 0 ? (
           <div className="py-6 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
             Chapdan mahsulot tanlang yoki tepadan &quot;+ Yangi&quot; bosing
