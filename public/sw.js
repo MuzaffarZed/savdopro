@@ -1,5 +1,5 @@
-// SavdoPro Service Worker v2.6.5 - Dasturchi: MuzaffarZed
-const CACHE_NAME = 'savdopro-v2.6.5';
+// SavdoPro Service Worker v2.6.6 - Dasturchi: MuzaffarZed
+const CACHE_NAME = 'savdopro-v2.6.6';
 const STATIC_ASSETS = [
   './',
   './manifest.json',

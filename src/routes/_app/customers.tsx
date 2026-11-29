@@ -147,6 +147,7 @@ function CustomersPage() {
   const [openingBalance, setOpeningBalance] = useState("");
   const [creditLimit, setCreditLimit] = useState("");
   const [search, setSearch] = useState("");
+  const [balanceFilter, setBalanceFilter] = useState<"all" | "debtors" | "credit" | "settled">("all");
   const [payOpen, setPayOpen] = useState(false);
   const [payCustomer, setPayCustomer] = useState<{
     id: string;
@@ -649,9 +650,15 @@ function CustomersPage() {
     setPayOpen(true);
   };
 
-  const filtered = (customers ?? []).filter(
-    (c) => smartSearchMatch(c.name, search) || matchPhone(c.phone, search),
-  );
+  const filtered = (customers ?? []).filter((c) => {
+    const matchesSearch = smartSearchMatch(c.name, search) || matchPhone(c.phone, search);
+    if (!matchesSearch) return false;
+    const bal = Number(c.balance || 0);
+    if (balanceFilter === "debtors") return bal > 0;
+    if (balanceFilter === "credit") return bal < 0;
+    if (balanceFilter === "settled") return bal === 0;
+    return true;
+  });
 
   // Inactive customers: no purchase in the last N days
   const [inactiveDays, setInactiveDays] = useState(10);
@@ -876,32 +883,70 @@ function CustomersPage() {
         {(() => {
           const all = customers ?? [];
           const debtors = all.filter((c) => Number(c.balance) > 0);
+          const creditors = all.filter((c) => Number(c.balance) < 0);
+          const settled = all.filter((c) => Number(c.balance) === 0);
           const totalDebt = debtors.reduce((s, c) => s + Number(c.balance), 0);
+          const totalCredit = creditors.reduce((s, c) => s + Math.abs(Number(c.balance)), 0);
           return (
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              <div className="relative overflow-hidden rounded-xl border border-blue-500/20 bg-card p-3 sm:p-4 shadow-sm">
-                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
-                  <Users className="h-3.5 w-3.5 text-blue-400" /> Jami mijoz
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3">
+                <div className="relative overflow-hidden rounded-xl border border-blue-500/20 bg-card p-3 sm:p-4 shadow-sm">
+                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
+                    <Users className="h-3.5 w-3.5 text-blue-400" /> Jami mijoz
+                  </div>
+                  <div className="mt-1.5 text-lg sm:text-2xl font-bold font-mono tabular-nums text-foreground">{all.length}</div>
                 </div>
-                <div className="mt-1.5 text-lg sm:text-2xl font-bold font-mono text-foreground">{all.length}</div>
+                <div className="relative overflow-hidden rounded-xl border border-amber-500/25 bg-card p-3 sm:p-4 shadow-sm">
+                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-amber-400/90 font-semibold">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-400" /> Qarzdorlar
+                  </div>
+                  <div className="mt-1.5 text-lg sm:text-2xl font-bold font-mono tabular-nums text-amber-400">
+                    {debtors.length}
+                  </div>
+                </div>
+                <div className="col-span-2 sm:col-span-1 relative overflow-hidden rounded-xl border border-rose-500/25 bg-card p-3 sm:p-4 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-rose-400/90 font-semibold">
+                      <Wallet className="h-3.5 w-3.5 text-rose-400" /> Jami nasiya
+                    </div>
+                    {creditors.length > 0 && (
+                      <span className="text-[10px] font-mono text-cyan-400">
+                        Haqdor: {fmtMoney(totalCredit)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 text-base sm:text-lg font-bold font-mono tabular-nums text-rose-400 break-words">
+                    {fmtMoney(totalDebt)}
+                  </div>
+                </div>
               </div>
-              <div className="relative overflow-hidden rounded-xl border border-amber-500/25 bg-card p-3 sm:p-4 shadow-sm">
-                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-amber-400/90 font-semibold">
-                  <AlertCircle className="h-3.5 w-3.5 text-amber-400" /> Qarzdorlar
-                </div>
-                <div className="mt-1.5 text-lg sm:text-2xl font-bold font-mono text-amber-400">
-                  {debtors.length}
-                </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "all" as const, label: `Hammasi (${all.length})` },
+                  { id: "debtors" as const, label: `Qarzdor (${debtors.length})` },
+                  { id: "credit" as const, label: `Haqdor (${creditors.length})` },
+                  { id: "settled" as const, label: `Qarzsiz (${settled.length})` },
+                ].map((f) => {
+                  const active = balanceFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setBalanceFilter(f.id)}
+                      className={cn(
+                        "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors active:scale-[0.97]",
+                        active
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/70 bg-card text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="relative overflow-hidden rounded-xl border border-rose-500/25 bg-card p-3 sm:p-4 shadow-sm">
-                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-rose-400/90 font-semibold">
-                  <Wallet className="h-3.5 w-3.5 text-rose-400" /> Jami nasiya
-                </div>
-                <div className="mt-1.5 text-sm sm:text-lg font-bold font-mono text-rose-400 truncate">
-                  {fmtMoney(totalDebt)}
-                </div>
-              </div>
-            </div>
+            </>
           );
         })()}
 
@@ -925,9 +970,9 @@ function CustomersPage() {
           </Button>
         </div>
 
-        {/* Fast opaque card grid (mobile + tablet — 60fps scroll without backdrop-blur lag) */}
-        <div className="grid sm:hidden gap-2.5">
-          {filtered.map((c) => {
+        {/* Distinct 2-row mobile customer cards — full readable name, full debt strip, isolated card shell */}
+        <div className="grid sm:hidden gap-3 pb-24">
+          {filtered.map((c, idx) => {
             const bal = Number(c.balance);
             const limit = Number(c.credit_limit ?? 0);
             const isOverLimit = limit > 0 && bal > limit;
@@ -943,143 +988,196 @@ function CustomersPage() {
             const phoneDigits = c.phone ? c.phone.replace(/[^0-9]/g, "") : "";
 
             return (
-              <button
+              <div
                 key={c.id}
-                onClick={() => setQuickId(c.id)}
                 className={cn(
-                  "group relative text-left rounded-xl border p-3.5 active:scale-[0.99] transition-colors duration-150 overflow-hidden",
-                  "bg-card border-border/60 hover:border-primary/40",
-                  bal > 0 && (isOverLimit ? "border-rose-500/40" : "border-amber-500/30"),
+                  "relative rounded-2xl border-[1.5px] bg-card shadow-sm overflow-hidden transition-colors duration-150",
+                  bal > 0
+                    ? isOverLimit
+                      ? "border-rose-500/50"
+                      : "border-amber-500/40"
+                    : bal < 0
+                      ? "border-cyan-500/40"
+                      : "border-border/80",
                 )}
               >
-                {bal > 0 && (
+                {/* Strong left semantic indicator bar */}
+                <div
+                  className={cn(
+                    "absolute top-0 left-0 bottom-0 w-1.5",
+                    bal > 0
+                      ? isOverLimit
+                        ? "bg-rose-500"
+                        : "bg-amber-400"
+                      : bal < 0
+                        ? "bg-cyan-400"
+                        : "bg-slate-600/60",
+                  )}
+                />
+
+                {/* Clickable customer body: full name + phone + dedicated full balance panel */}
+                <button
+                  type="button"
+                  onClick={() => setQuickId(c.id)}
+                  className="w-full text-left pl-4 pr-3 pt-3 pb-2.5 active:bg-accent/30 transition-colors"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div
+                      className={cn(
+                        "shrink-0 flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold font-mono",
+                        bal > 0
+                          ? isOverLimit
+                            ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
+                            : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                          : bal < 0
+                            ? "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
+                            : "bg-muted/70 text-muted-foreground border border-border/50",
+                      )}
+                    >
+                      {initials}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-[15px] font-bold leading-snug text-foreground break-words">
+                          <span className="text-[11px] font-mono text-muted-foreground mr-1.5">#{idx + 1}</span>
+                          {c.name}
+                        </div>
+                        <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+                      </div>
+                      {c.phone && (
+                        <div className="mt-0.5 text-xs text-muted-foreground font-mono">
+                          {c.phone}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Dedicated Balance & Status panel — never overlaps buttons or cuts off sums */}
                   <div
                     className={cn(
-                      "absolute top-0 right-0 h-full w-1",
-                      isOverLimit ? "bg-rose-500" : "bg-gradient-to-b from-amber-500/70 to-amber-500/20",
-                    )}
-                  />
-                )}
-                <div className="flex items-center gap-3">
-                  <div
-                    className={cn(
-                      "shrink-0 flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold font-mono transition-transform group-hover:scale-105",
+                      "mt-2.5 rounded-xl border px-3 py-2 flex items-center justify-between gap-2",
                       bal > 0
                         ? isOverLimit
-                          ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
-                          : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                          ? "bg-rose-500/10 border-rose-500/30"
+                          : "bg-amber-500/10 border-amber-500/25"
                         : bal < 0
-                          ? "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
-                          : "bg-muted/70 text-muted-foreground border border-border/50",
+                          ? "bg-cyan-500/10 border-cyan-500/25"
+                          : "bg-muted/40 border-border/50",
                     )}
                   >
-                    {initials}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-sm font-semibold truncate text-foreground group-hover:text-primary transition-colors">
-                        {c.name}
+                    <div className="min-w-0 space-y-1">
+                      <div>
+                        {bal === 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-background/70 text-muted-foreground border border-border/60">
+                            <span className="h-1.5 w-1.5 rounded-full bg-slate-400" /> Qarzsiz
+                          </span>
+                        ) : bal > 0 ? (
+                          isOverLimit ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-400" /> Limitdan oshgan
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> Nasiyada
+                            </span>
+                          )
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+                            Haqdor (Avans)
+                          </span>
+                        )}
+                      </div>
+                      {last && (
+                        <div className="text-[11px] text-muted-foreground flex items-center gap-1 font-mono">
+                          <ShoppingCart className="h-3 w-3 shrink-0" />
+                          <span>Oxirgi: {last.sale_items?.length ?? 0} ta · {fmtMoney(last.total_sale)}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px] uppercase tracking-wide text-muted-foreground font-medium">
+                        {bal > 0 ? "Qarzi" : bal < 0 ? "Avansi" : "Balans"}
                       </div>
                       <div
                         className={cn(
-                          "text-sm font-mono font-bold tabular-nums shrink-0",
+                          "text-[15px] font-mono font-extrabold tabular-nums whitespace-nowrap",
                           bal > 0
                             ? isOverLimit
                               ? "text-rose-400"
                               : "text-amber-400"
                             : bal < 0
                               ? "text-cyan-400"
-                              : "text-muted-foreground",
+                              : "text-foreground/80",
                         )}
                       >
                         {fmtMoney(Math.abs(bal))}
                       </div>
                     </div>
-
-                    {/* Sub row with status badge and phone */}
-                    <div className="flex items-center justify-between gap-2 mt-1.5">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {bal === 0 ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-muted/60 text-muted-foreground border border-border/50">
-                            <span className="h-1.5 w-1.5 rounded-full bg-slate-400" /> Qarzsiz
-                          </span>
-                        ) : bal > 0 ? (
-                          isOverLimit ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30 animate-pulse">
-                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" /> Limitdan oshgan
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/25">
-                              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> Nasiyada
-                            </span>
-                          )
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/25">
-                            Haqdor
-                          </span>
-                        )}
-
-                        {c.phone ? (
-                          <span className="text-[11px] text-muted-foreground font-mono hidden xs:inline truncate">
-                            {c.phone}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {last && (
-                        <div className="text-[10px] text-muted-foreground shrink-0 flex items-center gap-1">
-                          <ShoppingCart className="h-2.5 w-2.5" />
-                          {last.sale_items?.length ?? 0} ta · {fmtMoney(last.total_sale)}
-                        </div>
-                      )}
-                    </div>
                   </div>
+                </button>
 
-                  {/* Quick action buttons */}
-                  <div className="shrink-0 flex items-center gap-1">
+                {/* Separate bottom action row — clean touch targets, zero overlap */}
+                <div className="pl-4 pr-3 py-2 border-t border-border/60 bg-muted/25 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void updateLocalCustomer(c.id, { pinned: !c.pinned }).then(() => qc.invalidateQueries());
-                      }}
+                      type="button"
+                      onClick={() => void updateLocalCustomer(c.id, { pinned: !c.pinned }).then(() => qc.invalidateQueries())}
                       className={cn(
-                        "inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors",
+                        "inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors active:scale-95",
                         c.pinned
                           ? "border-amber-500/40 bg-amber-500/15 text-amber-400"
-                          : "border-border/60 bg-background/50 text-muted-foreground"
+                          : "border-border/70 bg-background/70 text-muted-foreground"
                       )}
+                      aria-label={c.pinned ? "Sevimlidan olish" : "Tepaga qotirish"}
                       title={c.pinned ? "Sevimlidan olish" : "Tepaga qotirish ⭐"}
                     >
-                      <Star className={cn("h-3.5 w-3.5", c.pinned && "fill-amber-400")} />
+                      <Star className={cn("h-4 w-4", c.pinned && "fill-amber-400")} />
                     </button>
+                    {c.phone && (
+                      <a
+                        href={`tel:${c.phone.replace(/[^+\d]/g, "")}`}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition-colors active:scale-95"
+                        aria-label="Qo'ng'iroq"
+                        title="Qo'ng'iroq qilish"
+                      >
+                        <Phone className="h-4 w-4" />
+                      </a>
+                    )}
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLinkCustomer({ id: c.id, name: c.name, phone: c.phone });
-                      }}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 transition-colors"
+                      type="button"
+                      onClick={() => setLinkCustomer({ id: c.id, name: c.name, phone: c.phone })}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400 transition-colors active:scale-95"
+                      aria-label="Telegram botga ulash"
                       title="Telegram botga ulash"
                     >
-                      <Send className="h-3.5 w-3.5" />
+                      <Send className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openPayFor(c);
-                      }}
-                      className="inline-flex h-8 px-2.5 items-center justify-center rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-semibold shadow-sm transition-colors"
+                      type="button"
+                      onClick={() => setAktSverkaCustomer(c)}
+                      className="inline-flex h-9 px-2.5 items-center justify-center gap-1 rounded-xl border border-border/70 bg-background/70 text-xs font-medium text-foreground/85 transition-colors active:scale-95"
+                      title="Akt sverka"
                     >
-                      <Wallet className="h-3 w-3 mr-1" /> To'lov
+                      <FileText className="h-3.5 w-3.5 text-primary" />
+                      <span>Akt</span>
                     </button>
-                    <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openPayFor(c)}
+                    className="inline-flex h-9 px-3.5 items-center justify-center rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-sm transition-colors active:scale-95 shrink-0"
+                  >
+                    <Wallet className="h-3.5 w-3.5 mr-1.5" /> To'lov
+                  </button>
                 </div>
-              </button>
+              </div>
             );
           })}
           {filtered.length === 0 && (
             <div className="rounded-xl border border-border/60 bg-card/60 p-10 text-center text-sm text-muted-foreground">
-              Mijozlar yo'q
+              {balanceFilter === "all" && !search ? "Mijozlar yo'q" : "Bu filtr bo'yicha mijoz topilmadi"}
             </div>
           )}
         </div>
@@ -1114,7 +1212,7 @@ function CustomersPage() {
                           <div className="h-7 w-7 rounded-lg bg-accent/60 flex items-center justify-center text-muted-foreground">
                             <User className="h-3.5 w-3.5" />
                           </div>
-                          <span className="truncate font-semibold">{c.name}</span>
+                          <span className="font-semibold break-words leading-snug">{c.name}</span>
                           <ChevronRight className="h-3 w-3 text-muted-foreground" />
                         </button>
                       </td>
