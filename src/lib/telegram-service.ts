@@ -246,18 +246,16 @@ export async function createCustomerDeepLink(
   };
   saveLocalLinks(local);
 
-  // Supabase saqlashga urinish
-  try {
-    await supabase.from("customer_telegram_links" as never).upsert({
+  // Supabase saqlashni fonda bajaramiz (UI ni bloklamasligi uchun)
+  void Promise.resolve(
+    supabase.from("customer_telegram_links" as never).upsert({
       customer_id: customerId,
       token_hash: tokenHash,
       token_expires_at: expiresAt,
       link_status: existing?.linkStatus === "linked" ? "linked" : "not_linked",
       updated_at: new Date().toISOString(),
-    } as never);
-  } catch {
-    // remote table mavjud bo'lmasa lokalda qoladi
-  }
+    } as never)
+  ).catch(() => {});
 
   const deepLink = `https://t.me/${rawBotUser}?start=link_${rawToken}`;
   const qrDataUrl = await QRCode.toDataURL(deepLink, {
@@ -285,14 +283,16 @@ export async function getCustomerTelegramLink(customerId: string): Promise<Custo
   const localData = local[customerId];
 
   try {
-    const { data, error } = await supabase
+    const queryPromise = supabase
       .from("customer_telegram_links" as never)
       .select("*")
       .eq("customer_id", customerId)
       .maybeSingle();
+    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
+    const result = await Promise.race([queryPromise, timeoutPromise]);
 
-    if (!error && data) {
-      const row = data as {
+    if (result && !result.error && result.data) {
+      const row = result.data as {
         customer_id: string;
         telegram_chat_id: number | null;
         telegram_username: string | null;
@@ -747,6 +747,43 @@ let isPollingActive = false;
 /**
  * Telegram Bot yangilanishlarini (getUpdates) so'rab olish va avtomatik javob berish
  */
+export async function verifyTelegramBotToken(botToken: string): Promise<{
+  ok: boolean;
+  username?: string;
+  firstName?: string;
+  error?: string;
+}> {
+  const token = botToken.trim();
+  if (!token || !token.includes(":")) {
+    return { ok: false, error: "Bot token formati noto'g'ri (masalan: 123456:ABC...)" };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+    const data = (await res.json()) as {
+      ok: boolean;
+      result?: { username?: string; first_name?: string };
+      description?: string;
+    };
+    if (!res.ok || !data.ok || !data.result) {
+      return { ok: false, error: data.description || "Bot token yaroqsiz" };
+    }
+    // Agar oldin webhook o'rnatilgan bo'lsa getUpdates ishlashi uchun webhookni o'chiramiz
+    try {
+      await fetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`);
+    } catch {}
+    return {
+      ok: true,
+      username: data.result.username || "",
+      firstName: data.result.first_name || "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Telegram API ga ulanib bo'lmadi",
+    };
+  }
+}
+
 export async function pollTelegramBotUpdates(): Promise<{
   processed: number;
   boundCustomerIds: string[];
@@ -769,7 +806,12 @@ export async function pollTelegramBotUpdates(): Promise<{
     const offset = lastUpdateId > 0 ? lastUpdateId + 1 : 0;
     const url = `https://api.telegram.org/bot${settings.botToken.trim()}/getUpdates?offset=${offset}&limit=20&timeout=1`;
 
-    const res = await fetch(url);
+    let res = await fetch(url);
+    if (res.status === 409) {
+      // Webhook faol bo'lsa uni o'chirib qayta urinib ko'ramiz
+      await fetch(`https://api.telegram.org/bot${settings.botToken.trim()}/deleteWebhook?drop_pending_updates=false`);
+      res = await fetch(url);
+    }
     if (!res.ok) {
       isPollingActive = false;
       return { processed: 0, boundCustomerIds: [] };

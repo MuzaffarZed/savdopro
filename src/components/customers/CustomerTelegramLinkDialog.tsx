@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Send,
-  QrCode,
   Copy,
   Check,
   Unlink,
@@ -19,13 +18,18 @@ import {
   AlertCircle,
   Loader2,
   Radio,
+  Settings,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Link } from "@tanstack/react-router";
 import {
   createCustomerDeepLink,
   getCustomerTelegramLink,
   disconnectCustomerTelegram,
   pollTelegramBotUpdates,
+  verifyTelegramBotToken,
+  saveTelegramSettings,
   type CustomerTelegramLink,
   type GeneratedDeepLinkResult,
   loadTelegramSettings,
@@ -53,9 +57,22 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
   const [copied, setCopied] = useState(false);
   const [linkInfo, setLinkInfo] = useState<CustomerTelegramLink | null>(null);
   const [generated, setGenerated] = useState<GeneratedDeepLinkResult | null>(null);
+  const [botConfigured, setBotConfigured] = useState(true);
+  const [quickToken, setQuickToken] = useState("");
+  const [savingToken, setSavingToken] = useState(false);
 
   const loadStatus = async () => {
     if (!customer?.id) return;
+    // Bot token tekshiruvi
+    const cfg = loadTelegramSettings();
+    const hasBotToken = !!(cfg.botToken && cfg.botToken.trim().length > 10);
+    setBotConfigured(hasBotToken);
+    if (!hasBotToken) {
+      setLinkInfo({ customerId: customer.id, linkStatus: "not_linked" });
+      setGenerated(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const info = await getCustomerTelegramLink(customer.id);
@@ -80,6 +97,7 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
       setGenerated(null);
       setLinkInfo(null);
       setCopied(false);
+      setBotConfigured(true);
     }
   }, [open, customer?.id]);
 
@@ -121,19 +139,93 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
     };
   }, [open, customer?.id, onLinkUpdated]);
 
+  const copyViaTextarea = (text: string): boolean => {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const handleCopy = () => {
     if (!generated?.deepLink) return;
-    void navigator.clipboard.writeText(generated.deepLink);
-    setCopied(true);
-    toast.success("Havola nusxalandi!");
-    setTimeout(() => setCopied(false), 2000);
+    const text = generated.deepLink;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopied(true);
+        toast.success("Havola nusxalandi!");
+        setTimeout(() => setCopied(false), 2000);
+      }).catch(() => {
+        if (copyViaTextarea(text)) {
+          setCopied(true);
+          toast.success("Havola nusxalandi!");
+          setTimeout(() => setCopied(false), 2000);
+        } else {
+          toast.info("Havola tanlangan — nusxalash uchun uzun bosib turing");
+        }
+      });
+      return;
+    }
+    if (copyViaTextarea(text)) {
+      setCopied(true);
+      toast.success("Havola nusxalandi!");
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      toast.info("Havola tanlangan — nusxalash uchun uzun bosib turing");
+    }
   };
 
   const handleShareTelegram = () => {
     if (!generated?.deepLink || !customer) return;
     const settings = loadTelegramSettings();
     const shareText = `Hurmatli ${customer.name}, ${settings.businessName || "do'konimiz"}dan xarid cheklari va hisob-kitoblarni shaxsiy lichkangizda olish uchun botimizga kiring:\n${generated.deepLink}`;
-    window.open(`https://t.me/share/url?url=${encodeURIComponent(generated.deepLink)}&text=${encodeURIComponent(shareText)}`, "_blank");
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(generated.deepLink)}&text=${encodeURIComponent(shareText)}`;
+    // <a> click Android WebView'dagi shouldOverrideUrlLoading orqali to'g'ridan-to'g'ri Telegram'ni ochadi
+    const a = document.createElement("a");
+    a.href = shareUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleQuickSaveToken = async () => {
+    const token = quickToken.trim();
+    if (!token) {
+      toast.error("BotFather tokenini kiriting");
+      return;
+    }
+    setSavingToken(true);
+    try {
+      const check = await verifyTelegramBotToken(token);
+      if (!check.ok) {
+        toast.error(check.error || "Bot tokeni yaroqsiz");
+        return;
+      }
+      const saved = saveTelegramSettings({
+        botToken: token,
+        botUsername: check.username || "SavdoProBot",
+      });
+      toast.success(`Bot ulandi: @${saved.botUsername}`);
+      setQuickToken("");
+      await loadStatus();
+    } catch {
+      toast.error("Botni ulashda xatolik yuz berdi");
+    } finally {
+      setSavingToken(false);
+    }
   };
 
   const handleDisconnect = async () => {
@@ -173,8 +265,8 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md p-5 bg-card text-foreground border-border/80 shadow-2xl">
-        <DialogHeader className="space-y-1">
-          <div className="flex items-center justify-between">
+        <DialogHeader className="space-y-1 pr-7">
+          <div className="flex items-center justify-between gap-2">
             <DialogTitle className="text-base font-semibold flex items-center gap-2">
               <div className="h-7 w-7 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
                 <Send className="h-3.5 w-3.5" />
@@ -208,6 +300,56 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
           <div className="py-12 flex flex-col items-center justify-center gap-2 text-muted-foreground">
             <Loader2 className="h-6 w-6 animate-spin text-sky-400" />
             <span className="text-xs">Ulanish holati tekshirilmoqda...</span>
+          </div>
+        ) : !botConfigured ? (
+          /* ═══ BOT SOZLANMAGAN HOLAT — TEZKOR ULASH ═══ */
+          <div className="space-y-3.5 py-2">
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <div className="font-semibold text-amber-300">Telegram Bot ulanmagan</div>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Mijozlarni QR-kod orqali ulash va chek yuborish uchun avval <a href="https://t.me/BotFather" target="_blank" rel="noreferrer" className="text-sky-400 underline">@BotFather</a> dan olgan tokeningizni kiriting.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2 pt-1">
+                <input
+                  type="text"
+                  value={quickToken}
+                  onChange={(e) => setQuickToken(e.target.value)}
+                  placeholder="Masalan: 7123456789:AAH..."
+                  className="w-full h-9 rounded-lg border border-border/80 bg-background/80 px-3 text-xs font-mono text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-sky-500"
+                />
+                <Button
+                  className="w-full h-9 text-xs bg-sky-500 hover:bg-sky-600 text-white font-medium"
+                  onClick={handleQuickSaveToken}
+                  disabled={savingToken || !quickToken.trim()}
+                >
+                  {savingToken ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                      Tekshirilmoqda...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-3.5 w-3.5 mr-1.5" />
+                      Botni ulash va QR yaratish
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+            <Link
+              to="/telegram-notifications"
+              onClick={() => onOpenChange(false)}
+              className="flex w-full items-center justify-center gap-2 h-8 rounded-lg border border-border/70 bg-muted/30 text-muted-foreground text-[11px] font-medium hover:text-foreground hover:bg-muted/60 transition-colors"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              To'liq Telegram Sozlamalarini Ochish
+              <ExternalLink className="h-3 w-3 opacity-60" />
+            </Link>
           </div>
         ) : isLinked ? (
           <div className="space-y-4 py-2">
@@ -288,7 +430,8 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
                 <input
                   readOnly
                   value={generated?.deepLink || ""}
-                  className="flex-1 bg-muted/40 border border-border/70 rounded-lg px-2.5 py-1.5 text-xs font-mono text-muted-foreground truncate select-all focus:outline-none focus:border-sky-500"
+                  onClick={(e) => (e.target as HTMLInputElement).select()}
+                  className="flex-1 bg-muted/40 border border-border/70 rounded-lg px-2.5 py-1.5 text-xs font-mono text-muted-foreground truncate select-all focus:outline-none focus:border-sky-500 cursor-text"
                 />
                 <Button size="sm" variant="outline" className="h-8 text-xs shrink-0" onClick={handleCopy}>
                   {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}

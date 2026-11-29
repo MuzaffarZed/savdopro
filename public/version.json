@@ -1,10 +1,10 @@
 {
   "versionCode": 22,
-  "versionName": "2.6.6",
+  "versionName": "2.6.7",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.0 — Kalkulyator, Astatka va Soat 02:00 Grafik:\n- Sotuvda aniq Summa nazorati: Jami summa, Kiritilgan summa, Yana pul yetmayapti va Ortiqcha/Eski qarz\n- Zamonaviy Kalkulyator (qator va to'lov ichida + - * /, +50k/+100k/+500k, O'tgan zakazni takrorlash)\n- Qo'lda Astatka kiritish (Astatka bo'limi, Mahsulotlar va Narxnoma jadvalida)\n- Har kecha soat 02:00 da yangilanib toza kungi grafikaga o'tish\n- Ishchilararo mijoz qarzi balansi avtomatik sinxronizatsiyasi",
+  "releaseNotes": "SavdoPro v2.6.7 — Telegram Bot to'liq integratsiya va tezkor ulash:\n- Telegram Botga Ulash: inline tezkor token kiritish, @BotFather yo'riqnoma va avtomatik @username aniqlash\n- Fonda doimiy Telegram bot polling (mijoz /start va /balans buyruqlariga darhol javob)\n- Android WebView'da havolani nusxalash va Telegramda ulashish tugmalari 100% ishlaydi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

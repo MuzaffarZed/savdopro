@@ -42,6 +42,7 @@ import {
   applyWebBrowserReload,
   checkForFastUpdateNow,
 } from "@/lib/ota-client";
+import { startTelegramBotAutoPolling } from "@/lib/telegram-service";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_app")({
@@ -96,9 +97,11 @@ function AppLayout() {
       setOtaReadyVer(custom.detail?.otaVersion || "yangi");
     };
     window.addEventListener("savdopro:ota-ready", onOtaReady);
+    const stopTgPolling = startTelegramBotAutoPolling(4000);
     return () => {
       unsubDb();
       unsubSync();
+      stopTgPolling();
       window.removeEventListener("savdopro:ota-ready", onOtaReady);
     };
   }, [qc]);

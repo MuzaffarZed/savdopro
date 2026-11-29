@@ -57,6 +57,7 @@ import {
   getCustomerTelegramLink,
   disconnectCustomerTelegram,
   pollTelegramBotUpdates,
+  verifyTelegramBotToken,
   type TelegramBotSettings,
   type TelegramOutboxMessage,
   type CustomerTelegramLink,
@@ -164,7 +165,26 @@ function TelegramNotificationsPage() {
   }, [outboxList, filterType, filterStatus, searchTerm]);
 
   // Save settings handler
-  const handleSaveSettings = () => {
+  const handleSaveSettings = async () => {
+    const token = settings.botToken.trim();
+    if (token) {
+      toast.loading("Bot tokeni tekshirilmoqda...", { id: "tg-verify" });
+      const check = await verifyTelegramBotToken(token);
+      if (!check.ok) {
+        toast.error(check.error || "Bot tokeni noto'g'ri", { id: "tg-verify" });
+        return;
+      }
+      const nextSettings: TelegramBotSettings = {
+        ...settings,
+        botToken: token,
+        botUsername: check.username || settings.botUsername.replace("@", "").trim() || "SavdoProBot",
+      };
+      const saved = saveTelegramSettings(nextSettings);
+      setSettings(saved);
+      toast.success(`Bot ulandi: @${saved.botUsername}`, { id: "tg-verify" });
+      void pollTelegramBotUpdates();
+      return;
+    }
     const saved = saveTelegramSettings(settings);
     setSettings(saved);
     toast.success("Telegram sozlamalari saqlandi");
