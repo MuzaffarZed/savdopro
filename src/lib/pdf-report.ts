@@ -59,6 +59,8 @@ export function normalizePdfText(val: unknown): string {
     .replace(/[\u00A0\u202F]/g, " ")
     .replace(/[‘’`ʼʻ]/g, "'")
     .replace(/[“”«»]/g, '"')
+    .replace(/[ğĞ]/g, (m) => (m === "ğ" ? "g'" : "G'"))
+    .replace(/[şŞ]/g, (m) => (m === "ş" ? "sh" : "Sh"))
     .replace(/[–—]/g, "-")
     .replace(/\u2026/g, "...");
 }
@@ -511,6 +513,41 @@ export function buildPdfDocument(opts: PdfReportOptions) {
   return doc;
 }
 
+export async function exportPdfReport(opts: PdfReportOptions) {
+  const doc = buildPdfDocument(opts);
+  const blob = doc.output("blob");
+
+  if (opts.dryRun) {
+    return { doc, blob, pageCount: doc.getNumberOfPages() };
+  }
+
+  if (isAndroidNativeApp()) {
+    const ok = await saveExportBlob(blob, opts.filename, "application/pdf");
+    if (!ok) throw new Error("PDF faylini saqlab bo'lmadi");
+    return { doc, blob, pageCount: doc.getNumberOfPages() };
+  }
+
+  doc.save(opts.filename);
+
+  if (opts.openAfter === false) return { doc, blob, pageCount: doc.getNumberOfPages() };
+
+  try {
+    const blobUrl = URL.createObjectURL(blob);
+    const win = window.open(blobUrl, "_blank");
+    if (!win || win.closed || typeof win.closed === "undefined") {
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.click();
+    }
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  } catch {
+    // Silent — file is already saved
+  }
+  return { doc, blob, pageCount: doc.getNumberOfPages() };
+}
+
 export function generatePdfReport(opts: PdfReportOptions) {
   const doc = buildPdfDocument(opts);
   const blob = doc.output("blob");
@@ -520,7 +557,9 @@ export function generatePdfReport(opts: PdfReportOptions) {
   }
 
   if (isAndroidNativeApp()) {
-    void saveExportBlob(blob, opts.filename, "application/pdf");
+    void saveExportBlob(blob, opts.filename, "application/pdf").catch(() => {
+      // Surface through async exportPdfReport callers
+    });
     return { doc, blob, pageCount: doc.getNumberOfPages() };
   }
 

@@ -320,7 +320,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: "savdopro-sync",
-      version: "2.6.4",
+      version: "2.6.5",
       workersCount: Object.keys(db.workers).length,
       salesCount: Object.values(db.sales).filter((s) => s.status !== "rolled_back").length,
       customersCount: Object.values(db.customers).filter((c) => !c.deleted_at).length,

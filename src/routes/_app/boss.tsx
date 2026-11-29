@@ -37,7 +37,7 @@ import { useBusinessDayRollover } from "@/lib/use-business-day";
 import { roundQty } from "@/lib/accounting";
 import { compareProductsOrder } from "@/lib/local-db";
 import { fetchNetworkOverview, pushLocalChangesToNetwork } from "@/lib/network-sync";
-import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/boss")({
@@ -235,7 +235,7 @@ export function BossMonitorPage() {
     [workers]
   );
 
-  const exportBossPdf = () => {
+  const exportBossPdf = async () => {
     if (matrixData.rows.length === 0) {
       toast.info("PDF uchun ushbu bo'limda hali sotuv yo'q");
       return;
@@ -293,15 +293,20 @@ export function BossMonitorPage() {
 
     const titleScope = selectedWorker ? `Ishchi: ${selectedWorker.workerName}` : "Barcha ishchilar";
     const dateLabel = date === "all" ? "Barcha vaqt" : date;
-    generatePdfReport({
-      title: `Boshliq Nazorati — ${titleScope}`,
-      subtitle: `${dateLabel} · ${sales.length} ta chek · ${totals.visitedCustomers} ta mijoz`,
-      columns: cols,
-      rows: [...pdfRows, totalObj],
-      filename: `Boshliq_${selectedWorker ? selectedWorker.workerName : "Umumiy"}_${dateLabel}.pdf`,
-      orientation: "landscape",
-      layout: "ledger",
-    });
+    try {
+      await exportPdfReport({
+        title: `Boshliq Nazorati — ${titleScope}`,
+        subtitle: `${dateLabel} · ${sales.length} ta chek · ${totals.visitedCustomers} ta mijoz`,
+        columns: cols,
+        rows: [...pdfRows, totalObj],
+        filename: `Boshliq_${selectedWorker ? selectedWorker.workerName : "Umumiy"}_${dateLabel}.pdf`,
+        orientation: "landscape",
+        layout: "ledger",
+      });
+      toast.success("PDF saqlandi");
+    } catch (err) {
+      toast.error((err as Error).message || "PDF eksportda xatolik");
+    }
   };
 
   return (

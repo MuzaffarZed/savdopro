@@ -10,8 +10,12 @@ export function toCSV(rows: Array<Record<string, unknown>>, headers?: string[]):
   return [cols.join(","), ...rows.map((r) => cols.map((c) => escape(r[c])).join(","))].join("\n");
 }
 
-export function downloadCSV(filename: string, rows: Array<Record<string, unknown>>, headers?: string[]) {
+export async function downloadCSV(filename: string, rows: Array<Record<string, unknown>>, headers?: string[]): Promise<boolean> {
   const csv = toCSV(rows, headers);
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
-  void saveExportBlob(blob, filename, "text/csv");
+  const ok = await saveExportBlob(blob, filename, "text/csv");
+  if (!ok) {
+    throw new Error("CSV faylini saqlab bo'lmadi");
+  }
+  return true;
 }

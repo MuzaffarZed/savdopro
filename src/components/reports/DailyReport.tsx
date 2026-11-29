@@ -1,16 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Building2, Download, FileText, Filter, Printer } from "lucide-react";
+import { Building2, Download, FileText, Filter, Loader2, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -33,7 +25,7 @@ import {
   listLocalProducts,
   listLocalSales,
 } from "@/lib/local-db";
-import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { printHtmlDocument } from "@/lib/native-bridge";
 import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
 import { cn } from "@/lib/utils";
@@ -51,6 +43,8 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
   const currentBusinessDay = useBusinessDayRollover(date, setDate);
   const [branchId, setBranchId] = useState<string>("all");
   const [colScope, setColScope] = useState<ColumnScope>("sold");
+  const [exportingFormat, setExportingFormat] = useState<"pdf" | "csv" | "print" | null>(null);
+  const exportNowRef = useRef<(format: "pdf" | "csv" | "print") => Promise<void>>(async () => {});
 
   const [fromMs, toMs] = useMemo(() => dayBoundsMs(date), [date]);
 
@@ -348,6 +342,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
     val.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
   const exportNow = async (format: "pdf" | "csv" | "print") => {
+    setExportingFormat(format);
     try {
       if (!rows.length) {
         toast.warning("Bu kunda ma'lumot yo'q");
@@ -428,7 +423,7 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
         if (ok) toast.success("Chop etish oynasi ochildi");
         else toast.error("Chop etish oynasini ochib bo'lmadi");
       } else {
-        await generatePdfReport({
+        await exportPdfReport({
           title: "Kunlik hisobot",
           subtitle: `${date} · ${branchLabel} · ${rows.length} ta mijoz`,
           columns: cols,
@@ -457,8 +452,22 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
       }
     } catch (err) {
       toast.error((err as Error).message || "Eksport xatosi");
+    } finally {
+      setExportingFormat(null);
     }
   };
+
+  exportNowRef.current = exportNow;
+  useEffect(() => {
+    const onExternalExport = (ev: Event) => {
+      const fmt = (ev as CustomEvent<{ format?: "pdf" | "csv" | "print" }>).detail?.format;
+      if (fmt) {
+        void exportNowRef.current(fmt);
+      }
+    };
+    window.addEventListener("savdopro:daily-export", onExternalExport);
+    return () => window.removeEventListener("savdopro:daily-export", onExternalExport);
+  }, []);
 
   const kpis = [
     { label: "Jami sotuv", value: totals.summa, tone: "primary" as const },
@@ -481,28 +490,36 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
               {date} · {branchLabel} · {rows.length} ta mijoz · Ish kuni: 02:00 — 02:00
             </div>
           </div>
-          <div className="shrink-0">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="outline" className="gap-1.5">
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Eksport</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuLabel className="text-[11px]">Eksport</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => void exportNow("pdf")}>
-                  <FileText className="h-4 w-4 mr-2" /> PDF (Katakli varaq)
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void exportNow("print")}>
-                  <Printer className="h-4 w-4 mr-2" /> Chop etish (Print)
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void exportNow("csv")}>
-                  <Download className="h-4 w-4 mr-2" /> CSV jadval
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            <Button
+              size="sm"
+              disabled={exportingFormat !== null}
+              onClick={() => void exportNow("pdf")}
+              className="gap-1.5 h-8 px-2.5 text-xs"
+            >
+              {exportingFormat === "pdf" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
+              <span>PDF (Katakli)</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={exportingFormat !== null}
+              onClick={() => void exportNow("print")}
+              className="gap-1.5 h-8 px-2.5 text-xs"
+            >
+              {exportingFormat === "print" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">Chop etish</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={exportingFormat !== null}
+              onClick={() => void exportNow("csv")}
+              className="gap-1.5 h-8 px-2.5 text-xs"
+            >
+              {exportingFormat === "csv" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              <span>CSV</span>
+            </Button>
           </div>
         </div>
       )}
@@ -563,26 +580,39 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
           )}
 
           {embedded && (
-            <div className="flex items-end">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="outline" className="h-9 gap-1.5 w-full sm:w-auto text-xs">
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Eksport</span>
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuItem onClick={() => void exportNow("pdf")}>
-                    <FileText className="h-4 w-4 mr-2" /> PDF (Katakli varaq)
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void exportNow("print")}>
-                    <Printer className="h-4 w-4 mr-2" /> Chop etish (Print)
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void exportNow("csv")}>
-                    <Download className="h-4 w-4 mr-2" /> CSV jadval
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+            <div className="grid grid-cols-3 gap-1.5 sm:flex sm:items-end">
+              <Button
+                type="button"
+                size="sm"
+                disabled={exportingFormat !== null}
+                onClick={() => void exportNow("pdf")}
+                className="h-9 gap-1.5 text-xs font-semibold px-2.5"
+              >
+                {exportingFormat === "pdf" ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <FileText className="h-3.5 w-3.5 shrink-0" />}
+                <span className="truncate">PDF</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={exportingFormat !== null}
+                onClick={() => void exportNow("print")}
+                className="h-9 gap-1.5 text-xs px-2.5"
+              >
+                {exportingFormat === "print" ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <Printer className="h-3.5 w-3.5 shrink-0" />}
+                <span className="truncate">Chop</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={exportingFormat !== null}
+                onClick={() => void exportNow("csv")}
+                className="h-9 gap-1.5 text-xs px-2.5"
+              >
+                {exportingFormat === "csv" ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <Download className="h-3.5 w-3.5 shrink-0" />}
+                <span className="truncate">CSV</span>
+              </Button>
             </div>
           )}
         </div>

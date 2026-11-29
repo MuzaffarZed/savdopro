@@ -44,9 +44,15 @@ export async function saveExportBlob(blob: Blob, fileName: string, mimeType = "a
       const b64 = arrayBufferToBase64(buf);
       const ok = bridge.saveBase64File(b64, fileName, mimeType);
       if (ok) return true;
+      throw new Error("Android xotirasiga faylni saqlab bo'lmadi");
     } catch (err) {
+      if (isAndroidNativeApp()) {
+        throw err instanceof Error ? err : new Error("Faylni saqlashda xato");
+      }
       console.warn("Native saveBase64File fallback:", err);
     }
+  } else if (isAndroidNativeApp()) {
+    throw new Error("Ilova versiyasi fayl eksportini qo'llab-quvvatlamaydi");
   }
 
   if (typeof document !== "undefined") {
@@ -57,10 +63,14 @@ export async function saveExportBlob(blob: Blob, fileName: string, mimeType = "a
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL(blobUrlFallback(url)), 1000);
     return true;
   }
   return false;
+}
+
+function blobUrlFallback(url: string): string {
+  return url;
 }
 
 export function saveExportDataUrl(dataUri: string, fileName: string, mimeType = "application/pdf"): boolean {

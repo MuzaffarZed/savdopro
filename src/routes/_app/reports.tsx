@@ -5,17 +5,24 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Download, TrendingUp, TrendingDown, Package, Users, AlertCircle, Boxes, Crown,
   Filter, ShoppingBag, Calendar as CalendarIcon, Building2, ChevronDown,
   ChevronRight, Sparkles, Wallet, CreditCard, FileText, BarChart3, Search, CalendarDays,
+  Loader2, Printer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { calendarDateISO, fmtMoney, fmtDate, localDateISO } from "@/lib/format";
 import { dayBoundsMs } from "@/lib/accounting";
 import { downloadCSV } from "@/lib/csv";
-import { generatePdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { useAuth } from "@/lib/auth-context";
 import { toast } from "sonner";
 import {
@@ -61,6 +68,8 @@ function ReportsPage() {
   const [to, setTo] = useState(todayISO(0));
   const [tab, setTab] = useState<TabId>("overview");
   const [filterOpen, setFilterOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState<"pdf" | "csv" | "print" | null>(null);
   const [search, setSearch] = useState("");
   const [expandedBranch, setExpandedBranch] = useState<string | null>(null);
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
@@ -441,10 +450,17 @@ function ReportsPage() {
       rows: topCustomersAgg.map((c) => ({ ism: c.name, telefon: c.phone ?? "", sotuvlar: c.count, tushum: c.revenue, foyda: c.profit, qarz: c.debt })),
     };
   };
-  const exportNow = (format: "csv" | "pdf") => {
+  const exportNow = async (format: "csv" | "pdf" | "print") => {
+    setExportBusy(format);
     try {
       if (tab === "daily") {
-        toast.info("Kunlik bo'limning o'z eksporti bor", { description: "Pastdagi 'Eksport' tugmasini bosing." });
+        setExportOpen(false);
+        window.dispatchEvent(new CustomEvent("savdopro:daily-export", { detail: { format } }));
+        return;
+      }
+      if (format === "print") {
+        window.print();
+        setExportOpen(false);
         return;
       }
       const c = buildExport(tab);
@@ -453,10 +469,10 @@ function ReportsPage() {
         return;
       }
       if (format === "csv") {
-        downloadCSV(`${c.file}.csv`, c.rows);
+        await downloadCSV(`${c.file}.csv`, c.rows);
         toast.success("CSV yuklab olindi");
       } else {
-        generatePdfReport({
+        await exportPdfReport({
           title: c.title,
           subtitle: `${from} — ${to}`,
           columns: c.columns,
@@ -465,15 +481,18 @@ function ReportsPage() {
           kpis: c.kpis,
           chart: c.chart,
         });
-        toast.success("PDF tayyor", { description: "Yangi tabda ochildi va yuklab olindi." });
+        toast.success("PDF saqlandi");
       }
+      setExportOpen(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Noma'lum xatolik";
       toast.error("Eksport xatosi", {
         description: msg,
-        action: { label: "Qayta urinish", onClick: () => exportNow(format) },
+        action: { label: "Qayta urinish", onClick: () => void exportNow(format) },
         duration: 8000,
       });
+    } finally {
+      setExportBusy(null);
     }
   };
 
@@ -497,19 +516,58 @@ function ReportsPage() {
           <div className="hidden text-sm text-muted-foreground sm:block">Sotuv, foyda, qarz va ombor tahlili</div>
         </div>
         <div className="shrink-0">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="outline" className="gap-1.5"><Download className="h-3.5 w-3.5" /><span>Eksport</span></Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuLabel className="text-[11px]">Joriy bo'limni saqlash</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => exportNow("pdf")}><FileText className="h-4 w-4 mr-2" /> PDF hujjat</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => exportNow("csv")}><Download className="h-4 w-4 mr-2" /> CSV jadval</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+          <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setExportOpen(true)}>
+            <Download className="h-3.5 w-3.5" />
+            <span>Eksport</span>
+          </Button>
         </div>
       </div>
+
+      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+        <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-2xl">
+          <DialogHeader>
+            <DialogTitle>Hisobotni eksport qilish</DialogTitle>
+            <DialogDescription>
+              {tab === "daily"
+                ? "Kunlik sotuvlar jadvalini kerakli formatda yuklab oling"
+                : "Joriy hisobot bo'limini fayl ko'rinishida saqlang"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2.5 pt-1">
+            <Button
+              size="lg"
+              disabled={exportBusy !== null}
+              onClick={() => void exportNow("pdf")}
+              className="w-full justify-start gap-3 h-12 text-sm font-semibold"
+            >
+              {exportBusy === "pdf" ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <FileText className="h-4 w-4 shrink-0" />}
+              <span>{tab === "daily" ? "PDF (Katakli varaq)" : "PDF hujjat yuklash"}</span>
+            </Button>
+            {tab === "daily" && (
+              <Button
+                size="lg"
+                variant="outline"
+                disabled={exportBusy !== null}
+                onClick={() => void exportNow("print")}
+                className="w-full justify-start gap-3 h-12 text-sm font-medium"
+              >
+                {exportBusy === "print" ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <Printer className="h-4 w-4 shrink-0" />}
+                <span>Chop etish (Print)</span>
+              </Button>
+            )}
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={exportBusy !== null}
+              onClick={() => void exportNow("csv")}
+              className="w-full justify-start gap-3 h-12 text-sm font-medium"
+            >
+              {exportBusy === "csv" ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <Download className="h-4 w-4 shrink-0" />}
+              <span>CSV (Excel) jadval</span>
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <div className="max-w-full overflow-x-hidden px-3 lg:px-6 pt-3 lg:pt-5 pb-28 lg:pb-8 space-y-3 sm:space-y-4">
         {/* ===== Period chip + search row ===== */}
