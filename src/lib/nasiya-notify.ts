@@ -1,5 +1,5 @@
 import { fmtMoney, fmtDate } from "./format";
-import { sendDeviceSms } from "./native-bridge";
+import { formatUzPhoneForSms, sendDeviceSms } from "./native-bridge";
 
 export interface NasiyaItem {
   name: string;
@@ -492,7 +492,7 @@ export function buildDirectTelegramShareUrl(phone?: string, text?: string): stri
  * To'g'ridan-to'g'ri SMS havolasi
  */
 export function buildDirectSmsShareUrl(phone: string, text: string): string {
-  const cleanPhone = phone.replace(/[^0-9]/g, "");
+  const cleanPhone = formatUzPhoneForSms(phone) || phone.replace(/[^+0-9]/g, "");
   return `sms:${cleanPhone}?body=${encodeURIComponent(text)}`;
 }
 
@@ -504,14 +504,15 @@ export async function sendSmsMessage(
   message: string,
   settings: NasiyaNotificationSettings
 ): Promise<{ ok: boolean; error?: string }> {
-  const cleanPhone = phone.replace(/[^0-9]/g, "");
+  const formattedPhone = formatUzPhoneForSms(phone);
+  const cleanPhone = formattedPhone.replace(/[^0-9]/g, "");
   if (!cleanPhone || cleanPhone.length < 9) {
     return { ok: false, error: "Mijoz telefon raqami noto'g'ri yoki mavjud emas" };
   }
 
   // Agar telefon qurilmasidagi SIM karta orqali jo'natish bo'lsa
   if (settings.smsProvider === "device_sms") {
-    const res = sendDeviceSms(cleanPhone, message, true);
+    const res = sendDeviceSms(formattedPhone, message, true);
     return res.ok ? { ok: true } : { ok: false, error: res.error || "SIM-karta SMS xatosi" };
   }
 

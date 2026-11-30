@@ -131,14 +131,22 @@ export function requestNativeSmsPermission(): void {
   bridge?.requestSmsPermission?.();
 }
 
+export function formatUzPhoneForSms(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length === 9) return `+998${digits}`;
+  if (digits.length === 12 && digits.startsWith("998")) return `+${digits}`;
+  if (digits.length >= 7) return phone.trim().startsWith("+") ? `+${digits}` : `+${digits}`;
+  return "";
+}
+
 export function sendDeviceSms(
   phone: string,
   message: string,
   autoSilent = true
 ): { ok: boolean; mode: "sim_auto" | "sms_app"; error?: string } {
-  const clean = phone.replace(/[^+0-9]/g, "");
-  if (clean.length < 7) {
-    return { ok: false, mode: "sms_app", error: "Telefon raqami noto'g'ri" };
+  const clean = formatUzPhoneForSms(phone);
+  if (!clean) {
+    return { ok: false, mode: "sms_app", error: "Telefon raqami noto'g'ri yoki kiritilmagan" };
   }
   const bridge = getNativeBridge();
   if (autoSilent && bridge?.sendSms) {
@@ -146,7 +154,7 @@ export function sendDeviceSms(
       if (bridge.sendSms(clean, message)) {
         return { ok: true, mode: "sim_auto" };
       }
-      // Agar ruxsat yo'q bo'lsa, foydalanuvchiga SMS ilovasini ochib beramiz
+      // Agar ruxsat yo'q bo'lsa yoki yuborib bo'lmasa SMS ilovasini ochib beramiz
       if (bridge.openSmsApp && bridge.openSmsApp(clean, message)) {
         return { ok: true, mode: "sms_app" };
       }

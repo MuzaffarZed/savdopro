@@ -414,6 +414,9 @@ function CustomersPage() {
           }).catch((tgErr) => console.warn("Telegram payment check dispatch error:", tgErr));
         }
 
+        if (autoSmsEnabled && !payCustomer.phone) {
+          toast.warning("Mijozning telefon raqami kiritilmagani uchun SMS yuborilmadi");
+        }
         void dispatchNasiyaPaymentNotification({
           shopName: "SavdoPro",
           cashierName: profile?.name,
@@ -430,6 +433,8 @@ function CustomersPage() {
         }).then((res) => {
           if (res.sms) {
             toast.success("Mijozga SIM-kartadan to'lov SMS yuborildi");
+          } else if (autoSmsEnabled && payCustomer.phone && res.errors?.length) {
+            toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
           }
         });
 

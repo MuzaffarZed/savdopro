@@ -643,9 +643,14 @@ export function POSPage() {
             date: new Date(),
           };
           manualSmsUrlText = buildNasiyaSaleReceiptText(saleData, { channel: "sms" });
+          if (autoSmsEnabled && !selectedCustomer.phone) {
+            toast.warning("Mijozning telefon raqami kiritilmagani uchun SMS yuborilmadi");
+          }
           void dispatchNasiyaSaleNotification(saleData).then((res) => {
             if (res.sms) {
               toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
+            } else if (autoSmsEnabled && selectedCustomer.phone && res.errors?.length) {
+              toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
             }
           });
         } else if (typeof navigator !== "undefined" && navigator.onLine) {
