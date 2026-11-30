@@ -1186,9 +1186,9 @@ function CustomersPage() {
                           onClick={() => {
                             const smsText =
                               bal > 0
-                                ? `SavdoPro: Hurmatli ${c.name}, joriy qarzingiz ${fmtMoney(bal)} so'm. To'lov uchun rahmat!`
+                                ? `SavdoPro: Hurmatli ${c.name}, joriy qarzingiz ${fmtMoney(bal)}. To'lov uchun rahmat!`
                                 : bal < 0
-                                  ? `SavdoPro: Hurmatli ${c.name}, sizda ${fmtMoney(Math.abs(bal))} so'm avans (haqdorlik) mavjud.`
+                                  ? `SavdoPro: Hurmatli ${c.name}, sizda ${fmtMoney(Math.abs(bal))} avans (haqdorlik) mavjud.`
                                   : `SavdoPro: Hurmatli ${c.name}, hisob-kitobingiz toza (0 so'm).`;
                             const res = sendDeviceSms(c.phone!, smsText, false);
                             if (!res.ok) toast.error(res.error || "SMS yuborib bo'lmadi");

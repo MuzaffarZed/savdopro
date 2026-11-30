@@ -467,13 +467,13 @@ export function formatSaleReceiptMessage(
   const productLines = payload.items
     .map((item) => {
       const unit = item.unit ? ` ${item.unit}` : "";
-      return `${item.name} — ${item.quantity}${unit} × ${fmtMoney(item.unitPrice)} = ${fmtMoney(item.lineTotal)} so‘m`;
+      return `${item.name} — ${item.quantity}${unit} × ${fmtMoney(item.unitPrice)} = ${fmtMoney(item.lineTotal)}`;
     })
     .join("\n");
 
   let paymentMethodDetail = payload.paymentMethod;
   if (payload.splitCash && payload.splitClick) {
-    paymentMethodDetail = `Naqd ${fmtMoney(payload.splitCash)} so‘m, Click ${fmtMoney(payload.splitClick)} so‘m`;
+    paymentMethodDetail = `Naqd ${fmtMoney(payload.splitCash)}, Click ${fmtMoney(payload.splitClick)}`;
   }
 
   return [
@@ -489,16 +489,16 @@ export function formatSaleReceiptMessage(
     productLines,
     ``,
     payload.discountAmount && payload.discountAmount > 0
-      ? `Chegirma: ${fmtMoney(payload.discountAmount)} so‘m\n`
+      ? `Chegirma: ${fmtMoney(payload.discountAmount)}\n`
       : ``,
-    `Xarid jami: ${fmtMoney(payload.saleTotal)} so‘m`,
-    `Ushbu savdoda to‘landi: ${fmtMoney(payload.salePaid)} so‘m`,
-    `Ushbu savdodan qolgan qarz: ${fmtMoney(payload.saleDebt)} so‘m`,
+    `Xarid jami: ${fmtMoney(payload.saleTotal)}`,
+    `Ushbu savdoda to‘landi: ${fmtMoney(payload.salePaid)}`,
+    `Ushbu savdodan qolgan qarz: ${fmtMoney(payload.saleDebt)}`,
     ``,
     `📊 UMUMIY HISOB-KITOB`,
-    `Oldingi qarz: ${fmtMoney(payload.previousBalance)} so‘m`,
-    `Yangi savdo qarzi: ${fmtMoney(payload.newDebt)} so‘m`,
-    `Umumiy qarz qoldig‘i: ${fmtMoney(payload.currentBalance)} so‘m`,
+    `Oldingi qarz: ${fmtMoney(payload.previousBalance)}`,
+    `Yangi savdo qarzi: ${fmtMoney(payload.newDebt)}`,
+    `Umumiy qarz qoldig‘i: ${fmtMoney(payload.currentBalance)}`,
     ``,
     `Xaridingiz uchun rahmat!`,
     `${businessName}`,
@@ -529,9 +529,9 @@ export function formatPaymentReceiptMessage(
     `Sana: ${dateStr}`,
     `To‘lov usuli: ${payload.paymentMethod}`,
     ``,
-    `To‘langan summa: ${fmtMoney(payload.paymentAmount)} so‘m`,
-    `To‘lovdan oldingi umumiy qarz: ${fmtMoney(payload.previousBalance)} so‘m`,
-    `To‘lovdan keyingi umumiy qarz: ${fmtMoney(payload.currentBalance)} so‘m`,
+    `To‘langan summa: ${fmtMoney(payload.paymentAmount)}`,
+    `To‘lovdan oldingi umumiy qarz: ${fmtMoney(payload.previousBalance)}`,
+    `To‘lovdan keyingi umumiy qarz: ${fmtMoney(payload.currentBalance)}`,
     ``,
   ];
 
@@ -929,7 +929,7 @@ export async function pollTelegramBotUpdates(): Promise<{
             ``,
             `Hurmatli ${customerName}!`,
             ``,
-            `💰 Joriy umumiy qarzingiz: ${fmtMoney(balance)} so‘m`,
+            `💰 Joriy umumiy qarzingiz: ${fmtMoney(balance)}`,
             balance <= 0
               ? `🟢 Sizda qarzdorlik mavjud emas. To'lovlaringiz uchun rahmat!`
               : `🔴 Iltimos, qarzingizni o'z vaqtida so'ndirishni unutmang.`,

@@ -248,9 +248,9 @@ export function buildRegularSaleReceiptText(
       `[${shop}]\n` +
       `Savdo xarid cheki\n` +
       `Sana: ${dateStr}\n` +
-      `Jami: ${fmtMoney(data.totalSale)} so'm (${data.items.length} xil, ${itemsCount} dona)\n` +
-      `To'landi: ${fmtMoney(data.amountPaid)} so'm (${data.paymentMethod})\n` +
-      `Qarz: ${debt > 0 ? `${fmtMoney(debt)} so'm` : "0 so'm (To'liq to'landi)"}\n` +
+      `Jami: ${fmtMoney(data.totalSale)} (${data.items.length} xil, ${itemsCount} dona)\n` +
+      `To'landi: ${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
+      `Qarz: ${debt > 0 ? `${fmtMoney(debt)}` : "0 so'm (To'liq to'landi)"}\n` +
       (phone ? `Tel: ${phone}\n` : "") +
       `${footerNote}`
     );
@@ -269,17 +269,17 @@ export function buildRegularSaleReceiptText(
     data.items.forEach((item, idx) => {
       const lineTotal = item.qty * item.price;
       text += `${idx + 1}. *${item.name}*\n`;
-      text += `   ${item.qty} dona × ${fmtMoney(item.price)} = ${fmtMoney(lineTotal)} so'm\n`;
+      text += `   ${item.qty} dona × ${fmtMoney(item.price)} = ${fmtMoney(lineTotal)}\n`;
     });
     text += `------------------------------------\n`;
   }
 
   const totalQty = data.items.reduce((acc, i) => acc + i.qty, 0);
-  text += `💰 Jami summa: *${fmtMoney(data.totalSale)} so'm* (${data.items.length} xil, ${totalQty} dona)\n`;
-  text += `💳 To'landi: *${fmtMoney(data.amountPaid)} so'm* (${data.paymentMethod})\n`;
+  text += `💰 Jami summa: *${fmtMoney(data.totalSale)}* (${data.items.length} xil, ${totalQty} dona)\n`;
+  text += `💳 To'landi: *${fmtMoney(data.amountPaid)}* (${data.paymentMethod})\n`;
   text += `------------------------------------\n`;
   if (debt > 0) {
-    text += `📊 Qoldiq qarz balansi: *${fmtMoney(debt)} so'm*\n`;
+    text += `📊 Qoldiq qarz balansi: *${fmtMoney(debt)}*\n`;
   } else {
     text += `🟢 *To'lov holati:* To'liq to'langan (Qarz: 0 so'm)\n`;
   }
@@ -313,11 +313,11 @@ export function buildNasiyaSaleReceiptText(
       `[${shop}]\n` +
       `Nasiya savdo cheki\n` +
       `Sana: ${dateStr}\n` +
-      `Jami: ${fmtMoney(data.totalSale)} so'm (${data.items.length} xil, ${itemsCount} dona)\n` +
-      `To'landi: ${fmtMoney(data.amountPaid)} so'm\n` +
-      `Eski qarz: ${fmtMoney(data.previousDebt)} so'm\n` +
-      `Qo'shilgan qarz: +${fmtMoney(data.newDebtAdded)} so'm\n` +
-      `Qolgan qarz: ${fmtMoney(data.finalDebt)} so'm\n` +
+      `Jami: ${fmtMoney(data.totalSale)} (${data.items.length} xil, ${itemsCount} dona)\n` +
+      `To'landi: ${fmtMoney(data.amountPaid)}\n` +
+      `Eski qarz: ${fmtMoney(data.previousDebt)}\n` +
+      `Qo'shilgan qarz: +${fmtMoney(data.newDebtAdded)}\n` +
+      `Qolgan qarz: ${fmtMoney(data.finalDebt)}\n` +
       (phone ? `Tel: ${phone}\n` : "") +
       `${footerNote}`
     );
@@ -337,19 +337,19 @@ export function buildNasiyaSaleReceiptText(
     data.items.forEach((item, idx) => {
       const lineTotal = item.qty * item.price;
       text += `${idx + 1}. *${item.name}*\n`;
-      text += `   ${item.qty} dona × ${fmtMoney(item.price)} = ${fmtMoney(lineTotal)} so'm\n`;
+      text += `   ${item.qty} dona × ${fmtMoney(item.price)} = ${fmtMoney(lineTotal)}\n`;
     });
     text += `------------------------------------\n`;
   }
 
   const totalQty = data.items.reduce((acc, i) => acc + i.qty, 0);
-  text += `💰 Jami tovarlar: *${fmtMoney(data.totalSale)} so'm* (${data.items.length} xil, ${totalQty} dona)\n`;
-  text += `💳 To'langan: *${fmtMoney(data.amountPaid)} so'm* (${data.paymentMethod})\n`;
+  text += `💰 Jami tovarlar: *${fmtMoney(data.totalSale)}* (${data.items.length} xil, ${totalQty} dona)\n`;
+  text += `💳 To'langan: *${fmtMoney(data.amountPaid)}* (${data.paymentMethod})\n`;
   text += `------------------------------------\n`;
   text += `📊 *NASIYA VA QARZ HISOB-KITOBI:*\n`;
-  text += `• Avvalgi qarz balansi: ${fmtMoney(data.previousDebt)} so'm\n`;
-  text += `• Yangi qo'shilgan qarz: *+${fmtMoney(data.newDebtAdded)} so'm*\n`;
-  text += `🔴 *YAKUNIY QOLGAN QARZ:* *${fmtMoney(data.finalDebt)} so'm*\n`;
+  text += `• Avvalgi qarz balansi: ${fmtMoney(data.previousDebt)}\n`;
+  text += `• Yangi qo'shilgan qarz: *+${fmtMoney(data.newDebtAdded)}*\n`;
+  text += `🔴 *YAKUNIY QOLGAN QARZ:* *${fmtMoney(data.finalDebt)}*\n`;
   text += `------------------------------------\n`;
   if (phone) text += `📞 Aloqa: ${phone}\n`;
   text += `🙏 ${footerNote}`;
@@ -378,10 +378,10 @@ export function buildNasiyaPaymentReceiptText(
       `[${shop}]\n` +
       `Qarz to'lovi qabul qilindi\n` +
       `Sana: ${dateStr}\n` +
-      `To'landi: ${fmtMoney(data.amountPaid)} so'm (${data.paymentMethod})\n` +
-      `Eski qarz: ${fmtMoney(data.previousDebt)} so'm\n` +
-      `O'chirilgan qarz: -${fmtMoney(data.debtCleared)} so'm\n` +
-      `Qolgan qarz: ${data.finalDebt <= 0 ? "0 so'm (To'liq yopildi!)" : `${fmtMoney(data.finalDebt)} so'm`}\n` +
+      `To'landi: ${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
+      `Eski qarz: ${fmtMoney(data.previousDebt)}\n` +
+      `O'chirilgan qarz: -${fmtMoney(data.debtCleared)}\n` +
+      `Qolgan qarz: ${data.finalDebt <= 0 ? "0 so'm (To'liq yopildi!)" : `${fmtMoney(data.finalDebt)}`}\n` +
       (phone ? `Tel: ${phone}\n` : "") +
       `${footerNote}`
     );
@@ -395,17 +395,17 @@ export function buildNasiyaPaymentReceiptText(
   if (s.includeCashierName && data.cashierName) text += `👤 Qabul qildi: ${data.cashierName}\n`;
   if (data.customerName) text += `🤝 Mijoz: ${data.customerName}\n`;
   text += `------------------------------------\n`;
-  text += `💵 *QABUL QILINGAN TO'LOV:* *${fmtMoney(data.amountPaid)} so'm*\n`;
+  text += `💵 *QABUL QILINGAN TO'LOV:* *${fmtMoney(data.amountPaid)}*\n`;
   text += `💳 To'lov usuli: ${data.paymentMethod}\n`;
   if (data.note) text += `📝 Izoh: ${data.note}\n`;
   text += `------------------------------------\n`;
   text += `📊 *QARZ QOLDIG'I O'ZGARISHI:*\n`;
-  text += `• To'lovdan oldingi qarz: ${fmtMoney(data.previousDebt)} so'm\n`;
-  text += `• O'chirilgan (so'ndirilgan) qarz: *-${fmtMoney(data.debtCleared)} so'm*\n`;
+  text += `• To'lovdan oldingi qarz: ${fmtMoney(data.previousDebt)}\n`;
+  text += `• O'chirilgan (so'ndirilgan) qarz: *-${fmtMoney(data.debtCleared)}*\n`;
   if (data.finalDebt <= 0) {
     text += `🎉 *QARZINGIZ TO'LIQ YOPILDI! Qoldiq: 0 so'm*\n`;
   } else {
-    text += `🟢 *QOLGAN QARZ BALANSI:* *${fmtMoney(data.finalDebt)} so'm*\n`;
+    text += `🟢 *QOLGAN QARZ BALANSI:* *${fmtMoney(data.finalDebt)}*\n`;
   }
   text += `------------------------------------\n`;
   if (phone) text += `📞 Aloqa: ${phone}\n`;
