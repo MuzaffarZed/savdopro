@@ -13,6 +13,10 @@ export interface SavdoProNativeBridgeAPI {
   isNative?: () => boolean;
   saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
   printHtml?: (html: string, jobName: string) => boolean;
+  hasSmsPermission?: () => boolean;
+  requestSmsPermission?: () => void;
+  sendSms?: (phone: string, message: string) => boolean;
+  openSmsApp?: (phone: string, message: string) => boolean;
 }
 
 export function getNativeBridge(): SavdoProNativeBridgeAPI | null {
@@ -115,4 +119,55 @@ export function printHtmlDocument(html: string, jobName = "SavdoPro Chek"): bool
     return true;
   }
   return false;
+}
+
+export function hasNativeSmsPermission(): boolean {
+  const bridge = getNativeBridge();
+  return !!(bridge?.hasSmsPermission && bridge.hasSmsPermission());
+}
+
+export function requestNativeSmsPermission(): void {
+  const bridge = getNativeBridge();
+  bridge?.requestSmsPermission?.();
+}
+
+export function sendDeviceSms(
+  phone: string,
+  message: string,
+  autoSilent = true
+): { ok: boolean; mode: "sim_auto" | "sms_app"; error?: string } {
+  const clean = phone.replace(/[^+0-9]/g, "");
+  if (clean.length < 7) {
+    return { ok: false, mode: "sms_app", error: "Telefon raqami noto'g'ri" };
+  }
+  const bridge = getNativeBridge();
+  if (autoSilent && bridge?.sendSms) {
+    try {
+      if (bridge.sendSms(clean, message)) {
+        return { ok: true, mode: "sim_auto" };
+      }
+      // Agar ruxsat yo'q bo'lsa, foydalanuvchiga SMS ilovasini ochib beramiz
+      if (bridge.openSmsApp && bridge.openSmsApp(clean, message)) {
+        return { ok: true, mode: "sms_app" };
+      }
+      return { ok: false, mode: "sim_auto", error: "SIM-karta orqali SMS yuborishga ruxsat berilmagan" };
+    } catch (err) {
+      return { ok: false, mode: "sim_auto", error: err instanceof Error ? err.message : "SMS xatosi" };
+    }
+  }
+  if (bridge?.openSmsApp) {
+    try {
+      const ok = bridge.openSmsApp(clean, message);
+      if (ok) return { ok: true, mode: "sms_app" };
+    } catch {}
+  }
+  if (typeof document !== "undefined") {
+    const a = document.createElement("a");
+    a.href = `sms:${clean}?body=${encodeURIComponent(message)}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return { ok: true, mode: "sms_app" };
+  }
+  return { ok: false, mode: "sms_app", error: "SMS yuborib bo'lmadi" };
 }

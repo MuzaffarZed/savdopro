@@ -1,4 +1,5 @@
 import { fmtMoney, fmtDate } from "./format";
+import { sendDeviceSms } from "./native-bridge";
 
 export interface NasiyaItem {
   name: string;
@@ -510,11 +511,8 @@ export async function sendSmsMessage(
 
   // Agar telefon qurilmasidagi SIM karta orqali jo'natish bo'lsa
   if (settings.smsProvider === "device_sms") {
-    if (typeof window !== "undefined") {
-      const smsUrl = buildDirectSmsShareUrl(cleanPhone, message);
-      window.open(smsUrl, "_blank");
-      return { ok: true };
-    }
+    const res = sendDeviceSms(cleanPhone, message, true);
+    return res.ok ? { ok: true } : { ok: false, error: res.error || "SIM-karta SMS xatosi" };
   }
 
   // Eskiz.uz provayderi orqali HTTP API
@@ -617,7 +615,7 @@ export async function dispatchNasiyaSaleNotification(
  * Qarz to'langanda to'lov kvitansiyasini markaziy jo'natish
  */
 export async function dispatchNasiyaPaymentNotification(
-  data: NasiyaPaymentData
+  data: NasiyaPaymentData & { skipTelegram?: boolean }
 ): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; errors?: string[] }> {
   const settings = loadNasiyaSettings();
 
@@ -631,7 +629,7 @@ export async function dispatchNasiyaPaymentNotification(
   const tgText = buildNasiyaPaymentReceiptText(data, { channel: "telegram", settings });
 
   // 1. Telegram Lichka yoki Kanal
-  if (settings.telegramEnabled && settings.telegramBotToken) {
+  if (!data.skipTelegram && settings.telegramEnabled && settings.telegramBotToken) {
     const customerChatId = data.customerTelegramChatId || getCustomerTelegramChatId(data.customerPhone);
     const targetChatId = settings.directCustomerBotEnabled && customerChatId
       ? customerChatId

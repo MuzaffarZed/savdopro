@@ -115,7 +115,14 @@ import {
   dispatchNasiyaPaymentNotification,
   getCustomerTelegramChatId,
   loadNasiyaSettings,
+  saveNasiyaSettings,
 } from "@/lib/nasiya-notify";
+import {
+  hasNativeSmsPermission,
+  isAndroidNativeApp,
+  requestNativeSmsPermission,
+  sendDeviceSms,
+} from "@/lib/native-bridge";
 import { printDebtPaymentReceipt, printAktSverka } from "@/lib/receipt";
 import { smartSearchMatch, matchPhone } from "@/lib/search-utils";
 const LocationPicker = lazy(() =>
@@ -148,6 +155,22 @@ function CustomersPage() {
   const [creditLimit, setCreditLimit] = useState("");
   const [search, setSearch] = useState("");
   const [balanceFilter, setBalanceFilter] = useState<"all" | "debtors" | "credit" | "settled">("all");
+  const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
+
+  const toggleAutoSms = () => {
+    const next = !autoSmsEnabled;
+    if (next && isAndroidNativeApp() && !hasNativeSmsPermission()) {
+      requestNativeSmsPermission();
+    }
+    saveNasiyaSettings({
+      smsEnabled: next,
+      smsProvider: "device_sms",
+      autoSendOnSale: true,
+      autoSendOnPayment: true,
+    });
+    setAutoSmsEnabled(next);
+    toast.success(next ? "Avtomatik SIM-karta SMS yoqildi" : "Avtomatik SMS o'chirildi");
+  };
   const [payOpen, setPayOpen] = useState(false);
   const [payCustomer, setPayCustomer] = useState<{
     id: string;
@@ -367,52 +390,48 @@ function CustomersPage() {
 
         toast.success("To'lov qabul qilindi");
 
-        // Telegram Engine v2 (Xusniddin 2002 Section 5 Exact Template)
-        void (async () => {
-          let directSent = false;
-          try {
-            const link = await getCustomerTelegramLink(payCustomer.id);
-            if (link.linkStatus === "linked" && link.telegramChatId) {
-              const paymentText = formatPaymentReceiptMessage({
-                paymentNumber: payIdemKey.slice(0, 8),
-                date: new Date(),
-                paymentMethod: payMethod === "cash" ? "Naqd" : "Click",
-                paymentAmount: amt,
-                previousBalance: prevDebt,
-                currentBalance: finalDebt,
-              });
+        // Telegram Engine v2 va SIM-karta SMS parallel yuboriladi (0 ms kechikishsiz)
+        const localTgLink = getLocalCustomerTelegramLink(payCustomer.id);
+        const hasLocalTg = localTgLink?.linkStatus === "linked" && !!localTgLink.telegramChatId;
 
-              await enqueueAndSendTelegramMessage({
-                customerId: payCustomer.id,
-                customerName: payCustomer.name,
-                paymentId: payIdemKey,
-                eventType: "payment",
-                telegramChatId: link.telegramChatId,
-                formattedText: paymentText,
-                idempotencyKey: `pay-${payIdemKey}`,
-              });
-              directSent = true;
-            }
-          } catch (tgErr) {
-            console.warn("Telegram payment check dispatch error:", tgErr);
-          }
+        if (hasLocalTg && localTgLink.telegramChatId) {
+          const paymentText = formatPaymentReceiptMessage({
+            paymentNumber: payIdemKey.slice(0, 8),
+            date: new Date(),
+            paymentMethod: payMethod === "cash" ? "Naqd" : "Click",
+            paymentAmount: amt,
+            previousBalance: prevDebt,
+            currentBalance: finalDebt,
+          });
+          void enqueueAndSendTelegramMessage({
+            customerId: payCustomer.id,
+            customerName: payCustomer.name,
+            paymentId: payIdemKey,
+            eventType: "payment",
+            telegramChatId: localTgLink.telegramChatId,
+            formattedText: paymentText,
+            idempotencyKey: `pay-${payIdemKey}`,
+          }).catch((tgErr) => console.warn("Telegram payment check dispatch error:", tgErr));
+        }
 
-          if (!directSent) {
-            void dispatchNasiyaPaymentNotification({
-              shopName: "SavdoPro",
-              cashierName: profile?.name,
-              customerName: payCustomer.name,
-              customerPhone: payCustomer.phone ?? undefined,
-              paymentNo: payIdemKey,
-              amountPaid: amt,
-              previousDebt: prevDebt,
-              debtCleared,
-              finalDebt,
-              paymentMethod: payMethod === "cash" ? "Naqd" : "Click",
-              note: payNote || undefined,
-            });
+        void dispatchNasiyaPaymentNotification({
+          shopName: "SavdoPro",
+          cashierName: profile?.name,
+          customerName: payCustomer.name,
+          customerPhone: payCustomer.phone ?? undefined,
+          paymentNo: payIdemKey,
+          amountPaid: amt,
+          previousDebt: prevDebt,
+          debtCleared,
+          finalDebt,
+          paymentMethod: payMethod === "cash" ? "Naqd" : "Click",
+          note: payNote || undefined,
+          skipTelegram: hasLocalTg,
+        }).then((res) => {
+          if (res.sms) {
+            toast.success("Mijozga SIM-kartadan to'lov SMS yuborildi");
           }
-        })();
+        });
 
         setPaymentSuccess({
           customerName: payCustomer.name,
@@ -714,7 +733,20 @@ function CustomersPage() {
         title="Mijozlar"
         description="Mijoz va qarzlarni boshqarish"
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant={autoSmsEnabled ? "default" : "outline"}
+              size="sm"
+              className={cn(
+                "h-9 gap-1.5 text-xs font-medium",
+                autoSmsEnabled && "bg-emerald-600 hover:bg-emerald-700 text-white"
+              )}
+              onClick={toggleAutoSms}
+              title={autoSmsEnabled ? "Avtomatik SIM-karta SMS yoqilgan" : "Avtomatik SIM-karta SMS o'chirilgan"}
+            >
+              <MessageSquare className="h-4 w-4" />
+              <span>{autoSmsEnabled ? "Avto SMS: ON" : "Avto SMS: OFF"}</span>
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -1135,14 +1167,34 @@ function CustomersPage() {
                       <Star className={cn("h-4 w-4", c.pinned && "fill-amber-400")} />
                     </button>
                     {c.phone && (
-                      <a
-                        href={`tel:${c.phone.replace(/[^+\d]/g, "")}`}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition-colors active:scale-95"
-                        aria-label="Qo'ng'iroq"
-                        title="Qo'ng'iroq qilish"
-                      >
-                        <Phone className="h-4 w-4" />
-                      </a>
+                      <>
+                        <a
+                          href={`tel:${c.phone.replace(/[^+\d]/g, "")}`}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition-colors active:scale-95"
+                          aria-label="Qo'ng'iroq"
+                          title="Qo'ng'iroq qilish"
+                        >
+                          <Phone className="h-4 w-4" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const smsText =
+                              bal > 0
+                                ? `SavdoPro: Hurmatli ${c.name}, joriy qarzingiz ${fmtMoney(bal)} so'm. To'lov uchun rahmat!`
+                                : bal < 0
+                                  ? `SavdoPro: Hurmatli ${c.name}, sizda ${fmtMoney(Math.abs(bal))} so'm avans (haqdorlik) mavjud.`
+                                  : `SavdoPro: Hurmatli ${c.name}, hisob-kitobingiz toza (0 so'm).`;
+                            const res = sendDeviceSms(c.phone!, smsText, false);
+                            if (!res.ok) toast.error(res.error || "SMS yuborib bo'lmadi");
+                          }}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400 transition-colors active:scale-95"
+                          aria-label="SMS yuborish"
+                          title="SIM-kartadan SMS yuborish"
+                        >
+                          <MessageSquare className="h-4 w-4" />
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -2353,10 +2405,12 @@ function CustomersPage() {
                   onClick={() => {
                     const text = `Hurmatli ${paymentSuccess.customerName}, sizdan ${fmtMoney(paymentSuccess.amountPaid)} to'lov qabul qilindi. Qolgan qarz: ${fmtMoney(paymentSuccess.remainingDebt)}. Rahmat!`;
                     const phone = paymentSuccess.customerPhone?.replace(/[^+\d]/g, "") || "";
-                    void navigator.clipboard.writeText(text);
-                    toast.success("SMS matni nusxalandi!");
                     if (phone) {
-                      window.location.href = `sms:${phone}?body=${encodeURIComponent(text)}`;
+                      const res = sendDeviceSms(phone, text, false);
+                      if (res.ok) toast.success("SMS oynasi ochildi");
+                      else toast.error(res.error || "SMS yuborib bo'lmadi");
+                    } else {
+                      toast.error("Mijozning telefon raqami kiritilmagan");
                     }
                   }}
                 >

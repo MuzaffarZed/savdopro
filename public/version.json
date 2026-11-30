@@ -1,10 +1,10 @@
 {
-  "versionCode": 22,
-  "versionName": "2.6.7",
+  "versionCode": 23,
+  "versionName": "2.6.8",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.7 — Telegram Bot to'liq integratsiya va tezkor ulash:\n- Telegram Botga Ulash: inline tezkor token kiritish, @BotFather yo'riqnoma va avtomatik @username aniqlash\n- Fonda doimiy Telegram bot polling (mijoz /start va /balans buyruqlariga darhol javob)\n- Android WebView'da havolani nusxalash va Telegramda ulashish tugmalari 100% ishlaydi",
+  "releaseNotes": "SavdoPro v2.6.8 — SIM-karta Avto/Qo'lda SMS va Telegram Cheklar:\n- Qarzga sotuv yakunlanganda va qarz to'langanda SIM-karta orqali avtomatik SMS yuborish\n- POS va Mijozlar sahifasida 1-bosishda Avto SMS: ON/OFF kaliti + qo'lda SMS yuborish tugmasi\n- Telegram botga ulangan mijozlarga har doim chek va kvitansiya yuborish",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

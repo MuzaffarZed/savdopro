@@ -33,6 +33,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   RotateCcw,
+  MessageSquare,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -119,10 +120,24 @@ import { printReceipt } from "@/lib/receipt";
 import { cn } from "@/lib/utils";
 import { createSearchMatcher, matchPhone } from "@/lib/search-utils";
 import {
+  buildNasiyaSaleReceiptText,
   dispatchNasiyaSaleNotification,
   dispatchRegularSaleNotification,
   getCustomerTelegramChatId,
+  loadNasiyaSettings,
+  saveNasiyaSettings,
 } from "@/lib/nasiya-notify";
+import {
+  enqueueAndSendTelegramMessage,
+  formatSaleReceiptMessage,
+  getCustomerTelegramLink,
+} from "@/lib/telegram-service";
+import {
+  hasNativeSmsPermission,
+  isAndroidNativeApp,
+  requestNativeSmsPermission,
+  sendDeviceSms,
+} from "@/lib/native-bridge";
 
 export const Route = createFileRoute("/_app/pos")({ component: POSPage });
 
@@ -209,6 +224,22 @@ export function POSPage() {
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const [zeroPriceConfirmOpen, setZeroPriceConfirmOpen] = useState(false);
+  const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
+
+  const toggleAutoSms = () => {
+    const next = !autoSmsEnabled;
+    if (next && isAndroidNativeApp() && !hasNativeSmsPermission()) {
+      requestNativeSmsPermission();
+    }
+    saveNasiyaSettings({
+      smsEnabled: next,
+      smsProvider: "device_sms",
+      autoSendOnSale: true,
+      autoSendOnPayment: true,
+    });
+    setAutoSmsEnabled(next);
+    toast.success(next ? "Avtomatik SIM-karta SMS yoqildi" : "Avtomatik SMS o'chirildi");
+  };
 
   useEffect(() => {
     try {
@@ -541,16 +572,60 @@ export function POSPage() {
       };
       setLastReceipt(receiptPayload);
 
-      // Optional non-blocking Telegram notification when online
-      if (selectedCustomer && typeof navigator !== "undefined" && navigator.onLine) {
+      // Mijoz tanlangan bo'lsa: Telegram botga (har doim) va SIM-karta SMS (qarz bo'lganda) yuborish
+      let manualSmsUrlText: string | null = null;
+      if (selectedCustomer) {
         const finalDebt = previousDebt + financials.net_debt_delta;
         const notifyItems = receiptPayload.items.map((i) => ({
           name: i.name,
           qty: i.qty,
           price: i.price,
         }));
+
+        // 1. Telegram Botga ulangan mijozga har doim shaxsiy chek yuborish
+        void (async () => {
+          try {
+            const tgLink = await getCustomerTelegramLink(selectedCustomer.id);
+            if (tgLink.linkStatus === "linked" && tgLink.telegramChatId) {
+              const tgMsg = formatSaleReceiptMessage({
+                saleNumber: sale.id.slice(0, 8),
+                date: new Date(),
+                items: receiptPayload.items.map((i) => ({
+                  name: i.name,
+                  quantity: i.qty,
+                  unitPrice: i.price,
+                  unit: i.unit || "dona",
+                  lineTotal: Math.round(i.qty * i.price),
+                })),
+                saleTotal: financials.total_sale,
+                salePaid: financials.amount_paid,
+                saleDebt: financials.remaining_debt,
+                previousBalance: previousDebt,
+                newDebt: financials.remaining_debt,
+                currentBalance: Math.max(0, finalDebt),
+                paymentMethod: methodLabel,
+                splitCash: financials.cash_paid,
+                splitClick: financials.click_paid,
+                discountAmount: financials.discount_amount,
+              });
+              await enqueueAndSendTelegramMessage({
+                customerId: selectedCustomer.id,
+                customerName: selectedCustomer.name,
+                saleId: sale.id,
+                eventType: "sale",
+                telegramChatId: tgLink.telegramChatId,
+                formattedText: tgMsg,
+                idempotencyKey: `sale-${sale.id}`,
+              });
+            }
+          } catch (tgErr) {
+            console.warn("POS Telegram send error:", tgErr);
+          }
+        })();
+
+        // 2. Qarz bo'lganda: SIM-karta orqali Avto SMS + legacy kanal
         if (financials.remaining_debt > 0) {
-          void dispatchNasiyaSaleNotification({
+          const saleData = {
             shopName: "SavdoPro",
             branchName: activeBranchName,
             cashierName: profile?.name ?? "Kassir",
@@ -566,8 +641,14 @@ export function POSPage() {
             finalDebt,
             paymentMethod: methodLabel,
             date: new Date(),
+          };
+          manualSmsUrlText = buildNasiyaSaleReceiptText(saleData, { channel: "sms" });
+          void dispatchNasiyaSaleNotification(saleData).then((res) => {
+            if (res.sms) {
+              toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
+            }
           });
-        } else {
+        } else if (typeof navigator !== "undefined" && navigator.onLine) {
           void dispatchRegularSaleNotification({
             shopName: "SavdoPro",
             branchName: activeBranchName,
@@ -586,15 +667,24 @@ export function POSPage() {
         }
       }
 
+      const smsTargetPhone = selectedCustomer?.phone;
       toast.success("Sotuv yakunlandi!", {
         description:
           financials.remaining_debt > 0
             ? `Jami: ${fmtMoney(financials.total_sale)} · Qarz: ${fmtMoney(financials.remaining_debt)}`
             : `Jami: ${fmtMoney(financials.total_sale)} · To'liq to'landi`,
-        action: {
-          label: "Chek",
-          onClick: () => printReceipt(receiptPayload),
-        },
+        action:
+          manualSmsUrlText && smsTargetPhone && !autoSmsEnabled
+            ? {
+                label: "SMS yuborish",
+                onClick: () => {
+                  sendDeviceSms(smsTargetPhone, manualSmsUrlText!, false);
+                },
+              }
+            : {
+                label: "Chek",
+                onClick: () => printReceipt(receiptPayload),
+              },
       });
 
       setCart([]);
@@ -861,6 +951,20 @@ export function POSPage() {
                 </button>
               )}
             </div>
+            <Button
+              type="button"
+              variant={autoSmsEnabled ? "default" : "outline"}
+              size="sm"
+              onClick={toggleAutoSms}
+              className={cn(
+                "h-10 px-2.5 gap-1 shrink-0 text-xs font-medium",
+                autoSmsEnabled && "bg-emerald-600 hover:bg-emerald-700 text-white"
+              )}
+              title={autoSmsEnabled ? "Avtomatik SIM-karta SMS yoqilgan (o'chirish uchun bosing)" : "Avtomatik SIM-karta SMS o'chirilgan (yoqish uchun bosing)"}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{autoSmsEnabled ? "SMS: ON" : "SMS: OFF"}</span>
+            </Button>
             <Button
               type="button"
               variant="outline"
