@@ -54,14 +54,13 @@ import {
   getInstalledUpdateState,
 } from "@/lib/ota-client";
 import { cn } from "@/lib/utils";
-import syncMigrationSql from "../../../supabase/migrations/20261128190000_savdopro_network_sync.sql?raw";
-import storeIsolationSql from "../../../supabase/migrations/20261203020000_savdopro_store_isolation_and_media.sql?raw";
+import completeCloudSql from "../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw";
 
 export const Route = createFileRoute("/_app/tarmoq")({
   component: TarmoqAndUpdatesPage,
 });
 
-const SUPABASE_SQL_SNIPPET = `${syncMigrationSql}\n\n${storeIsolationSql}`;
+const SUPABASE_SQL_SNIPPET = completeCloudSql;
 const SUPABASE_SQL_EDITOR_URL = "https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new";
 
 export function TarmoqAndUpdatesPage() {
@@ -499,7 +498,13 @@ export function TarmoqAndUpdatesPage() {
                     })
                       .then(async (res) => {
                         if (!res.ok) {
-                          toast.error(res.error || "Saqlab bo'lmadi");
+                          if ((res.error || "").includes("Could not find the function")) {
+                            toast.error("Supabase SQL hali o'rnatilmagan!", {
+                              description: "Pastdagi 'To'liq SQL kodini nusxalash' tugmasini bosib Supabase SQL Editor da 1 marta Run qiling.",
+                            });
+                          } else {
+                            toast.error(res.error || "Saqlab bo'lmadi");
+                          }
                           return;
                         }
                         await saveCfg(
@@ -521,8 +526,38 @@ export function TarmoqAndUpdatesPage() {
           )}
 
           {cfg.lastSyncError && (
-            <div className="text-xs text-rose-400 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2">
-              Oxirgi xatolik: {cfg.lastSyncError}
+            <div className="text-xs text-rose-300 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 space-y-2">
+              <div>Oxirgi xatolik: {cfg.lastSyncError}</div>
+              {(cfg.lastSyncError.includes("Could not find the function") ||
+                cfg.lastSyncError.includes("schema cache") ||
+                cfg.lastSyncError.includes("sp_sync_")) && (
+                <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200 space-y-2">
+                  <div className="font-semibold">
+                    Sabab: Supabase loyihangizga hali SQL jadvallar o'rnatilmagan!
+                  </div>
+                  <div className="text-[11px] text-amber-200/85">
+                    Pastdagi 2 ta tugmadan SQL kodini nusxalab Supabase SQL Editor ga 1 marta joylab Run bosing — shundan keyin barcha navbatlar avtomatik saytga chiqadi:
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px] border-amber-400/40 text-amber-200 hover:bg-amber-500/20"
+                      onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "To'liq SQL kodi")}
+                    >
+                      <Copy className="h-3 w-3 mr-1" /> SQL kodini nusxalash
+                    </Button>
+                    <a
+                      href={SUPABASE_SQL_EDITOR_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-amber-500 text-slate-950 font-semibold text-[11px] hover:bg-amber-400"
+                    >
+                      Supabase SQL Editor ochish
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
