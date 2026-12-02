@@ -61,6 +61,7 @@ import {
   disconnectCustomerTelegram,
   pollTelegramBotUpdates,
   verifyTelegramBotToken,
+  getTelegramPollHealth,
   type TelegramBotSettings,
   type TelegramOutboxMessage,
   type CustomerTelegramLink,
@@ -311,6 +312,30 @@ function TelegramNotificationsPage() {
           </Button>
         }
       />
+
+      {settings.botToken && (() => {
+        const health = getTelegramPollHealth();
+        return (
+          <div className="rounded-xl border border-sky-500/20 bg-sky-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
+                <span className="text-sky-400 font-semibold">Bot jonli holati:</span>
+                <span>Oxirgi tekshiruv: {health.lastOkAt ? fmtDate(new Date(health.lastOkAt)) : "Hali tekshirilmadi"}</span>
+                {health.lastReplyAt && (
+                  <span className="text-emerald-400">· Oxirgi javob: {fmtDate(new Date(health.lastReplyAt))}</span>
+                )}
+              </div>
+              {health.lastError ? (
+                <div className="text-rose-400 font-mono">Xatolik: {health.lastError}</div>
+              ) : (
+                <div className="text-muted-foreground">
+                  Androidda Telegramga o'tilganda tizim fonda ilovani vaqtincha to'xtatishi mumkin; SavdoProga qaytganingizda barcha tugma so'rovlariga darhol javob beradi.
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 4 ta Asosiy KPI Kartasi */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

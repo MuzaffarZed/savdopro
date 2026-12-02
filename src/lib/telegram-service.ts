@@ -99,6 +99,47 @@ const TG_SETTINGS_STORAGE_KEY = "savdopro_telegram_settings_v2";
 const TG_LINKS_STORAGE_KEY = "savdopro_customer_telegram_links_v2";
 const TG_MESSAGES_STORAGE_KEY = "savdopro_telegram_messages_outbox_v2";
 const TG_LAST_UPDATE_ID_KEY = "savdopro_telegram_last_update_id_v2";
+const TG_POLL_HEALTH_KEY = "savdopro_telegram_poll_health_v1";
+
+export interface TelegramPollHealth {
+  lastPollAt?: string | null;
+  lastOkAt?: string | null;
+  lastReplyAt?: string | null;
+  lastError?: string | null;
+  lastProcessedCount?: number;
+}
+
+export function getTelegramPollHealth(): TelegramPollHealth {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(TG_POLL_HEALTH_KEY);
+    return raw ? (JSON.parse(raw) as TelegramPollHealth) : {};
+  } catch {
+    return {};
+  }
+}
+
+function updateTelegramPollHealth(patch: Partial<TelegramPollHealth>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const next = { ...getTelegramPollHealth(), ...patch };
+    localStorage.setItem(TG_POLL_HEALTH_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const DEFAULT_TELEGRAM_SETTINGS: TelegramBotSettings = {
   botToken: "",
@@ -377,11 +418,49 @@ export async function disconnectCustomerTelegram(customerId: string): Promise<bo
  */
 export function getCustomerByTelegramChatId(chatId: number): CustomerTelegramLink | null {
   const local = loadLocalLinks();
+  const targetId = Number(chatId);
   for (const link of Object.values(local)) {
-    if (link.telegramChatId === chatId && link.linkStatus === "linked") {
+    if (Number(link.telegramChatId) === targetId && link.linkStatus === "linked") {
       return link;
     }
   }
+  return null;
+}
+
+async function resolveCustomerByTelegramChatId(chatId: number): Promise<CustomerTelegramLink | null> {
+  const localMatch = getCustomerByTelegramChatId(chatId);
+  if (localMatch) return localMatch;
+
+  try {
+    const queryPromise = supabase
+      .from("customer_telegram_links" as never)
+      .select("*")
+      .eq("telegram_chat_id", Number(chatId))
+      .eq("link_status", "linked")
+      .maybeSingle();
+    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
+    const result = await Promise.race([queryPromise, timeoutPromise]);
+    if (result && !result.error && result.data) {
+      const row = result.data as {
+        customer_id: string;
+        telegram_chat_id: number | null;
+        telegram_username: string | null;
+        link_status: LinkStatus;
+        linked_at: string | null;
+      };
+      const merged: CustomerTelegramLink = {
+        customerId: row.customer_id,
+        telegramChatId: row.telegram_chat_id,
+        telegramUsername: row.telegram_username,
+        linkStatus: row.link_status || "linked",
+        linkedAt: row.linked_at,
+      };
+      const local = loadLocalLinks();
+      local[row.customer_id] = merged;
+      saveLocalLinks(local);
+      return merged;
+    }
+  } catch {}
   return null;
 }
 
@@ -1193,11 +1272,15 @@ export async function sendTelegramDirectMessage(
       bodyPayload.reply_markup = options.replyMarkup;
     }
 
-    const res = await fetch(`https://api.telegram.org/bot${botToken.trim()}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(bodyPayload),
-    });
+    const res = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken.trim()}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      },
+      9000
+    );
 
     const data = await res.json();
     if (res.ok && data.ok) {
@@ -1384,6 +1467,18 @@ export async function resendTelegramMessage(
 // ==============================================================================
 
 let isPollingActive = false;
+let pollingStartedAt = 0;
+let activePollerConsumers = 0;
+let singletonStopFn: (() => void) | null = null;
+
+function normalizeBotCommandText(raw: string): string {
+  return raw
+    .replace(/\uFE0F/g, "")
+    .replace(/[\u200B-\u200D]/g, "")
+    .replace(/[‘’`ʻʼ´]/g, "'")
+    .trim()
+    .toLowerCase();
+}
 
 /**
  * Telegram Bot yangilanishlarini (getUpdates) so'rab olish va avtomatik javob berish
@@ -1434,11 +1529,17 @@ export async function pollTelegramBotUpdates(): Promise<{
     return { processed: 0, boundCustomerIds: [] };
   }
 
-  if (isPollingActive) {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return { processed: 0, boundCustomerIds: [] };
+  }
+
+  const nowMs = Date.now();
+  if (isPollingActive && nowMs - pollingStartedAt < 12000) {
     return { processed: 0, boundCustomerIds: [] };
   }
 
   isPollingActive = true;
+  pollingStartedAt = nowMs;
   const boundCustomerIds: string[] = [];
   let processedCount = 0;
 
@@ -1446,27 +1547,41 @@ export async function pollTelegramBotUpdates(): Promise<{
     const lastUpdateId = getLastUpdateId();
     const offset = lastUpdateId > 0 ? lastUpdateId + 1 : 0;
     const url = `https://api.telegram.org/bot${settings.botToken.trim()}/getUpdates?offset=${offset}&limit=20&timeout=1`;
+    updateTelegramPollHealth({ lastPollAt: new Date().toISOString() });
 
-    let res = await fetch(url);
+    let res = await fetchWithTimeout(url, {}, 8000);
     if (res.status === 409) {
       // Webhook faol bo'lsa uni o'chirib qayta urinib ko'ramiz
-      await fetch(`https://api.telegram.org/bot${settings.botToken.trim()}/deleteWebhook?drop_pending_updates=false`);
-      res = await fetch(url);
+      await fetchWithTimeout(
+        `https://api.telegram.org/bot${settings.botToken.trim()}/deleteWebhook?drop_pending_updates=false`,
+        {},
+        5000
+      );
+      res = await fetchWithTimeout(url, {}, 8000);
     }
     if (!res.ok) {
-      isPollingActive = false;
+      updateTelegramPollHealth({ lastError: `Telegram API HTTP ${res.status}` });
       return { processed: 0, boundCustomerIds: [] };
     }
 
     const data = await res.json();
     if (!data.ok || !Array.isArray(data.result)) {
-      isPollingActive = false;
+      updateTelegramPollHealth({ lastError: data.description || "Noto'g'ri API javob" });
       return { processed: 0, boundCustomerIds: [] };
     }
+
+    updateTelegramPollHealth({ lastOkAt: new Date().toISOString(), lastError: null });
 
     const updates = data.result as Array<{
       update_id: number;
       message?: {
+        message_id: number;
+        chat: { id: number; username?: string; first_name?: string; last_name?: string };
+        from?: { id: number; username?: string; first_name?: string };
+        text?: string;
+        date: number;
+      };
+      edited_message?: {
         message_id: number;
         chat: { id: number; username?: string; first_name?: string; last_name?: string };
         from?: { id: number; username?: string; first_name?: string };
@@ -1482,8 +1597,11 @@ export async function pollTelegramBotUpdates(): Promise<{
         maxUpdateId = update.update_id;
       }
 
-      const msg = update.message;
-      if (!msg || !msg.text) continue;
+      const msg = update.message || update.edited_message;
+      if (!msg || !msg.text) {
+        setLastUpdateId(maxUpdateId);
+        continue;
+      }
 
       const chatId = msg.chat.id;
       const text = msg.text.trim();
@@ -1491,178 +1609,184 @@ export async function pollTelegramBotUpdates(): Promise<{
       const senderName = msg.from?.first_name || msg.chat.first_name || "Mijoz";
       processedCount++;
 
-      // 1-HOLAT: /start link_<RAW_TOKEN> (QR-kod yoki havola orqali mijozni bog'lash)
-      if (text.startsWith("/start link_")) {
-        const rawToken = text.replace("/start link_", "").trim();
-        if (rawToken) {
-          const bindRes = await verifyAndBindCustomerTelegram(rawToken, chatId, username);
-          if (bindRes.ok && bindRes.customerId) {
-            boundCustomerIds.push(bindRes.customerId);
+      try {
+        // 1-HOLAT: /start link_<RAW_TOKEN> (QR-kod yoki havola orqali mijozni bog'lash)
+        if (text.startsWith("/start link_")) {
+          const rawToken = text.replace("/start link_", "").trim();
+          if (rawToken) {
+            const bindRes = await verifyAndBindCustomerTelegram(rawToken, chatId, username);
+            if (bindRes.ok && bindRes.customerId) {
+              boundCustomerIds.push(bindRes.customerId);
 
-            // Mijoz nomini aniqlash
-            let customerName = senderName;
-            try {
-              const localCusts = await listLocalCustomers();
-              const custObj = localCusts.find((c) => c.id === bindRes.customerId);
-              if (custObj?.name) customerName = custObj.name;
-            } catch {}
+              let customerName = senderName;
+              try {
+                const localCusts = await listLocalCustomers();
+                const custObj = localCusts.find((c) => c.id === bindRes.customerId);
+                if (custObj?.name) customerName = custObj.name;
+              } catch {}
 
-            const welcomeReply = [
-              `✅ Assalomu alaykum, hurmatli ${customerName}!`,
+              const welcomeReply = [
+                `✅ Assalomu alaykum, hurmatli ${customerName}!`,
+                ``,
+                `Sizning Telegram hisobingiz ${settings.businessName || "SavdoPro"} tizimiga muvaffaqiyatli bog'landi! 🎉`,
+                ``,
+                `Endi har bir xaridingiz (naqd, Click yoki nasiya — barcha tovarlar ro'yxati bilan) va eski qarzdan qilingan to'lovlar shaxsiy botingizga avtomatik yetkaziladi.`,
+                ``,
+                `👇 Pastdagi menyu tugmalari orqali butun tarixingizni istalgan payt ko'rishingiz mumkin:`,
+                `• 📊 Balans va Qarz`,
+                `• 📜 To'liq tarix (xaridlar + to'lovlar)`,
+                `• 🧾 Xaridlar tarixi (olgan barcha tovarlar)`,
+                `• 💰 To'lovlar tarixi (eski qarzdan berilganlari)`,
+                ``,
+                `${settings.businessName || "SavdoPro"}`,
+                `Dasturchi: MuzaffarZed`,
+              ].join("\n");
+
+              await sendTelegramDirectMessage(settings.botToken, chatId, welcomeReply, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+
+              const initialBalanceMsg = await buildCustomerBalanceMessage(
+                bindRes.customerId,
+                settings.businessName
+              );
+              if (initialBalanceMsg) {
+                await sendChunkedTelegramMessage(settings.botToken, chatId, initialBalanceMsg, {
+                  replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                });
+              }
+            } else {
+              const failReply = [
+                `⚠️ Bog'lanish amalga oshmadi:`,
+                bindRes.error || "Ulanish kodi muddati o'tgan yoki topilmadi.",
+                ``,
+                `Iltimos, do'kon kassiridan yangi QR-kod yoki havola so'rang.`,
+                ``,
+                `Dasturchi: MuzaffarZed`,
+              ].join("\n");
+
+              await sendTelegramDirectMessage(settings.botToken, chatId, failReply);
+            }
+          }
+        }
+
+        // Buyruq va tugma matnlarini normallashtirish (emoji va apostrof farqlariga chidamli)
+        else {
+          const norm = normalizeBotCommandText(text);
+          const link = await resolveCustomerByTelegramChatId(chatId);
+
+          const isStartOrHelp =
+            norm === "/start" || norm === "/help" || norm === "/yordam" || norm.startsWith("/start ");
+          const isBalanceCmd =
+            norm === "/balans" ||
+            norm === "/qarz" ||
+            norm === "/hisob" ||
+            norm.includes("balans") ||
+            norm === "qarz";
+          const isSalesCmd =
+            norm === "/xaridlar" ||
+            norm === "/sotuvlar" ||
+            norm.includes("xaridlar") ||
+            norm.includes("sotuvlar");
+          const isPaymentsCmd =
+            norm === "/tolovlar" ||
+            norm.includes("to'lovlar") ||
+            norm.includes("tolovlar");
+          const isFullHistoryCmd =
+            norm === "/tarix" ||
+            norm === "/hisobot" ||
+            norm === "/all" ||
+            norm.includes("to'liq tarix") ||
+            norm.includes("toliq tarix") ||
+            norm === "tarix";
+
+          const sendUnlinkedNotice = async () => {
+            const notLinkedReply = [
+              `Assalomu alaykum!`,
+              `Sizning Telegram hisobingiz hali ${settings.businessName || "SavdoPro"} do'kon tizimiga ulanmagan.`,
               ``,
-              `Sizning Telegram hisobingiz ${settings.businessName || "SavdoPro"} tizimiga muvaffaqiyatli bog'landi! 🎉`,
+              `Hisobingizni ulash uchun do'kon kassasida ko'rsatilgan QR-kodni skanerlang yoki sotuvchidan maxsus havola oling.`,
               ``,
-              `Endi har bir xaridingiz (naqd, Click yoki nasiya — barcha tovarlar ro'yxati bilan) va eski qarzdan qilingan to'lovlar shaxsiy botingizga avtomatik yetkaziladi.`,
-              ``,
-              `👇 Pastdagi menyu tugmalari orqali butun tarixingizni istalgan payt ko'rishingiz mumkin:`,
-              `• 📊 Balans va Qarz`,
-              `• 📜 To'liq tarix (xaridlar + to'lovlar)`,
-              `• 🧾 Xaridlar tarixi (olgan barcha tovarlar)`,
-              `• 💰 To'lovlar tarixi (eski qarzdan berilganlari)`,
-              ``,
-              `${settings.businessName || "SavdoPro"}`,
               `Dasturchi: MuzaffarZed`,
             ].join("\n");
+            await sendTelegramDirectMessage(settings.botToken, chatId, notLinkedReply);
+          };
 
-            await sendTelegramDirectMessage(settings.botToken, chatId, welcomeReply, {
-              replyMarkup: CUSTOMER_BOT_KEYBOARD,
-            });
-
-            // Ulanishi bilanoq joriy hisob va qarz ma'lumotini darhol ko'rsatamiz
-            const initialBalanceMsg = await buildCustomerBalanceMessage(
-              bindRes.customerId,
-              settings.businessName
-            );
-            if (initialBalanceMsg) {
-              await sendChunkedTelegramMessage(settings.botToken, chatId, initialBalanceMsg, {
+          if (isStartOrHelp) {
+            if (link && link.linkStatus === "linked" && link.customerId) {
+              const welcomeText = [
+                `👋 Assalomu alaykum, ${senderName}!`,
+                ``,
+                `${settings.businessName || "SavdoPro"} shaxsiy mijoz kabinetiga xush kelibsiz!`,
+                ``,
+                `✅ Sizning hisobingiz ulangan. Pastdagi tugmalardan yoki buyruqlardan foydalaning:`,
+                `/balans — Joriy qarzingiz va umumiy hisob`,
+                `/tarix — Butun xarid va to'lovlar tarixi`,
+                `/xaridlar — Olgan barcha mahsulotlaringiz (naqd va nasiya)`,
+                `/tolovlar — Eski qarzdan qilingan to'lovlar`,
+                ``,
+                `Dasturchi: MuzaffarZed`,
+              ].join("\n");
+              await sendTelegramDirectMessage(settings.botToken, chatId, welcomeText, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+            } else {
+              await sendUnlinkedNotice();
+            }
+          } else if (isFullHistoryCmd || isBalanceCmd || isSalesCmd || isPaymentsCmd) {
+            if (!link || link.linkStatus !== "linked" || !link.customerId) {
+              await sendUnlinkedNotice();
+            } else if (isFullHistoryCmd) {
+              const msgBody =
+                (await buildCustomerFullHistoryText(link.customerId, settings.businessName)) ||
+                `Tarix ma'lumotlari topilmadi.`;
+              await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+            } else if (isBalanceCmd) {
+              const msgBody =
+                (await buildCustomerBalanceMessage(link.customerId, settings.businessName)) ||
+                `Ma'lumot topilmadi.`;
+              await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+            } else if (isSalesCmd) {
+              const msgBody =
+                (await buildCustomerSalesText(link.customerId, settings.businessName)) ||
+                `Xaridlar tarixi topilmadi.`;
+              await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+            } else if (isPaymentsCmd) {
+              const msgBody =
+                (await buildCustomerPaymentsText(link.customerId, settings.businessName)) ||
+                `To'lovlar tarixi topilmadi.`;
+              await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
                 replyMarkup: CUSTOMER_BOT_KEYBOARD,
               });
             }
-          } else {
-            const failReply = [
-              `⚠️ Bog'lanish amalga oshmadi:`,
-              bindRes.error || "Ulanish kodi muddati o'tgan yoki topilmadi.",
-              ``,
-              `Iltimos, do'kon kassiridan yangi QR-kod yoki havola so'rang.`,
-              ``,
-              `Dasturchi: MuzaffarZed`,
+          } else if (link && link.linkStatus === "linked" && link.customerId) {
+            const guideMsg = [
+              `Buyruq tushunilmadi. Iltimos, pastdagi tugmalardan birini tanlang 👇`,
+              `• 📊 Balans va Qarz`,
+              `• 📜 To'liq tarix`,
+              `• 🧾 Xaridlar tarixi`,
+              `• 💰 To'lovlar tarixi`,
             ].join("\n");
-
-            await sendTelegramDirectMessage(settings.botToken, chatId, failReply);
-          }
-        }
-      }
-
-      // Buyruq va tugma matnlarini normallashtirish
-      else {
-        const norm = text.toLowerCase().trim();
-        const link = getCustomerByTelegramChatId(chatId);
-
-        const isBalanceCmd =
-          norm === "/balans" ||
-          norm === "/qarz" ||
-          norm === "/hisob" ||
-          norm === "📊 balans va qarz" ||
-          norm === "balans" ||
-          norm === "qarz";
-        const isSalesCmd =
-          norm === "/xaridlar" ||
-          norm === "/sotuvlar" ||
-          norm === "🧾 xaridlar tarixi" ||
-          norm === "xaridlar";
-        const isPaymentsCmd =
-          norm === "/tolovlar" ||
-          norm === "💰 to'lovlar tarixi" ||
-          norm === "to'lovlar" ||
-          norm === "tolovlar";
-        const isFullHistoryCmd =
-          norm === "/tarix" ||
-          norm === "/hisobot" ||
-          norm === "/all" ||
-          norm === "📜 to'liq tarix" ||
-          norm === "tarix";
-        const isStartOrHelp = norm === "/start" || norm === "/help" || norm === "/yordam";
-
-        const sendUnlinkedNotice = async () => {
-          const notLinkedReply = [
-            `Assalomu alaykum!`,
-            `Sizning Telegram hisobingiz hali ${settings.businessName || "SavdoPro"} do'kon tizimiga ulanmagan.`,
-            ``,
-            `Hisobingizni ulash uchun do'kon kassasida ko'rsatilgan QR-kodni skanerlang yoki sotuvchidan maxsus havola oling.`,
-            ``,
-            `Dasturchi: MuzaffarZed`,
-          ].join("\n");
-          await sendTelegramDirectMessage(settings.botToken, chatId, notLinkedReply);
-        };
-
-        if (isStartOrHelp) {
-          if (link && link.linkStatus === "linked" && link.customerId) {
-            const welcomeText = [
-              `👋 Assalomu alaykum, ${senderName}!`,
-              ``,
-              `${settings.businessName || "SavdoPro"} shaxsiy mijoz kabinetiga xush kelibsiz!`,
-              ``,
-              `✅ Sizning hisobingiz ulangan. Pastdagi tugmalardan yoki buyruqlardan foydalaning:`,
-              `/balans — Joriy qarzingiz va umumiy hisob`,
-              `/tarix — Butun xarid va to'lovlar tarixi`,
-              `/xaridlar — Olgan barcha mahsulotlaringiz (naqd va nasiya)`,
-              `/tolovlar — Eski qarzdan qilingan to'lovlar`,
-              ``,
-              `Dasturchi: MuzaffarZed`,
-            ].join("\n");
-            await sendTelegramDirectMessage(settings.botToken, chatId, welcomeText, {
+            await sendTelegramDirectMessage(settings.botToken, chatId, guideMsg, {
               replyMarkup: CUSTOMER_BOT_KEYBOARD,
             });
           } else {
             await sendUnlinkedNotice();
           }
-        } else if (isBalanceCmd || isSalesCmd || isPaymentsCmd || isFullHistoryCmd) {
-          if (!link || link.linkStatus !== "linked" || !link.customerId) {
-            await sendUnlinkedNotice();
-          } else if (isBalanceCmd) {
-            const msgBody =
-              (await buildCustomerBalanceMessage(link.customerId, settings.businessName)) ||
-              `Ma'lumot topilmadi.`;
-            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-              replyMarkup: CUSTOMER_BOT_KEYBOARD,
-            });
-          } else if (isSalesCmd) {
-            const msgBody =
-              (await buildCustomerSalesText(link.customerId, settings.businessName)) ||
-              `Xaridlar tarixi topilmadi.`;
-            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-              replyMarkup: CUSTOMER_BOT_KEYBOARD,
-            });
-          } else if (isPaymentsCmd) {
-            const msgBody =
-              (await buildCustomerPaymentsText(link.customerId, settings.businessName)) ||
-              `To'lovlar tarixi topilmadi.`;
-            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-              replyMarkup: CUSTOMER_BOT_KEYBOARD,
-            });
-          } else if (isFullHistoryCmd) {
-            const msgBody =
-              (await buildCustomerFullHistoryText(link.customerId, settings.businessName)) ||
-              `Tarix ma'lumotlari topilmadi.`;
-            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-              replyMarkup: CUSTOMER_BOT_KEYBOARD,
-            });
-          }
-        } else if (link && link.linkStatus === "linked" && link.customerId) {
-          // Noma'lum matn yozilganda ham qulay menyu tugmalarini ko'rsatamiz
-          const guideMsg = [
-            `Buyruq tushunilmadi. Iltimos, pastdagi tugmalardan birini tanlang 👇`,
-            `• 📊 Balans va Qarz`,
-            `• 📜 To'liq tarix`,
-            `• 🧾 Xaridlar tarixi`,
-            `• 💰 To'lovlar tarixi`,
-          ].join("\n");
-          await sendTelegramDirectMessage(settings.botToken, chatId, guideMsg, {
-            replyMarkup: CUSTOMER_BOT_KEYBOARD,
-          });
-        } else {
-          await sendUnlinkedNotice();
         }
+
+        updateTelegramPollHealth({
+          lastReplyAt: new Date().toISOString(),
+          lastProcessedCount: processedCount,
+        });
+      } finally {
+        setLastUpdateId(update.update_id);
       }
     }
 
@@ -1670,35 +1794,81 @@ export async function pollTelegramBotUpdates(): Promise<{
       setLastUpdateId(maxUpdateId);
     }
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    updateTelegramPollHealth({ lastError: msg });
     console.warn("Telegram poll updates error:", err);
   } finally {
     isPollingActive = false;
+    pollingStartedAt = 0;
   }
 
   return { processed: processedCount, boundCustomerIds };
 }
 
 /**
- * Avtomatik fon pollingini boshqarish hook / funksiyasi
+ * Yagona (Singleton) avtomatik fon pollingi + foreground uyg'onish dvigateli
  */
-export function startTelegramBotAutoPolling(intervalMs: number = 3000): () => void {
-  let timer: any = null;
-  let stopped = false;
+export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => void {
+  activePollerConsumers += 1;
 
-  const loop = async () => {
-    if (stopped) return;
-    try {
-      await pollTelegramBotUpdates();
-    } catch {}
-    if (!stopped) {
-      timer = setTimeout(loop, intervalMs);
+  if (!singletonStopFn && typeof window !== "undefined") {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+
+    const runLoop = async (delayNext = intervalMs) => {
+      if (stopped) return;
+      try {
+        await pollTelegramBotUpdates();
+      } catch {}
+      if (!stopped) {
+        const nextDelay =
+          typeof document !== "undefined" && document.visibilityState === "visible"
+            ? delayNext
+            : Math.max(delayNext, 12000);
+        timer = setTimeout(() => void runLoop(intervalMs), nextDelay);
+      }
+    };
+
+    const triggerImmediate = () => {
+      if (stopped) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (timer) clearTimeout(timer);
+      void runLoop(intervalMs);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") triggerImmediate();
+    };
+    const onFocus = () => triggerImmediate();
+    const onOnline = () => triggerImmediate();
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
     }
-  };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
 
-  void loop();
+    void runLoop(intervalMs);
 
+    singletonStopFn = () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+    };
+  }
+
+  let cleaned = false;
   return () => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
+    if (cleaned) return;
+    cleaned = true;
+    activePollerConsumers = Math.max(0, activePollerConsumers - 1);
+    if (activePollerConsumers === 0 && singletonStopFn) {
+      singletonStopFn();
+      singletonStopFn = null;
+    }
   };
 }
