@@ -111,10 +111,20 @@ function AppLayout() {
     window.addEventListener("savdopro:ota-ready", onOtaReady);
     window.addEventListener("savdopro:web-pin-changed", onPinChanged);
     const stopTgPolling = startTelegramBotAutoPolling(4000);
+    const webUpdateTimer = !isAndroidNativeApp()
+      ? setTimeout(() => {
+          void checkForFastUpdateNow().then((r) => {
+            if (r.hasUpdate && r.remoteVersion) {
+              setOtaReadyVer(r.remoteVersion);
+            }
+          });
+        }, 2500)
+      : null;
     return () => {
       unsubDb();
       unsubSync();
       stopTgPolling();
+      if (webUpdateTimer) clearTimeout(webUpdateTimer);
       window.removeEventListener("savdopro:ota-ready", onOtaReady);
       window.removeEventListener("savdopro:web-pin-changed", onPinChanged);
     };

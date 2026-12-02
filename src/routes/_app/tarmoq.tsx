@@ -261,6 +261,14 @@ export function TarmoqAndUpdatesPage() {
               {checkingUpdate ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               Yangilanishni tekshirish
             </Button>
+            <a
+              href="https://muzaffarzed.github.io/savdopro/SavdoPro.apk"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-xs font-medium hover:bg-emerald-500/20 transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" /> Yangi APK yuklash (v{updateInfo.versionName})
+            </a>
           </div>
         </div>
 

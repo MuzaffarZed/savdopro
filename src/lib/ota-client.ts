@@ -7,8 +7,8 @@
 
 import { getNativeBridge } from "./native-bridge";
 
-export const APP_VERSION_NAME = "2.6.21";
-export const APP_VERSION_CODE = 28;
+export const APP_VERSION_NAME = "2.6.22";
+export const APP_VERSION_CODE = 29;
 
 export interface OtaUpdateState {
   isNative: boolean;
@@ -100,9 +100,12 @@ export async function checkForFastUpdateNow(): Promise<WebUpdateCheckResult> {
       };
       const localState = getInstalledUpdateState();
       const remoteOta = manifest.otaVersion || manifest.versionName || APP_VERSION_NAME;
+      const remoteVer = (manifest.versionName || "").trim();
       const isNewer =
-        remoteOta !== localState.otaVersion &&
-        manifest.versionName !== undefined;
+        (remoteVer.length > 0 && remoteVer !== APP_VERSION_NAME) ||
+        (typeof localStorage !== "undefined" &&
+          Boolean(localStorage.getItem("savdopro_web_ota_ver")) &&
+          remoteOta !== localState.otaVersion);
       if (isNewer) {
         return {
           hasUpdate: true,
