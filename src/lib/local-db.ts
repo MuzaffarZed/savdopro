@@ -98,6 +98,7 @@ export interface LocalCustomer {
   created_by?: string | null;
   worker_name?: string | null;
   created_at: string;
+  updated_at?: string | null;
   deleted_at: string | null;
 }
 
@@ -514,7 +515,7 @@ function stableShortId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function buildDefaultSyncConfig(): SyncNetworkConfig {
+function buildDefaultSyncConfig(preserveLegacyStore = false): SyncNetworkConfig {
   const devId =
     typeof localStorage !== "undefined"
       ? localStorage.getItem("savdopro_device_id") ||
@@ -530,12 +531,12 @@ function buildDefaultSyncConfig(): SyncNetworkConfig {
       : stableShortId("dev");
 
   return {
-    enabled: true,
+    enabled: preserveLegacyStore,
     mode: "supabase",
     serverUrl: "",
-    networkCode: "savdopro-2026",
+    networkCode: preserveLegacyStore ? "savdopro-2026" : "",
     workerId: devId.replace("dev_", "w_"),
-    workerName: "Muzaffar",
+    workerName: preserveLegacyStore ? "Muzaffar" : "Foydalanuvchi",
     workerRole: "worker",
     branchLabel: "Asosiy",
     deviceId: devId,
@@ -548,14 +549,24 @@ function buildDefaultSyncConfig(): SyncNetworkConfig {
 
 async function readSyncConfigInternal(db: IDBPDatabase): Promise<SyncNetworkConfig> {
   const row = await db.get(STORES.meta, "sync_config");
-  const defaults = buildDefaultSyncConfig();
   if (!row?.value || typeof row.value !== "object") {
+    // Mavjud ilovadan yangilanganda eski bazani (savdopro-2026) yo'qotmay saqlab qolamiz,
+    // lekin mutlaqo yangi begona qurilmalar avtomatik Mustaqil (shaxsiy) rejimda ochiladi.
+    const [salesCnt, custCnt, prodCnt] = await Promise.all([
+      db.count(STORES.sales),
+      db.count(STORES.customers),
+      db.count(STORES.products),
+    ]);
+    const hasExistingData = salesCnt > 0 || custCnt > 0 || prodCnt > 0;
+    const defaults = buildDefaultSyncConfig(hasExistingData);
     return defaults;
   }
+  const defaults = buildDefaultSyncConfig(true);
   const saved = row.value as Partial<SyncNetworkConfig>;
   return {
     ...defaults,
     ...saved,
+    networkCode: saved.networkCode !== undefined ? String(saved.networkCode).trim() : defaults.networkCode,
     workerId: saved.workerId?.trim() || defaults.workerId,
     workerName: saved.workerName?.trim() || defaults.workerName,
     deviceId: saved.deviceId?.trim() || defaults.deviceId,
@@ -572,11 +583,14 @@ export async function saveSyncNetworkConfig(
 ): Promise<SyncNetworkConfig> {
   const db = await ensureLocalDB();
   const prev = await readSyncConfigInternal(db);
+  const nextEnabled = patch.enabled !== undefined ? patch.enabled : prev.enabled;
+  const rawCode = (patch.networkCode !== undefined ? patch.networkCode : prev.networkCode).trim().toLowerCase();
   const next: SyncNetworkConfig = {
     ...prev,
     ...patch,
+    enabled: nextEnabled,
     serverUrl: (patch.serverUrl !== undefined ? patch.serverUrl : prev.serverUrl).trim().replace(/\/+$/, ""),
-    networkCode: (patch.networkCode !== undefined ? patch.networkCode : prev.networkCode).trim() || "savdopro-2026",
+    networkCode: rawCode,
     workerName: (patch.workerName !== undefined ? patch.workerName : prev.workerName).trim() || prev.workerName,
     workerId: (patch.workerId !== undefined ? patch.workerId : prev.workerId).trim() || prev.workerId,
     branchLabel: (patch.branchLabel !== undefined ? patch.branchLabel : prev.branchLabel).trim() || "Asosiy",
@@ -1238,6 +1252,7 @@ export async function createLocalCustomer(input: {
     created_by: syncCfg.workerId,
     worker_name: syncCfg.workerName,
     created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
     deleted_at: null,
   };
   await db.put(STORES.customers, cust);
@@ -1257,6 +1272,7 @@ export async function updateLocalCustomer(
     ...prev,
     ...patch,
     name: patch.name !== undefined ? patch.name.trim() : prev.name,
+    updated_at: new Date().toISOString(),
   };
   await db.put(STORES.customers, next);
   await recalcCustomerBalance(id, db);
@@ -2725,6 +2741,8 @@ export async function applySyncedCatalogFromServer(payload: {
   customers?: Partial<LocalCustomer>[];
   sales?: Partial<LocalSale>[];
   payments?: Partial<LocalPayment>[];
+  deletedProductIds?: string[];
+  deletedCustomerIds?: string[];
   syncCustomerBalances?: boolean;
 }): Promise<{ productsMerged: number; customersMerged: number; salesMerged: number; paymentsMerged: number }> {
   const db = await ensureLocalDB();
@@ -2741,6 +2759,22 @@ export async function applySyncedCatalogFromServer(payload: {
     db.getAll(STORES.sales) as Promise<LocalSale[]>,
     db.getAll(STORES.payments) as Promise<LocalPayment[]>,
   ]);
+
+  // Apply remote soft-deletes (tombstones) cleanly across devices
+  const delProdSet = new Set(payload.deletedProductIds ?? []);
+  for (const p of existingProducts) {
+    if (delProdSet.has(p.id) && !p.deleted_at) {
+      await db.put(STORES.products, { ...p, deleted_at: now });
+      productsMerged += 1;
+    }
+  }
+  const delCustSet = new Set(payload.deletedCustomerIds ?? []);
+  for (const c of existingCustomers) {
+    if (delCustSet.has(c.id) && !c.deleted_at) {
+      await db.put(STORES.customers, { ...c, deleted_at: now });
+      customersMerged += 1;
+    }
+  }
 
   // Identify customers that still have un-pushed offline sales/payments so we never clobber unsynced local debt!
   const dirtyCustomerIds = new Set<string>();
@@ -2872,19 +2906,47 @@ export async function applySyncedCatalogFromServer(payload: {
           rc.balance !== undefined &&
           !dirtyCustomerIds.has(existing.id) &&
           Math.abs(roundMoney(existing.balance) - roundMoney(rc.balance)) > 0.01;
-        const needPhone = !existing.phone && rc.phone;
-        const needAddr = !existing.address && rc.address;
-        if (shouldSyncBal || needPhone || needAddr) {
+        const needPhone = !existing.phone && !!rc.phone;
+        const needAddr = !existing.address && !!rc.address;
+        const needLat = existing.latitude == null && rc.latitude != null;
+        const needLng = existing.longitude == null && rc.longitude != null;
+        const needImg = !existing.image_url && !!rc.image_url;
+        const needLimit = !(existing.credit_limit > 0) && safeNumber(rc.credit_limit, 0) > 0;
+        const remoteNewer =
+          !!rc.updated_at &&
+          !!existing.updated_at &&
+          String(rc.updated_at) > String(existing.updated_at);
+        const needRemoteUpdate =
+          remoteNewer &&
+          (rc.name !== existing.name ||
+            (rc.phone ?? null) !== existing.phone ||
+            (rc.address ?? null) !== existing.address ||
+            (rc.latitude ?? null) !== existing.latitude ||
+            (rc.longitude ?? null) !== existing.longitude ||
+            (rc.image_url ?? null) !== existing.image_url ||
+            safeNumber(rc.credit_limit, existing.credit_limit) !== existing.credit_limit);
+
+        if (shouldSyncBal || needPhone || needAddr || needLat || needLng || needImg || needLimit || needRemoteUpdate) {
           const localOnlyBal = computeCustomerBalance({
             opening_balance: existing.opening_balance,
             completedSales: completedSalesByCust.get(existing.id) ?? [],
             debtOnlyPayments: debtPaysByCust.get(existing.id) ?? [],
           });
           const serverBal = roundMoney(rc.balance);
-          const updated = {
+          const updated: LocalCustomer = {
             ...existing,
-            phone: existing.phone ?? rc.phone ?? null,
-            address: existing.address ?? rc.address ?? null,
+            name: remoteNewer && rc.name ? rc.name.trim() : existing.name,
+            phone: remoteNewer ? (rc.phone ?? existing.phone ?? null) : (existing.phone ?? rc.phone ?? null),
+            address: remoteNewer ? (rc.address ?? existing.address ?? null) : (existing.address ?? rc.address ?? null),
+            latitude: remoteNewer ? (rc.latitude ?? existing.latitude ?? null) : (existing.latitude ?? rc.latitude ?? null),
+            longitude: remoteNewer ? (rc.longitude ?? existing.longitude ?? null) : (existing.longitude ?? rc.longitude ?? null),
+            image_url: remoteNewer ? (rc.image_url ?? existing.image_url ?? null) : (existing.image_url ?? rc.image_url ?? null),
+            credit_limit: remoteNewer
+              ? safeNumber(rc.credit_limit, existing.credit_limit)
+              : existing.credit_limit > 0
+                ? existing.credit_limit
+                : safeNumber(rc.credit_limit, 0),
+            updated_at: rc.updated_at ?? existing.updated_at ?? now,
             ...(shouldSyncBal
               ? {
                   balance: serverBal,

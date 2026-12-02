@@ -432,7 +432,12 @@ const server = http.createServer(async (req, res) => {
               name: c.name || prev.name,
               phone: c.phone ?? prev.phone,
               address: c.address ?? prev.address,
+              latitude: c.latitude !== undefined && c.latitude !== null ? c.latitude : prev.latitude,
+              longitude: c.longitude !== undefined && c.longitude !== null ? c.longitude : prev.longitude,
+              image_url: c.image_url !== undefined && c.image_url !== null ? c.image_url : prev.image_url,
+              credit_limit: c.credit_limit !== undefined ? c.credit_limit : prev.credit_limit,
               pinned: c.pinned !== undefined ? c.pinned : prev.pinned,
+              updated_at: c.updated_at ?? now,
               deleted_at: c.deleted_at ?? prev.deleted_at,
               opening_balance: prev.opening_balance ?? c.opening_balance ?? 0,
               synced_at: now,
@@ -671,6 +676,13 @@ const server = http.createServer(async (req, res) => {
       .filter((p) => p && !p.deleted_at)
       .sort((a, b) => (a.sort_order ?? 999999) - (b.sort_order ?? 999999));
 
+    const deletedProductIds = Object.values(db.products)
+      .filter((p) => p && p.deleted_at)
+      .map((p) => p.id);
+    const deletedCustomerIds = Object.values(db.customers)
+      .filter((c) => c && c.deleted_at)
+      .map((c) => c.id);
+
     sendJson(res, 200, {
       ok: true,
       serverTime: new Date().toISOString(),
@@ -682,6 +694,8 @@ const server = http.createServer(async (req, res) => {
       payments: scopedPayments,
       customers,
       products: productsList,
+      deletedProductIds,
+      deletedCustomerIds,
       productSummary: Array.from(prodAgg.values()).sort((a, b) => b.sum - a.sum),
       hourlyChart: hourly,
     });
@@ -699,12 +713,20 @@ const server = http.createServer(async (req, res) => {
     const products = Object.values(db.products)
       .filter((p) => p && !p.deleted_at)
       .sort((a, b) => (a.sort_order ?? 999999) - (b.sort_order ?? 999999));
+    const deletedProductIds = Object.values(db.products)
+      .filter((p) => p && p.deleted_at)
+      .map((p) => p.id);
+    const deletedCustomerIds = Object.values(db.customers)
+      .filter((c) => c && c.deleted_at)
+      .map((c) => c.id);
 
     sendJson(res, 200, {
       ok: true,
       serverTime: new Date().toISOString(),
       customers,
       products,
+      deletedProductIds,
+      deletedCustomerIds,
     });
     return;
   }

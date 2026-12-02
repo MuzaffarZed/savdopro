@@ -46,6 +46,7 @@ import {
   refreshPendingStatus,
   subscribeNetworkSyncState,
   testNetworkServerConnection,
+  verifyOrCreateCloudNetwork,
 } from "@/lib/network-sync";
 import {
   applyWebBrowserReload,
@@ -54,12 +55,13 @@ import {
 } from "@/lib/ota-client";
 import { cn } from "@/lib/utils";
 import syncMigrationSql from "../../../supabase/migrations/20261128190000_savdopro_network_sync.sql?raw";
+import storeIsolationSql from "../../../supabase/migrations/20261203020000_savdopro_store_isolation_and_media.sql?raw";
 
 export const Route = createFileRoute("/_app/tarmoq")({
   component: TarmoqAndUpdatesPage,
 });
 
-const SUPABASE_SQL_SNIPPET = syncMigrationSql;
+const SUPABASE_SQL_SNIPPET = `${syncMigrationSql}\n\n${storeIsolationSql}`;
 const SUPABASE_SQL_EDITOR_URL = "https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new";
 
 export function TarmoqAndUpdatesPage() {
@@ -76,6 +78,11 @@ export function TarmoqAndUpdatesPage() {
   const [pinCfg, setPinCfg] = useState<WebPinConfig>(getWebPinConfig);
   const [newPinInput, setNewPinInput] = useState("");
   const [pinOnApk, setPinOnApk] = useState<boolean>(() => getWebPinConfig().applyOnNativeApk);
+  const [newStoreCode, setNewStoreCode] = useState("");
+  const [newStoreTitle, setNewStoreTitle] = useState("");
+  const [storeAdminPass, setStoreAdminPass] = useState("");
+  const [oldStorePass, setOldStorePass] = useState("");
+  const [storeBusy, setStoreBusy] = useState(false);
 
   useEffect(() => {
     void consumeNetworkJoinUrlParams()
@@ -426,6 +433,84 @@ export function TarmoqAndUpdatesPage() {
               Oxirgi aloqa: {cfg.lastPushAt ? fmtDate(cfg.lastPushAt) : "Hali yo'q"}
             </span>
           </div>
+
+          {cfg.mode === "supabase" && (
+            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold text-emerald-300">
+                Shaxsiy Do'kon Yaratish yoki Do'kon Parolini Himoyalash
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Begonalar do'koningizga kira olmasligi uchun o'z Do'kon kodingizni yarating yoki amaldagi kodingizga ({cfg.networkCode || "kiritilmagan"}) Veb/Admin parol o'rnating.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Input
+                  value={newStoreCode}
+                  onChange={(e) => setNewStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+                  placeholder={`Do'kon kodi (${cfg.networkCode || "masalan: mening-dokonim"})`}
+                  className="h-8 text-xs font-mono"
+                />
+                <Input
+                  value={newStoreTitle}
+                  onChange={(e) => setNewStoreTitle(e.target.value)}
+                  placeholder="Do'kon nomi (ixtiyoriy)"
+                  className="h-8 text-xs"
+                />
+                <Input
+                  type="password"
+                  value={storeAdminPass}
+                  onChange={(e) => setStoreAdminPass(e.target.value)}
+                  placeholder="Yangi Shaxsiy / Admin parol *"
+                  className="h-8 text-xs"
+                />
+                <Input
+                  type="password"
+                  value={oldStorePass}
+                  onChange={(e) => setOldStorePass(e.target.value)}
+                  placeholder="Eski parol (o'zgartirish bo'lsa)"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={storeBusy}
+                  onClick={() => {
+                    const targetCode = (newStoreCode || cfg.networkCode).trim().toLowerCase();
+                    if (!targetCode || storeAdminPass.trim().length < 4) {
+                      toast.error("Do'kon kodi va kamida 4 belgili parol kiriting");
+                      return;
+                    }
+                    setStoreBusy(true);
+                    void verifyOrCreateCloudNetwork({
+                      networkCode: targetCode,
+                      password: storeAdminPass,
+                      mode: newStoreCode.trim() && newStoreCode.trim() !== cfg.networkCode ? "create" : "set_password",
+                      title: newStoreTitle,
+                      ownerName: cfg.workerName,
+                      oldPassword: oldStorePass,
+                    })
+                      .then(async (res) => {
+                        if (!res.ok) {
+                          toast.error(res.error || "Saqlab bo'lmadi");
+                          return;
+                        }
+                        await saveCfg(
+                          { enabled: true, mode: "supabase", networkCode: res.code || targetCode, workerRole: "boss" },
+                          `Do'kon (${res.code || targetCode}) parol bilan himoyalandi!`
+                        );
+                        setStoreAdminPass("");
+                        setOldStorePass("");
+                        setNewStoreCode("");
+                      })
+                      .finally(() => setStoreBusy(false));
+                  }}
+                >
+                  {storeBusy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Lock className="h-3.5 w-3.5 mr-1" />}
+                  {newStoreCode.trim() && newStoreCode.trim() !== cfg.networkCode ? "Yangi Do'kon Yaratish" : "Do'konga Veb-Parol Qo'yish"}
+                </Button>
+              </div>
+            </div>
+          )}
 
           {cfg.lastSyncError && (
             <div className="text-xs text-rose-400 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2">

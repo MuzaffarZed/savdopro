@@ -841,6 +841,7 @@ function CustomersPage() {
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.currentTarget.value = "";
                         if (f) void uploadImageForCreate(f);
                       }}
                     />
@@ -852,6 +853,7 @@ function CustomersPage() {
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.currentTarget.value = "";
                         if (f) void uploadImageForCreate(f);
                       }}
                     />
@@ -1075,20 +1077,28 @@ function CustomersPage() {
                   className="w-full text-left pl-4 pr-3 pt-3 pb-2.5 active:bg-accent/30 transition-colors"
                 >
                   <div className="flex items-start gap-2.5">
-                    <div
-                      className={cn(
-                        "shrink-0 flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold font-mono",
-                        bal > 0
-                          ? isOverLimit
-                            ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
-                            : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                          : bal < 0
-                            ? "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
-                            : "bg-muted/70 text-muted-foreground border border-border/50",
-                      )}
-                    >
-                      {initials}
-                    </div>
+                    {c.image_url ? (
+                      <img
+                        src={c.image_url}
+                        alt={c.name}
+                        className="shrink-0 h-10 w-10 rounded-xl object-cover border border-border/60"
+                      />
+                    ) : (
+                      <div
+                        className={cn(
+                          "shrink-0 flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold font-mono",
+                          bal > 0
+                            ? isOverLimit
+                              ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
+                              : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                            : bal < 0
+                              ? "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
+                              : "bg-muted/70 text-muted-foreground border border-border/50",
+                        )}
+                      >
+                        {initials}
+                      </div>
+                    )}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-[15px] font-bold leading-snug text-foreground break-words">
@@ -1097,9 +1107,14 @@ function CustomersPage() {
                         </div>
                         <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                       </div>
-                      {c.phone && (
-                        <div className="mt-0.5 text-xs text-muted-foreground font-mono">
-                          {c.phone}
+                      {(c.phone || (c.latitude != null && c.longitude != null)) && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground font-mono">
+                          {c.phone && <span>{c.phone}</span>}
+                          {c.latitude != null && c.longitude != null && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-sans font-medium text-emerald-400">
+                              <MapPin className="h-3 w-3" /> GPS
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1171,13 +1186,13 @@ function CustomersPage() {
                 </button>
 
                 {/* Separate bottom action row — clean touch targets, zero overlap */}
-                <div className="pl-4 pr-3 py-2 border-t border-border/60 bg-muted/25 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                <div className="pl-3.5 pr-3 py-2 border-t border-border/60 bg-muted/25 flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
                       onClick={() => void updateLocalCustomer(c.id, { pinned: !c.pinned }).then(() => qc.invalidateQueries())}
                       className={cn(
-                        "inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors active:scale-95",
+                        "inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors active:scale-95",
                         c.pinned
                           ? "border-amber-500/40 bg-amber-500/15 text-amber-400"
                           : "border-border/70 bg-background/70 text-muted-foreground"
@@ -1185,17 +1200,17 @@ function CustomersPage() {
                       aria-label={c.pinned ? "Sevimlidan olish" : "Tepaga qotirish"}
                       title={c.pinned ? "Sevimlidan olish" : "Tepaga qotirish ⭐"}
                     >
-                      <Star className={cn("h-4 w-4", c.pinned && "fill-amber-400")} />
+                      <Star className={cn("h-3.5 w-3.5", c.pinned && "fill-amber-400")} />
                     </button>
                     {c.phone && (
                       <>
                         <a
                           href={`tel:${c.phone.replace(/[^+\d]/g, "")}`}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition-colors active:scale-95"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition-colors active:scale-95"
                           aria-label="Qo'ng'iroq"
                           title="Qo'ng'iroq qilish"
                         >
-                          <Phone className="h-4 w-4" />
+                          <Phone className="h-3.5 w-3.5" />
                         </a>
                         <button
                           type="button"
@@ -1209,40 +1224,52 @@ function CustomersPage() {
                             const res = sendDeviceSms(c.phone!, smsText, false);
                             if (!res.ok) toast.error(res.error || "SMS yuborib bo'lmadi");
                           }}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400 transition-colors active:scale-95"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400 transition-colors active:scale-95"
                           aria-label="SMS yuborish"
                           title="SIM-kartadan SMS yuborish"
                         >
-                          <MessageSquare className="h-4 w-4" />
+                          <MessageSquare className="h-3.5 w-3.5" />
                         </button>
                       </>
                     )}
                     <button
                       type="button"
                       onClick={() => setLinkCustomer({ id: c.id, name: c.name, phone: c.phone })}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400 transition-colors active:scale-95"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400 transition-colors active:scale-95"
                       aria-label="Telegram botga ulash"
                       title="Telegram botga ulash"
                     >
-                      <Send className="h-4 w-4" />
+                      <Send className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setAktSverkaCustomer(c)}
-                      className="inline-flex h-9 px-2.5 items-center justify-center gap-1 rounded-xl border border-border/70 bg-background/70 text-xs font-medium text-foreground/85 transition-colors active:scale-95"
+                      className="inline-flex h-8 px-2 items-center justify-center gap-1 rounded-xl border border-border/70 bg-background/70 text-[11px] font-medium text-foreground/85 transition-colors active:scale-95"
                       title="Akt sverka"
                     >
                       <FileText className="h-3.5 w-3.5 text-primary" />
                       <span>Akt</span>
                     </button>
+                    {c.latitude != null && c.longitude != null && (
+                      <a
+                        href={mapsUrl(c.latitude, c.longitude)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition-colors active:scale-95"
+                        aria-label="Xaritada ochish"
+                        title="Xaritada yo'l ko'rsatish"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                      </a>
+                    )}
                   </div>
 
                   <button
                     type="button"
                     onClick={() => openPayFor(c)}
-                    className="inline-flex h-9 px-3.5 items-center justify-center rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-sm transition-colors active:scale-95 shrink-0"
+                    className="inline-flex h-8 px-3 items-center justify-center rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-sm transition-colors active:scale-95 shrink-0 ml-auto"
                   >
-                    <Wallet className="h-3.5 w-3.5 mr-1.5" /> To'lov
+                    <Wallet className="h-3.5 w-3.5 mr-1" /> To'lov
                   </button>
                 </div>
               </div>
@@ -1278,16 +1305,37 @@ function CustomersPage() {
                   return (
                     <tr key={c.id} className="hover:bg-accent/30 transition-colors">
                       <td className="px-4 py-3 font-medium">
-                        <button
-                          onClick={() => setQuickId(c.id)}
-                          className="flex items-center gap-2 hover:text-primary text-left transition-colors"
-                        >
-                          <div className="h-7 w-7 rounded-lg bg-accent/60 flex items-center justify-center text-muted-foreground">
-                            <User className="h-3.5 w-3.5" />
-                          </div>
-                          <span className="font-semibold break-words leading-snug">{c.name}</span>
-                          <ChevronRight className="h-3 w-3 text-muted-foreground" />
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => setQuickId(c.id)}
+                            className="flex items-center gap-2 hover:text-primary text-left transition-colors"
+                          >
+                            {c.image_url ? (
+                              <img
+                                src={c.image_url}
+                                alt={c.name}
+                                className="h-8 w-8 rounded-lg object-cover border border-border/60 shrink-0"
+                              />
+                            ) : (
+                              <div className="h-8 w-8 rounded-lg bg-accent/60 flex items-center justify-center text-muted-foreground shrink-0">
+                                <User className="h-3.5 w-3.5" />
+                              </div>
+                            )}
+                            <span className="font-semibold break-words leading-snug">{c.name}</span>
+                            <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                          </button>
+                          {c.latitude != null && c.longitude != null && (
+                            <a
+                              href={mapsUrl(c.latitude, c.longitude)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+                              title="Do'kon lokatsiyasini xaritada ochish"
+                            >
+                              <MapPin className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         {bal === 0 ? (
@@ -2142,6 +2190,7 @@ function CustomersPage() {
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.currentTarget.value = "";
                     if (f) void uploadCustomerImage(f);
                   }}
                 />
@@ -2153,6 +2202,7 @@ function CustomersPage() {
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.currentTarget.value = "";
                     if (f) void uploadCustomerImage(f);
                   }}
                 />

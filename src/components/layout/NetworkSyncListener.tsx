@@ -10,27 +10,26 @@ import { isAndroidNativeApp } from "@/lib/native-bridge";
 import { toast } from "sonner";
 
 /**
- * Orqa fonda avtomatik tarmoq sinxronizatori:
+ * Orqa fonda 2 tomonlama avtomatik tarmoq sinxronizatori (APK <-> Cloud <-> Website):
  * - Ilova ochilganda URL (?joinServer=...&joinCode=...) orqali tezkor ulanishni qabul qiladi
- * - Veb-sayt (muzaffarzed.github.io/savdopro/) brauzerda ochilganda barcha telefonlardan tushgan
- *   mahsulot, mijoz, sotuv va to'lovlarni ham avtomatik tortib ko'rsatadi
- * - Internet chiqqanda va har bir yangi sotuv/to'lovdan 2 soniya o'tib markazga yuboradi
+ * - Ham APK da, ham Veb-saytda (muzaffarzed.github.io/savdopro/) barcha mahsulot,
+ *   mijoz (do'kon rasmi va GPS lokatsiyasi bilan), sotuv va to'lovlarni 2 tomonlama almashadi
+ * - Internet chiqqanda va har bir yangi sotuv/to'lovdan ~2 soniya o'tib markazga yuboradi
  * Dasturchi: MuzaffarZed
  */
 export function NetworkSyncListener() {
   useEffect(() => {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let alive = true;
-    const isWebBrowser = !isAndroidNativeApp();
 
-    const triggerSync = async (alsoPullOnWeb = false) => {
+    const triggerSync = async (alsoPull = false) => {
       if (!alive) return;
       const cfg = await getSyncNetworkConfig();
       await refreshPendingStatus();
-      if (!cfg.enabled || !cfg.autoSync) return;
+      if (!cfg.enabled || !cfg.networkCode || !cfg.autoSync) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       await pushLocalChangesToNetwork({ silent: true });
-      if (isWebBrowser && alsoPullOnWeb) {
+      if (alsoPull) {
         await pullCatalogFromNetwork().catch(() => null);
       }
     };
@@ -47,7 +46,7 @@ export function NetworkSyncListener() {
         void refreshPendingStatus();
         if (store !== "meta") {
           if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => void triggerSync(false), 2200);
+          debounceTimer = setTimeout(() => void triggerSync(false), 2000);
         }
       }
     });
@@ -63,7 +62,7 @@ export function NetworkSyncListener() {
 
     const interval = setInterval(() => {
       void triggerSync(true);
-    }, 45000);
+    }, isAndroidNativeApp() ? 45000 : 30000);
 
     return () => {
       alive = false;

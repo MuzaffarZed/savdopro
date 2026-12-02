@@ -59,6 +59,8 @@ export interface NetworkOverviewPayload {
   products: LocalProduct[];
   hourlyChart: Array<{ hour: string; total: number; count: number }>;
   productSummary: Array<{ name: string; unit: string; qty: number; sum: number }>;
+  deletedProductIds?: string[];
+  deletedCustomerIds?: string[];
 }
 
 export interface SyncLiveState {
@@ -367,6 +369,8 @@ export async function pullCatalogFromNetwork(): Promise<{
   let customers: Partial<LocalCustomer>[] = [];
   let sales: Partial<LocalSale>[] = [];
   let payments: Partial<LocalPayment>[] = [];
+  let deletedProductIds: string[] = [];
+  let deletedCustomerIds: string[] = [];
 
   if (cfg.mode === "supabase") {
     const overview = await fetchNetworkOverview({ date: "all", workerId: "all", preferServer: true });
@@ -374,6 +378,8 @@ export async function pullCatalogFromNetwork(): Promise<{
     customers = overview.customers;
     sales = overview.sales || [];
     payments = overview.payments || [];
+    deletedProductIds = overview.deletedProductIds || [];
+    deletedCustomerIds = overview.deletedCustomerIds || [];
   } else {
     const [catRes, ovRes] = await Promise.all([
       fetchJsonWithTimeout(
@@ -391,6 +397,16 @@ export async function pullCatalogFromNetwork(): Promise<{
     customers = Array.isArray(catRes.customers) ? catRes.customers : [];
     sales = Array.isArray(ovRes?.sales) ? ovRes.sales : [];
     payments = Array.isArray(ovRes?.payments) ? ovRes.payments : [];
+    deletedProductIds = Array.isArray(catRes.deletedProductIds)
+      ? catRes.deletedProductIds
+      : Array.isArray(ovRes?.deletedProductIds)
+        ? ovRes.deletedProductIds
+        : [];
+    deletedCustomerIds = Array.isArray(catRes.deletedCustomerIds)
+      ? catRes.deletedCustomerIds
+      : Array.isArray(ovRes?.deletedCustomerIds)
+        ? ovRes.deletedCustomerIds
+        : [];
   }
 
   const merged = await applySyncedCatalogFromServer({
@@ -398,6 +414,8 @@ export async function pullCatalogFromNetwork(): Promise<{
     customers,
     sales,
     payments,
+    deletedProductIds,
+    deletedCustomerIds,
     syncCustomerBalances: true,
   });
   await saveSyncNetworkConfig({ lastPullAt: new Date().toISOString(), lastSyncError: null });
@@ -578,6 +596,107 @@ function buildOverviewFromRecords(params: {
   };
 }
 
+export async function hashStoreSecret(secret: string): Promise<string> {
+  const salted = `savdopro_store_sec_${secret.trim()}_2026`;
+  if (typeof window !== "undefined" && window.crypto?.subtle) {
+    const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(salted));
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  let h = 0;
+  for (let i = 0; i < salted.length; i++) {
+    h = (h << 5) - h + salted.charCodeAt(i);
+    h |= 0;
+  }
+  return `fb_${Math.abs(h).toString(16)}`;
+}
+
+export async function verifyOrCreateCloudNetwork(params: {
+  networkCode: string;
+  password: string;
+  mode: "create" | "verify" | "set_password";
+  title?: string;
+  ownerName?: string;
+  oldPassword?: string;
+}): Promise<{
+  ok: boolean;
+  exists?: boolean;
+  hasPassword?: boolean;
+  code?: string;
+  title?: string;
+  owner_name?: string;
+  error?: string;
+}> {
+  const cleanCode = params.networkCode.trim().toLowerCase();
+  if (cleanCode.length < 3) {
+    return { ok: false, error: "Do'kon kodi kamida 3 ta belgidan iborat bo'lsin" };
+  }
+  const passwordHash = params.password.trim() ? await hashStoreSecret(params.password) : "";
+  const oldPasswordHash = params.oldPassword?.trim() ? await hashStoreSecret(params.oldPassword) : null;
+
+  try {
+    const { data, error } = await (supabase.rpc as unknown as (
+      fn: string,
+      args: Record<string, unknown>
+    ) => Promise<{
+      data: {
+        ok?: boolean;
+        exists?: boolean;
+        hasPassword?: boolean;
+        code?: string;
+        title?: string;
+        owner_name?: string;
+      } | null;
+      error: { message: string } | null;
+    }>)("sp_network_register_or_verify", {
+      _network_code: cleanCode,
+      _title: params.title?.trim() || null,
+      _owner_name: params.ownerName?.trim() || null,
+      _password_hash: passwordHash,
+      _mode: params.mode,
+      _old_password_hash: oldPasswordHash,
+    });
+    if (error) {
+      if (
+        (error.message || "").includes("Could not find the function") &&
+        params.mode === "verify"
+      ) {
+        // Fallback when 20261203020000 migration isn't applied in SQL Editor yet: verify via sp_sync_overview
+        const fb = await testNetworkServerConnection({
+          enabled: true,
+          mode: "supabase",
+          serverUrl: "",
+          networkCode: cleanCode,
+          workerId: "web",
+          workerName: "Web",
+          workerRole: "boss",
+          branchLabel: "Veb",
+          deviceId: "web",
+          autoSync: true,
+          lastPushAt: null,
+          lastPullAt: null,
+          lastSyncError: null,
+        });
+        if (fb.ok) {
+          return { ok: true, exists: true, hasPassword: false, code: cleanCode, title: cleanCode };
+        }
+      }
+      return { ok: false, error: error.message };
+    }
+    return {
+      ok: Boolean(data?.ok),
+      exists: data?.exists,
+      hasPassword: data?.hasPassword,
+      code: data?.code ?? cleanCode,
+      title: data?.title,
+      owner_name: data?.owner_name,
+    };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
 export async function fetchNetworkOverview(opts: {
   date: string; // YYYY-MM-DD or "all"
   workerId: string;
@@ -599,11 +718,13 @@ export async function fetchNetworkOverview(opts: {
           customers?: LocalCustomer[];
           sales?: LocalSale[];
           payments?: LocalPayment[];
+          deletedProductIds?: string[];
+          deletedCustomerIds?: string[];
         } | null;
         error: { message: string } | null;
       }>)("sp_sync_overview", { _network_code: cfg.networkCode });
       if (error) throw new Error(error.message);
-      return buildOverviewFromRecords({
+      const ov = buildOverviewFromRecords({
         source: "supabase",
         serverTime: data?.serverTime ?? new Date().toISOString(),
         rawWorkers: data?.workers ?? [],
@@ -614,6 +735,11 @@ export async function fetchNetworkOverview(opts: {
         date: opts.date,
         workerId: opts.workerId,
       });
+      return {
+        ...ov,
+        deletedProductIds: Array.isArray(data?.deletedProductIds) ? data!.deletedProductIds : [],
+        deletedCustomerIds: Array.isArray(data?.deletedCustomerIds) ? data!.deletedCustomerIds : [],
+      };
     }
 
     if (cfg.serverUrl) {
@@ -637,6 +763,8 @@ export async function fetchNetworkOverview(opts: {
         products: Array.isArray(res.products) ? res.products : [],
         hourlyChart: Array.isArray(res.hourlyChart) ? res.hourlyChart : [],
         productSummary: Array.isArray(res.productSummary) ? res.productSummary : [],
+        deletedProductIds: Array.isArray(res.deletedProductIds) ? res.deletedProductIds : [],
+        deletedCustomerIds: Array.isArray(res.deletedCustomerIds) ? res.deletedCustomerIds : [],
       };
     }
   }

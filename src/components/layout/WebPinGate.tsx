@@ -1,18 +1,38 @@
 import React, { useState } from "react";
-import { Lock, ShieldCheck, Delete } from "lucide-react";
+import { Lock, ShieldCheck, Delete, Store, UserPlus, WifiOff, Loader2, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { verifyAndUnlockWebPin } from "@/lib/web-lock";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import {
+  getWebPinConfig,
+  signInWebsiteToStore,
+  signOutWebsiteStore,
+  verifyAndUnlockWebPin,
+} from "@/lib/web-lock";
+import { toast } from "sonner";
 
 interface WebPinGateProps {
   onUnlocked: () => void;
 }
 
 export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
+  const pinCfg = getWebPinConfig();
+  const [view, setView] = useState<"pin" | "login" | "create">(
+    pinCfg.enabled && pinCfg.pinHash ? "pin" : "login"
+  );
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const tryUnlock = async (candidate: string) => {
+  const [storeCode, setStoreCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [storeTitle, setStoreTitle] = useState("");
+  const [profileName, setProfileName] = useState("Muzaffar (Veb)");
+  const [role, setRole] = useState<"boss" | "worker">("boss");
+  const [rememberDevice, setRememberDevice] = useState(true);
+
+  const tryUnlockPin = async (candidate: string) => {
     if (candidate.length < 4 || busy) return;
     setBusy(true);
     setError("");
@@ -43,74 +63,254 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
     setError("");
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-md p-4">
-      <div className="w-full max-w-xs rounded-2xl border border-border/80 bg-card p-6 shadow-2xl space-y-5 text-center">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
-          <Lock className="h-6 w-6" />
-        </div>
-        <div className="space-y-1">
-          <h2 className="text-base font-bold text-foreground">SavdoPro Himoya Qulfi</h2>
-          <p className="text-xs text-muted-foreground">
-            Davom etish uchun 4–6 xonali PIN-kodingizni kiriting
-          </p>
-        </div>
+  const handleStoreSubmit = async (mode: "login" | "create" | "offline_local") => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await signInWebsiteToStore({
+        mode,
+        networkCode: storeCode,
+        password,
+        storeTitle,
+        profileName,
+        role,
+        rememberDevice,
+      });
+      if (res.ok) {
+        toast.success(res.message);
+        onUnlocked();
+      } else {
+        setError(res.message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
-        <div className="flex items-center justify-center gap-2 py-1">
-          {Array.from({ length: Math.max(4, pin.length) }).map((_, i) => (
-            <div
-              key={i}
-              className={`h-3.5 w-3.5 rounded-full border transition-colors ${
-                i < pin.length ? "bg-sky-400 border-sky-400" : "bg-muted border-border"
-              }`}
-            />
-          ))}
-        </div>
+  if (view === "pin") {
+    return (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-md p-4">
+        <div className="w-full max-w-xs rounded-2xl border border-border/80 bg-card p-6 shadow-2xl space-y-5 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
+            <Lock className="h-6 w-6" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-foreground">SavdoPro Himoya Qulfi</h2>
+            <p className="text-xs text-muted-foreground">
+              Davom etish uchun 4–6 xonali PIN-kodingizni kiriting
+            </p>
+          </div>
 
-        {error && <div className="text-xs font-medium text-rose-400">{error}</div>}
+          <div className="flex items-center justify-center gap-2 py-1">
+            {Array.from({ length: Math.max(4, pin.length) }).map((_, i) => (
+              <div
+                key={i}
+                className={`h-3.5 w-3.5 rounded-full border transition-colors ${
+                  i < pin.length ? "bg-sky-400 border-sky-400" : "bg-muted border-border"
+                }`}
+              />
+            ))}
+          </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
+          {error && <div className="text-xs font-medium text-rose-400">{error}</div>}
+
+          <div className="grid grid-cols-3 gap-2">
+            {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
+              <Button
+                key={d}
+                type="button"
+                variant="outline"
+                className="h-12 text-lg font-mono font-semibold rounded-xl hover:bg-sky-500/10 hover:border-sky-500/40 active:scale-95"
+                onClick={() => pushDigit(d)}
+              >
+                {d}
+              </Button>
+            ))}
             <Button
-              key={d}
+              type="button"
+              variant="ghost"
+              className="h-12 rounded-xl text-muted-foreground"
+              onClick={popDigit}
+              aria-label="O'chirish"
+            >
+              <Delete className="h-5 w-5" />
+            </Button>
+            <Button
               type="button"
               variant="outline"
               className="h-12 text-lg font-mono font-semibold rounded-xl hover:bg-sky-500/10 hover:border-sky-500/40 active:scale-95"
-              onClick={() => pushDigit(d)}
+              onClick={() => pushDigit("0")}
             >
-              {d}
+              0
             </Button>
-          ))}
-          <Button
+            <Button
+              type="button"
+              className="h-12 rounded-xl bg-sky-500 hover:bg-sky-600 text-white"
+              disabled={pin.length < 4 || busy}
+              onClick={() => void tryUnlockPin(pin)}
+              aria-label="Kirish"
+            >
+              <ShieldCheck className="h-5 w-5" />
+            </Button>
+          </div>
+
+          <button
             type="button"
-            variant="ghost"
-            className="h-12 rounded-xl text-muted-foreground"
-            onClick={popDigit}
-            aria-label="O'chirish"
+            onClick={() => {
+              signOutWebsiteStore();
+              setView("login");
+              setError("");
+            }}
+            className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
           >
-            <Delete className="h-5 w-5" />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-12 text-lg font-mono font-semibold rounded-xl hover:bg-sky-500/10 hover:border-sky-500/40 active:scale-95"
-            onClick={() => pushDigit("0")}
-          >
-            0
-          </Button>
-          <Button
-            type="button"
-            className="h-12 rounded-xl bg-sky-500 hover:bg-sky-600 text-white"
-            disabled={pin.length < 4 || busy}
-            onClick={() => void tryUnlock(pin)}
-            aria-label="Kirish"
-          >
-            <ShieldCheck className="h-5 w-5" />
-          </Button>
+            <LogOut className="h-3 w-3" /> Boshqa do'kon / parol bilan kirish
+          </button>
+
+          <div className="text-[10px] font-mono text-muted-foreground/50">
+            Dasturchi: MuzaffarZed
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-md p-4 overflow-y-auto">
+      <div className="w-full max-w-md rounded-2xl border border-border/80 bg-card p-6 shadow-2xl space-y-4 my-auto">
+        <div className="text-center space-y-1.5">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
+            <Store className="h-6 w-6" />
+          </div>
+          <h2 className="text-lg font-bold text-foreground">SavdoPro — Shaxsiy Do'kon Kirishi</h2>
+          <p className="text-xs text-muted-foreground">
+            Har bir do'konning ma'lumotlari alohida himoyalangan. O'z do'kon kodingiz va parolingizni kiriting.
+          </p>
         </div>
 
-        <div className="text-[10px] font-mono text-muted-foreground/50">
-          Dasturchi: MuzaffarZed
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-muted/40 border">
+          <button
+            type="button"
+            onClick={() => {
+              setView("login");
+              setError("");
+            }}
+            className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+              view === "login" ? "bg-sky-500 text-white shadow-sm" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" /> Do'konga kirish
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setView("create");
+              setError("");
+            }}
+            className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+              view === "create" ? "bg-emerald-600 text-white shadow-sm" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <UserPlus className="h-3.5 w-3.5" /> Yangi do'kon ochish
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <Label className="text-xs">Do'kon kodi *</Label>
+            <Input
+              value={storeCode}
+              onChange={(e) => setStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+              placeholder="Masalan: mening-dokonim"
+              className="font-mono"
+            />
+          </div>
+
+          {view === "create" && (
+            <div className="space-y-1">
+              <Label className="text-xs">Do'kon nomi</Label>
+              <Input
+                value={storeTitle}
+                onChange={(e) => setStoreTitle(e.target.value)}
+                placeholder="Masalan: Baraka Savdo"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label className="text-xs">Sizning ismingiz (Profil)</Label>
+              <Input
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                placeholder="Muzaffar (Veb)"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Shaxsiy / Admin parol *</Label>
+              <Input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Kamida 4 belgi"
+              />
+            </div>
+          </div>
+
+          {view === "login" && (
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={role === "boss" ? "default" : "outline"}
+                onClick={() => setRole("boss")}
+              >
+                Boshliq (Glavni Admin)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={role === "worker" ? "default" : "outline"}
+                onClick={() => setRole("worker")}
+              >
+                Ishchi (Sotuvchi)
+              </Button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
+            <span className="text-xs text-muted-foreground">Ushbu qurilmada eslab qolish</span>
+            <Switch checked={rememberDevice} onCheckedChange={setRememberDevice} />
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {error}
+          </div>
+        )}
+
+        <Button
+          type="button"
+          className="w-full gap-2"
+          disabled={busy}
+          onClick={() => void handleStoreSubmit(view === "create" ? "create" : "login")}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+          {view === "create" ? "Yangi Do'kon Yaratish va Kirish" : "Do'konga Kirish"}
+        </Button>
+
+        <div className="pt-1 flex items-center justify-between border-t border-border/50">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleStoreSubmit("offline_local")}
+            className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <WifiOff className="h-3.5 w-3.5" /> Bulutsiz oflayn sinab ko'rish
+          </button>
+          <span className="text-[10px] font-mono text-muted-foreground/50">
+            Dasturchi: MuzaffarZed
+          </span>
         </div>
       </div>
     </div>

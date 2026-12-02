@@ -77,6 +77,7 @@ export function LocationPicker({
   const [locating, setLocating] = useState(false);
   const [mapCenter, setMapCenter] = useState<Pos | null>(null);
   const [focusPos, setFocusPos] = useState<Pos | null>(null);
+  const [coordInput, setCoordInput] = useState("");
   const markerRef = useRef<L.Marker | null>(null);
   const center = useMemo<Pos>(() => value ?? { lat: 41.3111, lng: 69.2797 }, [value]);
   const handleCenterChange = useCallback((p: Pos) => setMapCenter(p), []);
@@ -277,15 +278,58 @@ export function LocationPicker({
           <Check className="h-4 w-4" /> Markazni belgilash
         </Button>
       </div>
-      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1">
-          <MapPin className="h-3 w-3" /> Xaritani suring yoki ustiga bosing
+          <MapPin className="h-3 w-3" /> Xaritani suring, bosing yoki GPS tugmasini bosing
         </span>
         {value && (
-          <span className="font-mono">
-            {value.lat.toFixed(5)}, {value.lng.toFixed(5)}
+          <span className="inline-flex items-center gap-1.5 font-mono text-emerald-400">
+            <span>
+              {value.lat.toFixed(5)}, {value.lng.toFixed(5)}
+            </span>
+            <button
+              type="button"
+              onClick={() => onChange(null)}
+              className="text-rose-400 hover:underline ml-1"
+            >
+              Tozalash
+            </button>
           </span>
         )}
+      </div>
+      <div className="flex gap-1.5">
+        <Input
+          className="h-8 text-xs font-mono"
+          placeholder="Yoki koordinata / Google Maps havola kiriting (41.3111, 69.2797)"
+          value={coordInput}
+          onChange={(e) => setCoordInput(e.target.value)}
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 text-xs shrink-0"
+          onClick={() => {
+            const match = coordInput.match(/(-?\d{1,2}\.\d{3,})\s*[,\s/@]+\s*(-?\d{1,3}\.\d{3,})/);
+            if (!match) {
+              toast.error("Koordinata topilmadi (masalan: 41.3111, 69.2797)");
+              return;
+            }
+            const lat = Number(match[1]);
+            const lng = Number(match[2]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+              toast.error("Koordinata diapazoni noto'g'ri");
+              return;
+            }
+            const p = { lat, lng };
+            setFocusPos(p);
+            onChange(p);
+            setCoordInput("");
+            toast.success("Koordinata belgilandi");
+          }}
+        >
+          Qo'yish
+        </Button>
       </div>
     </div>
   );

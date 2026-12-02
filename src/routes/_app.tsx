@@ -37,6 +37,7 @@ import { BackupAndImportDialog } from "@/components/layout/BackupAndImportDialog
 import { NetworkSyncListener } from "@/components/layout/NetworkSyncListener";
 import { WebPinGate } from "@/components/layout/WebPinGate";
 import { getWebPinConfig, lockWebPinSession, shouldRequireWebPin } from "@/lib/web-lock";
+import { isAndroidNativeApp } from "@/lib/native-bridge";
 import {
   getNetworkSyncState,
   subscribeNetworkSyncState,
@@ -105,6 +106,7 @@ function AppLayout() {
     };
     const onPinChanged = () => {
       setHasPinLock(getWebPinConfig().enabled);
+      setPinLocked(shouldRequireWebPin());
     };
     window.addEventListener("savdopro:ota-ready", onOtaReady);
     window.addEventListener("savdopro:web-pin-changed", onPinChanged);
@@ -211,7 +213,7 @@ function AppLayout() {
                         : "Mustaqil rejim"}
               </Link>
             </div>
-            {hasPinLock && (
+            {(hasPinLock || !isAndroidNativeApp()) && (
               <Button
                 size="icon"
                 variant="ghost"
@@ -221,7 +223,7 @@ function AppLayout() {
                 }}
                 title="Ekranni PIN bilan qulflash"
               >
-                <Lock className="h-4 w-4 text-amber-400" />
+                <Lock className={cn("h-4 w-4", hasPinLock ? "text-amber-400" : "text-muted-foreground")} />
               </Button>
             )}
             <Button

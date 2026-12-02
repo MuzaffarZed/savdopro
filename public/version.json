@@ -1,10 +1,10 @@
 {
-  "versionCode": 27,
-  "versionName": "2.6.20",
+  "versionCode": 28,
+  "versionName": "2.6.21",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.20 (APK v27) — 100% Oflayn Mustaqil Ilova + muzaffarzed.github.io/savdopro/ Yagona Ekotizim:\n- Eski sayt butunlay uzildi; telefoningizdagi barcha ma'lumotlar avtomatik yangi mustaqil bazaga ko'chiriladi\n- Internet umuman bo'lmaganda ham APK 0.2 soniyada ochiladi va ishlayveradi\n- Rasmiy saytda (muzaffarzed.github.io/savdopro/) to'liq sotuv/to'lov sinxroni va PIN-kod himoyasi qo'shildi",
+  "releaseNotes": "SavdoPro v2.6.21 (APK v28) — Shaxsiy Do'kon Himoyasi, Haqiqiy GPS & Do'kon Rasmi:\n- Har bir do'kon uchun shaxsiy kod + veb-parol (begonalar aralashmaydi), APK da kassa parolsiz darhol ochiladi\n- 2 tomonlama jonli sinxron (APK <-> Veb-sayt <-> Boshliq): sotuv, qarz, o'chirish, do'kon rasmi va GPS\n- Mijoz qo'shishda haqiqiy GPS ruxsati + to'g'ridan-to'g'ri kamera bilan do'kon rasmini olish va xaritada ochish",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }
