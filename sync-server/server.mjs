@@ -457,9 +457,18 @@ const server = http.createServer(async (req, res) => {
               synced_at: now,
             };
             newEventLines.push(JSON.stringify({ type: "sale", key, workerId, at: now }));
-          } else if (s.status === "rolled_back" && prev.status !== "rolled_back") {
-            state.sales[key] = { ...prev, status: "rolled_back", synced_at: now };
-            newEventLines.push(JSON.stringify({ type: "sale_rollback", key, workerId, at: now }));
+          } else {
+            state.sales[key] = {
+              ...prev,
+              ...s,
+              idempotency_key: key,
+              worker_id: s.worker_id || prev.worker_id || workerId,
+              worker_name: s.cashier_name || prev.worker_name || workerName,
+              synced_at: now,
+            };
+            if (s.status === "rolled_back" && prev.status !== "rolled_back") {
+              newEventLines.push(JSON.stringify({ type: "sale_rollback", key, workerId, at: now }));
+            }
           }
           acceptedSales.push(key);
         }
@@ -468,15 +477,18 @@ const server = http.createServer(async (req, res) => {
         for (const p of Array.isArray(body.payments) ? body.payments : []) {
           if (!p || !p.id) continue;
           const key = p.idempotency_key || p.id;
-          if (!state.payments[key]) {
-            state.payments[key] = {
-              ...p,
-              idempotency_key: key,
-              worker_id: p.worker_id || p.created_by || workerId,
-              worker_name: p.worker_name || workerName,
-              device_id: p.device_id || worker.deviceId || null,
-              synced_at: now,
-            };
+          const prevPay = state.payments[key];
+          state.payments[key] = {
+            ...(prevPay || {}),
+            ...p,
+            idempotency_key: key,
+            worker_id: p.worker_id || p.created_by || prevPay?.worker_id || workerId,
+            worker_name: p.worker_name || prevPay?.worker_name || workerName,
+            device_id: p.device_id || prevPay?.device_id || worker.deviceId || null,
+            deleted_at: p.deleted_at ?? null,
+            synced_at: now,
+          };
+          if (!prevPay) {
             newEventLines.push(JSON.stringify({ type: "payment", key, workerId, at: now }));
           }
           acceptedPayments.push(key);
@@ -516,7 +528,7 @@ const server = http.createServer(async (req, res) => {
     const custNameMap = new Map(customers.map((c) => [c.id, c.name]));
 
     const allCompletedSales = Object.values(db.sales)
-      .filter((s) => s && s.status !== "rolled_back")
+      .filter((s) => s && s.status !== "rolled_back" && !s.deleted_at)
       .map((s) => ({
         ...s,
         worker_id: s.worker_id || s.created_by || "local-owner",
@@ -526,7 +538,7 @@ const server = http.createServer(async (req, res) => {
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 
     const allPayments = Object.values(db.payments)
-      .filter(Boolean)
+      .filter((p) => p && !p.deleted_at)
       .map((p) => ({
         ...p,
         worker_id: p.worker_id || p.created_by || "local-owner",
