@@ -8,6 +8,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { fmtMoney, fmtDate } from "./format";
 import QRCode from "qrcode";
 import {
+  getSyncNetworkConfig,
   listLocalCustomers,
   listLocalPayments,
   listLocalSales,
@@ -59,6 +60,8 @@ export interface TelegramBotSettings {
   businessName: string;
   autoSendSale: boolean;
   autoSendPayment: boolean;
+  cloudWebhookEnabled?: boolean;
+  cloudWebhookSecret?: string;
 }
 
 export interface SaleReceiptPayload {
@@ -321,6 +324,22 @@ export async function createCustomerDeepLink(
       updated_at: new Date().toISOString(),
     } as never)
   ).catch(() => {});
+
+  // 24/7 Cloud Bot uchun pending tokenni ham sp_tg_save_pending_token orqali yozib qo'yamiz
+  void (async () => {
+    try {
+      const cfg = await getSyncNetworkConfig();
+      const custs = await listLocalCustomers();
+      const cust = custs.find((c) => c.id === customerId);
+      await supabase.rpc("sp_tg_save_pending_token" as never, {
+        p_network_code: cfg.networkCode || "savdopro-2026",
+        p_customer_id: customerId,
+        p_customer_name: cust?.name || null,
+        p_token_hash: tokenHash,
+        p_expires_at: expiresAt,
+      } as never);
+    } catch {}
+  })();
 
   const deepLink = `https://t.me/${rawBotUser}?start=link_${rawToken}`;
   const qrDataUrl = await QRCode.toDataURL(deepLink, {
@@ -1547,6 +1566,20 @@ export async function pollTelegramBotUpdates(): Promise<{
     return { processed: 0, boundCustomerIds: [] };
   }
 
+  // Agar 24/7 Cloud Webhook faol bo'lsa, getUpdates/deleteWebhook chaqirmaymiz — faqat bog'langanlarni tortib olamiz
+  if (settings.cloudWebhookEnabled) {
+    const bound = await pullCloudTelegramLinks();
+    if (bound.length > 0) {
+      void syncTelegramBotStateToCloud();
+    }
+    updateTelegramPollHealth({
+      lastPollAt: new Date().toISOString(),
+      lastOkAt: new Date().toISOString(),
+      lastError: null,
+    });
+    return { processed: bound.length, boundCustomerIds: bound };
+  }
+
   const nowMs = Date.now();
   if (isPollingActive && nowMs - pollingStartedAt < 12000) {
     return { processed: 0, boundCustomerIds: [] };
@@ -1960,8 +1993,13 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       botToken: settings.botToken.trim(),
       businessName: settings.businessName || "SavdoPro",
       lastUpdateId: getLastUpdateId(),
+      cloudWebhookEnabled: Boolean(settings.cloudWebhookEnabled),
       customersByChatId,
     });
+
+    if (settings.cloudWebhookEnabled) {
+      void syncTelegramBotStateToCloud();
+    }
 
     return Boolean(bridge.syncTelegramBotCache(payload));
   } catch {
@@ -1969,4 +2007,199 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
   } finally {
     isSyncingNativeCache = false;
   }
+}
+
+function getSupabaseFunctionsBaseUrl(): string {
+  const base =
+    (typeof import.meta !== "undefined" &&
+      (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPABASE_URL) ||
+    "https://giqmhpoinnnkfrbqrlid.supabase.co";
+  return `${base.replace(/\/$/, "")}/functions/v1`;
+}
+
+export async function getCloudWebhookUrl(): Promise<string> {
+  const cfg = await getSyncNetworkConfig();
+  const netCode = cfg.networkCode || "savdopro-2026";
+  return `${getSupabaseFunctionsBaseUrl()}/telegram-bot?network=${encodeURIComponent(netCode)}`;
+}
+
+export async function pullCloudTelegramLinks(): Promise<string[]> {
+  try {
+    const cfg = await getSyncNetworkConfig();
+    const { data, error } = await supabase.rpc("sp_tg_pull_links" as never, {
+      p_network_code: cfg.networkCode || "savdopro-2026",
+    } as never);
+    if (error || !Array.isArray(data)) return [];
+    const local = loadLocalLinks();
+    const newlyBound: string[] = [];
+    for (const row of data as Array<{
+      customerId: string;
+      telegramChatId: number;
+      telegramUsername?: string | null;
+      linkStatus: LinkStatus;
+      linkedAt?: string | null;
+      updatedAt?: string | null;
+    }>) {
+      if (!row?.customerId || !row?.telegramChatId) continue;
+      const prev = local[row.customerId];
+      if (!prev || prev.linkStatus !== "linked" || Number(prev.telegramChatId) !== Number(row.telegramChatId)) {
+        newlyBound.push(row.customerId);
+      }
+      local[row.customerId] = {
+        customerId: row.customerId,
+        telegramChatId: Number(row.telegramChatId),
+        telegramUsername: row.telegramUsername ?? prev?.telegramUsername ?? null,
+        linkStatus: "linked",
+        linkedAt: row.linkedAt ?? prev?.linkedAt ?? new Date().toISOString(),
+        updatedAt: row.updatedAt ?? new Date().toISOString(),
+      };
+    }
+    if (newlyBound.length > 0) {
+      saveLocalLinks(local);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("savdopro_telegram_link_success", { detail: { customerIds: newlyBound } }));
+      }
+    }
+    return newlyBound;
+  } catch {
+    return [];
+  }
+}
+
+export async function syncTelegramBotStateToCloud(): Promise<{ ok: boolean; synced?: number; error?: string }> {
+  const settings = loadTelegramSettings();
+  if (!settings.botToken) return { ok: false, error: "Bot tokeni yo'q" };
+  try {
+    const cfg = await getSyncNetworkConfig();
+    const secret = settings.cloudWebhookSecret || `sp_${generateRandomToken().slice(0, 20)}`;
+    if (!settings.cloudWebhookSecret) {
+      const next = { ...settings, cloudWebhookSecret: secret };
+      localStorage.setItem(TG_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    }
+
+    const links = loadLocalLinks();
+    const linked = Object.values(links).filter((l) => l.linkStatus === "linked" && l.telegramChatId && l.customerId);
+    const localCusts = await listLocalCustomers();
+    const custMap = new Map(localCusts.map((c) => [c.id, c]));
+
+    const customersPayload = await Promise.all(
+      linked.map(async (l) => {
+        const cust = custMap.get(l.customerId);
+        const [balanceMsg, salesMsg, paymentsMsg, historyMsg] = await Promise.all([
+          buildCustomerBalanceMessage(l.customerId, settings.businessName),
+          buildCustomerSalesText(l.customerId, settings.businessName),
+          buildCustomerPaymentsText(l.customerId, settings.businessName),
+          buildCustomerFullHistoryText(l.customerId, settings.businessName),
+        ]);
+        return {
+          customerId: l.customerId,
+          customerName: cust?.name || null,
+          telegramChatId: l.telegramChatId,
+          telegramUsername: l.telegramUsername || null,
+          linkStatus: l.linkStatus,
+          linkedAt: l.linkedAt || null,
+          balanceMsg,
+          salesMsg,
+          paymentsMsg,
+          historyMsg,
+        };
+      })
+    );
+
+    const { data, error } = await supabase.rpc("sp_tg_sync_state" as never, {
+      p_network_code: cfg.networkCode || "savdopro-2026",
+      p_bot_token: settings.botToken.trim(),
+      p_bot_username: settings.botUsername || "SavdoProBot",
+      p_business_name: settings.businessName || "SavdoPro",
+      p_webhook_secret: secret,
+      p_webhook_enabled: Boolean(settings.cloudWebhookEnabled),
+      p_customers: customersPayload,
+    } as never);
+
+    if (error) return { ok: false, error: error.message };
+    const res = data as { ok?: boolean; synced?: number; error?: string } | null;
+    if (!res?.ok) return { ok: false, error: res?.error || "Supabase RPC xatosi" };
+    return { ok: true, synced: res.synced ?? customersPayload.length };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function activateCloudTelegramWebhook(): Promise<{ ok: boolean; error?: string; needsDeploy?: boolean }> {
+  const settings = loadTelegramSettings();
+  if (!settings.botToken) return { ok: false, error: "Avval Telegram Bot tokenini kiriting" };
+
+  const webhookUrl = await getCloudWebhookUrl();
+
+  // 1. Supabase Edge Function joylashtirilganini tekshiramiz (404 bo'lsa webhookni buzmaymiz!)
+  try {
+    const pingRes = await fetchWithTimeout(webhookUrl, { method: "OPTIONS" }, 5000);
+    if (pingRes.status === 404) {
+      return {
+        ok: false,
+        needsDeploy: true,
+        error: "Supabase Edge Function (telegram-bot) hali joylashtirilmagan (404).",
+      };
+    }
+  } catch {
+    return { ok: false, error: "Supabase bulut serveriga ulanib bo'lmadi." };
+  }
+
+  // 2. SQL RPC va keshni bulutga yuklaymiz
+  const secret = settings.cloudWebhookSecret || `sp_${generateRandomToken().slice(0, 20)}`;
+  saveTelegramSettings({ cloudWebhookSecret: secret, cloudWebhookEnabled: true });
+
+  const syncRes = await syncTelegramBotStateToCloud();
+  if (!syncRes.ok) {
+    saveTelegramSettings({ cloudWebhookEnabled: false });
+    return {
+      ok: false,
+      needsDeploy: true,
+      error: `Supabase SQL jadvali hali yaratilmagan: ${syncRes.error}`,
+    };
+  }
+
+  // 3. Telegram API da setWebhook o'rnatamiz
+  try {
+    const tgRes = await fetchWithTimeout(
+      `https://api.telegram.org/bot${settings.botToken.trim()}/setWebhook`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: webhookUrl,
+          secret_token: secret,
+          drop_pending_updates: false,
+        }),
+      },
+      8000
+    );
+    const tgData = (await tgRes.json()) as { ok?: boolean; description?: string };
+    if (!tgRes.ok || !tgData.ok) {
+      saveTelegramSettings({ cloudWebhookEnabled: false });
+      return { ok: false, error: tgData.description || "setWebhook xatoligi" };
+    }
+  } catch (err) {
+    saveTelegramSettings({ cloudWebhookEnabled: false });
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  void syncTelegramBotCacheToNative();
+  return { ok: true };
+}
+
+export async function disableCloudTelegramWebhook(): Promise<{ ok: boolean; error?: string }> {
+  const settings = loadTelegramSettings();
+  saveTelegramSettings({ cloudWebhookEnabled: false });
+  if (settings.botToken) {
+    try {
+      await fetchWithTimeout(
+        `https://api.telegram.org/bot${settings.botToken.trim()}/deleteWebhook?drop_pending_updates=false`,
+        {},
+        6000
+      );
+    } catch {}
+  }
+  void syncTelegramBotCacheToNative();
+  return { ok: true };
 }

@@ -42,10 +42,13 @@ import {
   Sparkles,
   Phone,
   History,
+  Cloud,
+  BatteryCharging,
 } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate, fmtMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { getNativeBridge } from "@/lib/native-bridge";
 import {
   loadTelegramSettings,
   saveTelegramSettings,
@@ -62,6 +65,9 @@ import {
   pollTelegramBotUpdates,
   verifyTelegramBotToken,
   getTelegramPollHealth,
+  activateCloudTelegramWebhook,
+  disableCloudTelegramWebhook,
+  syncTelegramBotStateToCloud,
   type TelegramBotSettings,
   type TelegramOutboxMessage,
   type CustomerTelegramLink,
@@ -95,6 +101,35 @@ function TelegramNotificationsPage() {
   const [testChatId, setTestChatId] = useState("");
   const [testSending, setTestSending] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudDeployError, setCloudDeployError] = useState<string | null>(null);
+  const nativeBridge = getNativeBridge();
+  const [batteryExempt, setBatteryExempt] = useState<boolean>(() =>
+    Boolean(getNativeBridge()?.isBatteryOptimizationIgnored?.())
+  );
+
+  const handleToggleCloudWebhook = async () => {
+    setCloudBusy(true);
+    setCloudDeployError(null);
+    try {
+      if (settings.cloudWebhookEnabled) {
+        await disableCloudTelegramWebhook();
+        setSettings(loadTelegramSettings());
+        toast.success("24/7 Bulutli Webhook o'chirildi — telefon fon xizmatiga qaytdi");
+      } else {
+        const res = await activateCloudTelegramWebhook();
+        setSettings(loadTelegramSettings());
+        if (res.ok) {
+          toast.success("24/7 Bulutli Bot yoqildi! Endi telefon o'chiq bo'lganda ham javob beradi.");
+        } else {
+          setCloudDeployError(res.error || "Yoqib bo'lmadi");
+          toast.error("24/7 Bulutli Bot ulanmadi", { description: res.error });
+        }
+      }
+    } finally {
+      setCloudBusy(false);
+    }
+  };
 
   const handleSyncUpdates = async () => {
     setSyncing(true);
@@ -320,6 +355,11 @@ function TelegramNotificationsPage() {
             <div className="space-y-0.5 min-w-0">
               <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
                 <span className="text-sky-400 font-semibold">Bot jonli holati:</span>
+                {settings.cloudWebhookEnabled ? (
+                  <span className="text-emerald-400 font-semibold">☁️ 24/7 Bulutli Webhook Faol</span>
+                ) : nativeBridge?.isNative?.() ? (
+                  <span className="text-emerald-400 font-semibold">📱 Android 24/7 Fon Xizmati Faol</span>
+                ) : null}
                 <span>Oxirgi tekshiruv: {health.lastOkAt ? fmtDate(new Date(health.lastOkAt)) : "Hali tekshirilmadi"}</span>
                 {health.lastReplyAt && (
                   <span className="text-emerald-400">· Oxirgi javob: {fmtDate(new Date(health.lastReplyAt))}</span>
@@ -329,10 +369,32 @@ function TelegramNotificationsPage() {
                 <div className="text-rose-400 font-mono">Xatolik: {health.lastError}</div>
               ) : (
                 <div className="text-muted-foreground">
-                  Androidda Telegramga o'tilganda tizim fonda ilovani vaqtincha to'xtatishi mumkin; SavdoProga qaytganingizda barcha tugma so'rovlariga darhol javob beradi.
+                  {settings.cloudWebhookEnabled
+                    ? "Bulutli server kechayu kunduz barcha tugma so'rovlariga darhol javob beradi."
+                    : nativeBridge?.isNative?.()
+                      ? "Ilovadan Telegramga chiqqanda yoki yopganda ham Android fon xizmati mijozlarga javob beradi."
+                      : "Brauzer yoki ilova ochiq paytda va qaytgan zahotingiz mijozlarga avtomatik javob beradi."}
                 </div>
               )}
             </div>
+            {nativeBridge?.isNative?.() && !batteryExempt && !settings.cloudWebhookEnabled && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px] border-amber-500/40 text-amber-300 hover:bg-amber-500/10 gap-1 shrink-0"
+                onClick={() => {
+                  const ok = nativeBridge.requestBatteryOptimizationExemption?.();
+                  if (ok) {
+                    toast.info("Android oynasida 'Ruxsat berish' ni bosing");
+                    setTimeout(() => {
+                      setBatteryExempt(Boolean(nativeBridge.isBatteryOptimizationIgnored?.()));
+                    }, 1500);
+                  }
+                }}
+              >
+                <BatteryCharging className="h-3.5 w-3.5" /> Batareya cheklovsiz 24/7
+              </Button>
+            )}
           </div>
         );
       })()}
@@ -781,6 +843,74 @@ function TelegramNotificationsPage() {
                 <Button className="w-full h-8 text-xs mt-2" onClick={handleSaveSettings}>
                   Sozlamalarni saqlash
                 </Button>
+              </div>
+            </div>
+
+            {/* 24/7 Bulutli Bot & Android Fon Rejimi */}
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
+                  <Cloud className="h-4 w-4" />
+                  24/7 Bulutli Bot (Telefon o'chiq bo'lganda ham)
+                </div>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "text-[10px]",
+                    settings.cloudWebhookEnabled
+                      ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/15"
+                      : "border-border text-muted-foreground"
+                  )}
+                >
+                  {settings.cloudWebhookEnabled ? "Faol" : "O'chiq (Telefon fon)"}
+                </Badge>
+              </div>
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                Bulutli Supabase Webhook yoqilsa, do'kon telefoni o'chiq bo'lsa ham mijozlar tugmalarga 24/7 darhol javob oladi.
+              </p>
+              {cloudDeployError && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-200 space-y-1.5">
+                  <div>{cloudDeployError}</div>
+                  <div className="font-mono text-[10px] text-amber-100/90 break-all">
+                    npx supabase login && npx supabase functions deploy telegram-bot --no-verify-jwt --project-ref giqmhpoinnnkfrbqrlid
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant={settings.cloudWebhookEnabled ? "outline" : "default"}
+                  className={cn(
+                    "h-8 text-xs flex-1 gap-1.5",
+                    settings.cloudWebhookEnabled
+                      ? "border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
+                      : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                  )}
+                  disabled={cloudBusy || !settings.botToken}
+                  onClick={handleToggleCloudWebhook}
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  {cloudBusy
+                    ? "Tekshirilmoqda..."
+                    : settings.cloudWebhookEnabled
+                      ? "Bulutli Botni o'chirish"
+                      : "24/7 Bulutli Botni yoqish"}
+                </Button>
+                {settings.cloudWebhookEnabled && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs gap-1 border-emerald-500/40 text-emerald-300"
+                    onClick={() => {
+                      void syncTelegramBotStateToCloud().then((r) => {
+                        if (r.ok) toast.success(`Bulutga ${r.synced ?? 0} ta mijoz tarixi yangilandi!`);
+                        else toast.error(r.error || "Xatolik");
+                      });
+                    }}
+                  >
+                    <RotateCw className="h-3 w-3" /> Tarixni yangilash
+                  </Button>
+                )}
               </div>
             </div>
 

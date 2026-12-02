@@ -1,10 +1,10 @@
 {
-  "versionCode": 25,
-  "versionName": "2.6.18",
+  "versionCode": 26,
+  "versionName": "2.6.19",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.18 (APK v25) — Telegramda o'tirganda ham bot darhol javob beradigan Android fon dvigateli:\n- SavdoProdan Telegram ilovasiga o'tilganda ham Kotlin fon xizmati 2 soniyada Balans, To'liq tarix, Xaridlar va To'lovlarga javob beradi\n- Telegram bot polling taymauti va emoji/apostrof himoyasi to'liq mustahkamlandi",
+  "releaseNotes": "SavdoPro v2.6.19 (APK v26) — Haqiqiy 24/7 Telegram Bot (Foreground Service + Batareya Himoyasi + Cloud Tayyor):\n- Ilova yopib yuborilsa ham Android Foreground Service fonda Telegram mijozlariga javob beraveradi\n- Batareya cheklovini 1-bosishda o'chirish + Supabase 24/7 Cloud Webhook boshqaruvi qo'shildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }
