@@ -11,10 +11,12 @@ import {
   listLocalCustomers,
   listLocalPayments,
   listLocalSales,
+  subscribeLocalDB,
   type LocalCustomer,
   type LocalPayment,
   type LocalSale,
 } from "./local-db";
+import { getNativeBridge } from "./native-bridge";
 
 // ======================= MODELLAR VA TURLAR =======================
 
@@ -165,6 +167,7 @@ export function saveTelegramSettings(settings: Partial<TelegramBotSettings>): Te
   const updated = { ...current, ...settings };
   if (typeof window !== "undefined") {
     localStorage.setItem(TG_SETTINGS_STORAGE_KEY, JSON.stringify(updated));
+    setTimeout(() => void syncTelegramBotCacheToNative(), 50);
   }
   return updated;
 }
@@ -193,6 +196,7 @@ export function saveLocalLinks(links: Record<string, CustomerTelegramLink>): voi
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(TG_LINKS_STORAGE_KEY, JSON.stringify(links));
+    setTimeout(() => void syncTelegramBotCacheToNative(), 50);
   } catch {}
 }
 
@@ -216,18 +220,28 @@ export function saveLocalOutbox(messages: TelegramOutboxMessage[]): void {
 
 function getLastUpdateId(): number {
   if (typeof window === "undefined") return 0;
+  let localId = 0;
   try {
     const v = localStorage.getItem(TG_LAST_UPDATE_ID_KEY);
-    return v ? parseInt(v, 10) : 0;
-  } catch {
-    return 0;
-  }
+    localId = v ? parseInt(v, 10) || 0 : 0;
+  } catch {}
+  try {
+    const nativeId = Number(getNativeBridge()?.getTelegramLastUpdateId?.() || 0);
+    if (nativeId > localId) {
+      localStorage.setItem(TG_LAST_UPDATE_ID_KEY, String(nativeId));
+      return nativeId;
+    }
+  } catch {}
+  return localId;
 }
 
 function setLastUpdateId(id: number): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(TG_LAST_UPDATE_ID_KEY, String(id));
+    const current = getLastUpdateId();
+    const next = Math.max(current, id);
+    localStorage.setItem(TG_LAST_UPDATE_ID_KEY, String(next));
+    getNativeBridge()?.setTelegramLastUpdateId?.(next);
   } catch {}
 }
 
@@ -1848,11 +1862,28 @@ export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => vo
     window.addEventListener("focus", onFocus);
     window.addEventListener("online", onOnline);
 
+    // Barcha ulangan mijozlarning tezkor tarix keshini Native Android fonga uzatib boramiz
+    let cacheSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNativeCacheSync = () => {
+      if (stopped) return;
+      if (cacheSyncTimer) clearTimeout(cacheSyncTimer);
+      cacheSyncTimer = setTimeout(() => {
+        void syncTelegramBotCacheToNative();
+      }, 600);
+    };
+    const unsubDbForNative = subscribeLocalDB((store) => {
+      if (!store || store === "sales" || store === "payments" || store === "customers") {
+        scheduleNativeCacheSync();
+      }
+    });
+    void syncTelegramBotCacheToNative();
     void runLoop(intervalMs);
 
     singletonStopFn = () => {
       stopped = true;
       if (timer) clearTimeout(timer);
+      if (cacheSyncTimer) clearTimeout(cacheSyncTimer);
+      unsubDbForNative();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
@@ -1871,4 +1902,71 @@ export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => vo
       singletonStopFn = null;
     }
   };
+}
+
+let isSyncingNativeCache = false;
+
+/**
+ * Android APK fonda (Telegramga chiqilgan paytda) ham mijoz tugmalariga darhol javob bera olishi uchun
+ * ulangan mijozlarning tayyor balans/xarid/to'lov/tarix matnlarini Native SharedPreferences ga uzatadi.
+ */
+export async function syncTelegramBotCacheToNative(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const bridge = getNativeBridge();
+  if (!bridge?.syncTelegramBotCache) return false;
+  if (isSyncingNativeCache) return false;
+
+  const settings = loadTelegramSettings();
+  if (!settings.botToken) return false;
+
+  isSyncingNativeCache = true;
+  try {
+    const links = loadLocalLinks();
+    const linkedEntries = Object.values(links).filter(
+      (l) => l.linkStatus === "linked" && !!l.telegramChatId && !!l.customerId
+    );
+
+    const customersByChatId: Record<
+      string,
+      {
+        customerId: string;
+        balanceMsg: string;
+        salesMsg: string;
+        paymentsMsg: string;
+        historyMsg: string;
+      }
+    > = {};
+
+    for (const l of linkedEntries) {
+      const chatKey = String(l.telegramChatId);
+      try {
+        const [balanceMsg, salesMsg, paymentsMsg, historyMsg] = await Promise.all([
+          buildCustomerBalanceMessage(l.customerId, settings.businessName),
+          buildCustomerSalesText(l.customerId, settings.businessName),
+          buildCustomerPaymentsText(l.customerId, settings.businessName),
+          buildCustomerFullHistoryText(l.customerId, settings.businessName),
+        ]);
+        customersByChatId[chatKey] = {
+          customerId: l.customerId,
+          balanceMsg: balanceMsg || "Balans ma'lumotlari topilmadi.",
+          salesMsg: salesMsg || "Xaridlar tarixi topilmadi.",
+          paymentsMsg: paymentsMsg || "To'lovlar tarixi topilmadi.",
+          historyMsg: historyMsg || "To'liq tarix topilmadi.",
+        };
+      } catch {}
+    }
+
+    const payload = JSON.stringify({
+      botToken: settings.botToken.trim(),
+      businessName: settings.businessName || "SavdoPro",
+      lastUpdateId: getLastUpdateId(),
+      customersByChatId,
+    });
+
+    return Boolean(bridge.syncTelegramBotCache(payload));
+  } catch {
+    return false;
+  } finally {
+    isSyncingNativeCache = false;
+  }
 }

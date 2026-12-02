@@ -1,10 +1,10 @@
 {
-  "versionCode": 24,
-  "versionName": "2.6.17",
+  "versionCode": 25,
+  "versionName": "2.6.18",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.16 — Mijoz Telegram Boti To'liq Tarix + Qarz Eslatma:\n- Bot ichida tugmalar (/balans, /tarix, /xaridlar, /tolovlar) orqali barcha naqd/nasiya xaridlar va tovarlar ro'yxati\n- Eski qarzdan berilgan to'lovlar alohida va birlashgan tarixda\n- Ulangan mijozlarga 1-bosishda butun tarixni yuborish va qarzdorlarga bepul Telegram eslatma yuborish",
+  "releaseNotes": "SavdoPro v2.6.18 (APK v25) — Telegramda o'tirganda ham bot darhol javob beradigan Android fon dvigateli:\n- SavdoProdan Telegram ilovasiga o'tilganda ham Kotlin fon xizmati 2 soniyada Balans, To'liq tarix, Xaridlar va To'lovlarga javob beradi\n- Telegram bot polling taymauti va emoji/apostrof himoyasi to'liq mustahkamlandi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

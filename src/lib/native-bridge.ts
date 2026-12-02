@@ -17,6 +17,9 @@ export interface SavdoProNativeBridgeAPI {
   requestSmsPermission?: () => void;
   sendSms?: (phone: string, message: string) => boolean;
   openSmsApp?: (phone: string, message: string) => boolean;
+  syncTelegramBotCache?: (cacheJson: string) => boolean;
+  getTelegramLastUpdateId?: () => number;
+  setTelegramLastUpdateId?: (updateId: number) => void;
 }
 
 export function getNativeBridge(): SavdoProNativeBridgeAPI | null {
