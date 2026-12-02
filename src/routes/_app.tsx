@@ -25,6 +25,7 @@ import {
   Crown,
   Wifi,
   RefreshCw,
+  Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,7 @@ const NAV: { to: string; label: string; icon: React.ComponentType<{ className?: 
   { to: "/products", label: "Mahsulotlar", icon: Package },
   { to: "/pricelist", label: "Narxnoma", icon: Tag },
   { to: "/customers", label: "Mijozlar", icon: Users },
+  { to: "/payments", label: "To'lovlar tarixi", icon: Wallet },
   { to: "/sales", label: "Sotuvlar", icon: ShoppingCart },
   { to: "/daily-report", label: "Kunlik jadval (Grafik)", icon: CalendarDays },
   { to: "/reports", label: "Hisobotlar", icon: FileBarChart },

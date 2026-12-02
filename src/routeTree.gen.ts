@@ -24,6 +24,7 @@ import { Route as AppPurchasesRouteImport } from './routes/_app/purchases'
 import { Route as AppProductsRouteImport } from './routes/_app/products'
 import { Route as AppPricelistRouteImport } from './routes/_app/pricelist'
 import { Route as AppPosRouteImport } from './routes/_app/pos'
+import { Route as AppPaymentsRouteImport } from './routes/_app/payments'
 import { Route as AppInventoryRouteImport } from './routes/_app/inventory'
 import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppDamagesRouteImport } from './routes/_app/damages'
@@ -110,6 +111,11 @@ const AppPosRoute = AppPosRouteImport.update({
   path: '/pos',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPaymentsRoute = AppPaymentsRouteImport.update({
+  id: '/payments',
+  path: '/payments',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppInventoryRoute = AppInventoryRouteImport.update({
   id: '/inventory',
   path: '/inventory',
@@ -172,6 +178,7 @@ export interface FileRoutesByFullPath {
   '/damages': typeof AppDamagesRoute
   '/dashboard': typeof AppDashboardRoute
   '/inventory': typeof AppInventoryRoute
+  '/payments': typeof AppPaymentsRoute
   '/pos': typeof AppPosRoute
   '/pricelist': typeof AppPricelistRoute
   '/products': typeof AppProductsRoute
@@ -198,6 +205,7 @@ export interface FileRoutesByTo {
   '/damages': typeof AppDamagesRoute
   '/dashboard': typeof AppDashboardRoute
   '/inventory': typeof AppInventoryRoute
+  '/payments': typeof AppPaymentsRoute
   '/pos': typeof AppPosRoute
   '/pricelist': typeof AppPricelistRoute
   '/products': typeof AppProductsRoute
@@ -226,6 +234,7 @@ export interface FileRoutesById {
   '/_app/damages': typeof AppDamagesRoute
   '/_app/dashboard': typeof AppDashboardRoute
   '/_app/inventory': typeof AppInventoryRoute
+  '/_app/payments': typeof AppPaymentsRoute
   '/_app/pos': typeof AppPosRoute
   '/_app/pricelist': typeof AppPricelistRoute
   '/_app/products': typeof AppProductsRoute
@@ -254,6 +263,7 @@ export interface FileRouteTypes {
     | '/damages'
     | '/dashboard'
     | '/inventory'
+    | '/payments'
     | '/pos'
     | '/pricelist'
     | '/products'
@@ -280,6 +290,7 @@ export interface FileRouteTypes {
     | '/damages'
     | '/dashboard'
     | '/inventory'
+    | '/payments'
     | '/pos'
     | '/pricelist'
     | '/products'
@@ -307,6 +318,7 @@ export interface FileRouteTypes {
     | '/_app/damages'
     | '/_app/dashboard'
     | '/_app/inventory'
+    | '/_app/payments'
     | '/_app/pos'
     | '/_app/pricelist'
     | '/_app/products'
@@ -436,6 +448,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPosRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/payments': {
+      id: '/_app/payments'
+      path: '/payments'
+      fullPath: '/payments'
+      preLoaderRoute: typeof AppPaymentsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/inventory': {
       id: '/_app/inventory'
       path: '/inventory'
@@ -542,6 +561,7 @@ interface AppRouteChildren {
   AppDamagesRoute: typeof AppDamagesRoute
   AppDashboardRoute: typeof AppDashboardRoute
   AppInventoryRoute: typeof AppInventoryRoute
+  AppPaymentsRoute: typeof AppPaymentsRoute
   AppPosRoute: typeof AppPosRoute
   AppPricelistRoute: typeof AppPricelistRoute
   AppProductsRoute: typeof AppProductsRoute
@@ -565,6 +585,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppDamagesRoute: AppDamagesRoute,
   AppDashboardRoute: AppDashboardRoute,
   AppInventoryRoute: AppInventoryRoute,
+  AppPaymentsRoute: AppPaymentsRoute,
   AppPosRoute: AppPosRoute,
   AppPricelistRoute: AppPricelistRoute,
   AppProductsRoute: AppProductsRoute,

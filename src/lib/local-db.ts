@@ -2642,11 +2642,11 @@ export async function applySyncedCatalogFromServer(payload: {
   // Identify customers that still have un-pushed offline sales/payments so we never clobber unsynced local debt!
   const dirtyCustomerIds = new Set<string>();
   for (const s of salesAll) {
-    const k = `sale:${s.idempotency_key || s.id}:${s.status}`;
+    const k = `sale:${s.idempotency_key || s.id}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`;
     if (!syncedMap[k] && s.customer_id) dirtyCustomerIds.add(s.customer_id);
   }
   for (const p of paymentsAll) {
-    const k = `pay:${p.idempotency_key || p.id}`;
+    const k = `pay:${p.idempotency_key || p.id}:${p.amount}:${p.method}:${p.deleted_at || "a"}`;
     if (!syncedMap[k] && p.customer_id) dirtyCustomerIds.add(p.customer_id);
   }
 
