@@ -152,7 +152,7 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
   return (
     <>
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="w-[calc(100%-1.5rem)] max-w-lg max-h-[90vh] overflow-y-auto overflow-x-hidden">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Database className="h-5 w-5 text-primary" />
@@ -265,10 +265,10 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
                   size="sm"
                   disabled={reverting}
                   onClick={() => setConfirmRevertOpen(true)}
-                  className="w-full gap-2"
+                  className="w-full h-auto min-h-9 py-2 px-3 gap-2 whitespace-normal text-center leading-snug"
                 >
-                  {reverting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-                  Saytdan yuklanganlarni o'chirish (O'z sotuvlarimni saqlash)
+                  {reverting ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <RotateCcw className="h-4 w-4 shrink-0" />}
+                  <span>Saytdan yuklanganlarni o'chirish (O'z sotuvlarimni saqlash)</span>
                 </Button>
               </div>
             )}
