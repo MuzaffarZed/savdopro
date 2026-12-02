@@ -112,9 +112,12 @@ import {
   deleteLocalProduct,
   compareProductsOrder,
   createLocalCustomer,
+  getSyncNetworkConfig,
+  saveSyncNetworkConfig,
   type LocalCustomer,
   type LocalSale,
 } from "@/lib/local-db";
+import { pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { useActiveShift } from "@/lib/use-active-shift";
 import { printReceipt } from "@/lib/receipt";
 import { cn } from "@/lib/utils";
@@ -224,6 +227,33 @@ export function POSPage() {
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const [zeroPriceConfirmOpen, setZeroPriceConfirmOpen] = useState(false);
+  const [workerModalOpen, setWorkerModalOpen] = useState(false);
+  const [workerNameInput, setWorkerNameInput] = useState("Muzaffar");
+  const [branchLabelInput, setBranchLabelInput] = useState("Asosiy");
+  const [activeWorkerName, setActiveWorkerName] = useState("Muzaffar");
+
+  useEffect(() => {
+    void getSyncNetworkConfig().then((cfg) => {
+      setActiveWorkerName(cfg.workerName || "Muzaffar");
+      setWorkerNameInput(cfg.workerName || "Muzaffar");
+      setBranchLabelInput(cfg.branchLabel || "Asosiy");
+    });
+  }, []);
+
+  const handleSaveWorkerProfile = async () => {
+    const cleanName = workerNameInput.trim() || "Muzaffar";
+    const cleanBranch = branchLabelInput.trim() || "Asosiy";
+    const updated = await saveSyncNetworkConfig({
+      workerName: cleanName,
+      branchLabel: cleanBranch,
+      enabled: true,
+      mode: "supabase",
+    });
+    setActiveWorkerName(updated.workerName);
+    setWorkerModalOpen(false);
+    toast.success(`Sotuvchi saqlandi: ${updated.workerName}`);
+    void pushLocalChangesToNetwork({ silent: true });
+  };
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
 
   const toggleAutoSms = () => {
@@ -797,6 +827,17 @@ export function POSPage() {
             >
               <Egg className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Tuxum narxi</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setWorkerModalOpen(true)}
+              className="border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 gap-1.5 text-xs font-semibold h-8 px-2.5"
+              title="Sotuvchi ismini kiritish / almashtirish"
+            >
+              <User className="h-3.5 w-3.5" />
+              <span className="max-w-[90px] truncate">{activeWorkerName}</span>
+              <Edit3 className="h-3 w-3 opacity-75" />
             </Button>
             <Button
               variant="outline"
@@ -1461,6 +1502,45 @@ export function POSPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog open={workerModalOpen} onOpenChange={setWorkerModalOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">Sotuvchi va Filial</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Sotuvchi ismi (Veb-saytda ko'rinadi)</Label>
+              <Input
+                value={workerNameInput}
+                onChange={(e) => setWorkerNameInput(e.target.value)}
+                placeholder="Masalan: Jamshid"
+                className="h-9 text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">Filial / Joy nomi</Label>
+              <Input
+                value={branchLabelInput}
+                onChange={(e) => setBranchLabelInput(e.target.value)}
+                placeholder="Masalan: Asosiy do'kon"
+                className="h-9 text-sm"
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Internet bo'lmasa ham sotuvlar telefonda saqlanadi. Internetga ulangan zahoti barcha sotuvlar shu ism ostida kompyuter veb-paneliga avtomatik yuboriladi.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setWorkerModalOpen(false)}>
+              Bekor
+            </Button>
+            <Button type="button" onClick={() => void handleSaveWorkerProfile()}>
+              Saqlash
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <NasiyaSettingsDialog open={nasiyaSettingsOpen} onOpenChange={setNasiyaSettingsOpen} />
       <DailyEggPriceDialog open={eggPriceOpen} onOpenChange={setEggPriceOpen} products={catalog} />

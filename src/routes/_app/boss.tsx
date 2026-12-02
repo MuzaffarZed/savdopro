@@ -39,6 +39,7 @@ import { compareProductsOrder } from "@/lib/local-db";
 import { fetchNetworkOverview, pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { cn } from "@/lib/utils";
+import syncMigrationSql from "../../../supabase/migrations/20261128190000_savdopro_network_sync.sql?raw";
 
 export const Route = createFileRoute("/_app/boss")({
   component: BossMonitorPage,
@@ -341,16 +342,43 @@ export function BossMonitorPage() {
       />
 
       <div className="p-3 lg:p-6 space-y-5 pb-24 lg:pb-8">
-        {/* Error / Server unreachable hint */}
+        {/* Error / Supabase SQL setup hint */}
         {isError && (
-          <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-semibold text-destructive">Markaziy serverga ulanib bo'lmadi</div>
-              <div className="text-xs text-muted-foreground mt-0.5">{(error as Error)?.message}</div>
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-semibold text-amber-300">
+                  {(error as Error)?.message?.includes("sp_sync_overview") ||
+                  (error as Error)?.message?.includes("Could not find the function")
+                    ? "Supabase bulut bazasini 1 marta yoqish kerak"
+                    : "Markaziy serverga ulanib bo'lmadi"}
+                </div>
+                <div className="text-xs text-muted-foreground mt-0.5">{(error as Error)?.message}</div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="default"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(syncMigrationSql);
+                    toast.success("To'liq SQL kodi nusxalandi! Endi Supabase SQL Editor ga tashlab RUN bosing.");
+                  }}
+                >
+                  1. SQL kodini nusxalash
+                </Button>
+                <a
+                  href="https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center h-8 px-3 rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-400 text-xs font-medium hover:bg-sky-500/20"
+                >
+                  2. Supabase SQL Editor ochish
+                </a>
+                <Link to="/tarmoq">
+                  <Button size="sm" variant="outline">Tarmoq</Button>
+                </Link>
+              </div>
             </div>
-            <Link to="/tarmoq">
-              <Button size="sm" variant="outline">Tarmoq sozlamalarini tekshirish</Button>
-            </Link>
           </div>
         )}
 

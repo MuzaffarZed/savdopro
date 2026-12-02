@@ -528,13 +528,13 @@ function buildDefaultSyncConfig(): SyncNetworkConfig {
       : stableShortId("dev");
 
   return {
-    enabled: false,
-    mode: "server",
+    enabled: true,
+    mode: "supabase",
     serverUrl: "",
     networkCode: "savdopro-2026",
     workerId: devId.replace("dev_", "w_"),
     workerName: "Muzaffar",
-    workerRole: "boss",
+    workerRole: "worker",
     branchLabel: "Asosiy",
     deviceId: devId,
     autoSync: true,

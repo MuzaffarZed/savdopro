@@ -45,12 +45,14 @@ import {
   getInstalledUpdateState,
 } from "@/lib/ota-client";
 import { cn } from "@/lib/utils";
+import syncMigrationSql from "../../../supabase/migrations/20261128190000_savdopro_network_sync.sql?raw";
 
 export const Route = createFileRoute("/_app/tarmoq")({
   component: TarmoqAndUpdatesPage,
 });
 
-const SUPABASE_SQL_SNIPPET = `-- supabase/migrations/20261128190000_savdopro_network_sync.sql faylini Supabase SQL Editor ga joylang`;
+const SUPABASE_SQL_SNIPPET = syncMigrationSql;
+const SUPABASE_SQL_EDITOR_URL = "https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new";
 
 export function TarmoqAndUpdatesPage() {
   const [cfg, setCfg] = useState<SyncNetworkConfig | null>(null);
@@ -477,14 +479,24 @@ export function TarmoqAndUpdatesPage() {
               2) <strong>Supabase 24/7 Bulut:</strong> Agar kompyuter o'chib yursa ham ishlashi uchun Supabase SQL Editor ga{" "}
               <code className="text-foreground">20261128190000_savdopro_network_sync.sql</code> skriptini 1 marta joylang.
             </p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "SQL fayl yo'li")}
-              className="gap-1.5"
-            >
-              <Copy className="h-3.5 w-3.5" /> SQL yo'lini nusxalash
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "To'liq SQL kodi")}
+                className="gap-1.5"
+              >
+                <Copy className="h-3.5 w-3.5" /> To'liq SQL kodini nusxalash
+              </Button>
+              <a
+                href={SUPABASE_SQL_EDITOR_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-400 text-xs font-medium hover:bg-sky-500/20 transition-colors"
+              >
+                Supabase SQL Editor ochish
+              </a>
+            </div>
           </div>
         </div>
       </div>
