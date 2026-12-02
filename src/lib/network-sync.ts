@@ -303,13 +303,13 @@ export async function pushLocalChangesToNetwork(options?: {
       for (const s of sales) {
         const key = s.idempotency_key || s.id;
         if (acceptedSales.includes(key) || acceptedSales.length === sales.length) {
-          keysToMark.push(`sale:${key}:${s.status}`);
+          keysToMark.push(`sale:${key}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`);
         }
       }
       for (const p of payments) {
         const key = p.idempotency_key || p.id;
         if (acceptedPayments.includes(key) || acceptedPayments.length === payments.length) {
-          keysToMark.push(`pay:${key}`);
+          keysToMark.push(`pay:${key}:${p.amount}:${p.method}:${p.deleted_at || "a"}`);
         }
       }
       await markSyncKeysDone(keysToMark);

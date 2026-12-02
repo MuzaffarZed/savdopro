@@ -106,8 +106,11 @@ CREATE TABLE IF NOT EXISTS public.sp_sync_payments (
   device_id TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ,
   PRIMARY KEY (network_code, idempotency_key)
 );
+
+ALTER TABLE public.sp_sync_payments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_sp_sync_payments_created ON public.sp_sync_payments (network_code, created_at DESC);
 
@@ -215,10 +218,11 @@ BEGIN
     )
     ON CONFLICT (network_code, id) DO UPDATE SET
       name = EXCLUDED.name,
-      phone = COALESCE(EXCLUDED.phone, public.sp_sync_customers.phone),
-      address = COALESCE(EXCLUDED.address, public.sp_sync_customers.address),
+      phone = EXCLUDED.phone,
+      address = EXCLUDED.address,
+      opening_balance = EXCLUDED.opening_balance,
       pinned = EXCLUDED.pinned,
-      deleted_at = COALESCE(EXCLUDED.deleted_at, public.sp_sync_customers.deleted_at);
+      deleted_at = EXCLUDED.deleted_at;
   END LOOP;
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(_sales)
@@ -254,7 +258,21 @@ BEGIN
       COALESCE((v_item->>'created_at')::timestamptz, now())
     )
     ON CONFLICT (network_code, idempotency_key) DO UPDATE SET
+      customer_id = EXCLUDED.customer_id,
+      customer_name = EXCLUDED.customer_name,
+      subtotal = EXCLUDED.subtotal,
+      discount_amount = EXCLUDED.discount_amount,
+      total_sale = EXCLUDED.total_sale,
+      total_cost = EXCLUDED.total_cost,
+      profit = EXCLUDED.profit,
+      amount_paid = EXCLUDED.amount_paid,
+      remaining_debt = EXCLUDED.remaining_debt,
+      payment_method = EXCLUDED.payment_method,
+      cash_paid = EXCLUDED.cash_paid,
+      click_paid = EXCLUDED.click_paid,
       status = EXCLUDED.status,
+      note = EXCLUDED.note,
+      items = EXCLUDED.items,
       synced_at = now();
 
     v_accepted_sales := v_accepted_sales || to_jsonb(COALESCE(v_item->>'idempotency_key', v_item->>'id'));
@@ -264,7 +282,7 @@ BEGIN
   LOOP
     INSERT INTO public.sp_sync_payments (
       network_code, idempotency_key, id, sale_id, customer_id, customer_name,
-      amount, method, note, worker_id, worker_name, device_id, created_at
+      amount, method, note, worker_id, worker_name, device_id, created_at, deleted_at
     ) VALUES (
       _network_code,
       COALESCE(v_item->>'idempotency_key', v_item->>'id'),
@@ -278,9 +296,15 @@ BEGIN
       COALESCE(v_item->>'worker_id', v_item->>'created_by', v_worker_id),
       COALESCE(v_item->>'worker_name', v_worker_name),
       v_item->>'device_id',
-      COALESCE((v_item->>'created_at')::timestamptz, now())
+      COALESCE((v_item->>'created_at')::timestamptz, now()),
+      (v_item->>'deleted_at')::timestamptz
     )
-    ON CONFLICT (network_code, idempotency_key) DO NOTHING;
+    ON CONFLICT (network_code, idempotency_key) DO UPDATE SET
+      amount = EXCLUDED.amount,
+      method = EXCLUDED.method,
+      note = EXCLUDED.note,
+      deleted_at = EXCLUDED.deleted_at,
+      synced_at = now();
 
     v_accepted_payments := v_accepted_payments || to_jsonb(COALESCE(v_item->>'idempotency_key', v_item->>'id'));
   END LOOP;
@@ -314,7 +338,7 @@ BEGIN
     'products', COALESCE((SELECT jsonb_agg(row_to_json(p)) FROM public.sp_sync_products p WHERE p.network_code = _network_code AND p.deleted_at IS NULL), '[]'::jsonb),
     'customers', COALESCE((SELECT jsonb_agg(row_to_json(c)) FROM public.sp_sync_customers c WHERE c.network_code = _network_code AND c.deleted_at IS NULL), '[]'::jsonb),
     'sales', COALESCE((SELECT jsonb_agg(row_to_json(s) ORDER BY s.created_at DESC) FROM public.sp_sync_sales s WHERE s.network_code = _network_code AND s.status <> 'rolled_back'), '[]'::jsonb),
-    'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = _network_code), '[]'::jsonb)
+    'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = _network_code AND pay.deleted_at IS NULL), '[]'::jsonb)
   );
 END;
 $$;

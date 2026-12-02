@@ -1,6 +1,6 @@
 {
   "versionCode": 24,
-  "versionName": "2.6.12",
+  "versionName": "2.6.13",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",

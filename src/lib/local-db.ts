@@ -181,6 +181,7 @@ export interface LocalSale {
   items: LocalSaleItem[];
   created_at: string;
   idempotency_key: string;
+  deleted_at?: string | null;
 }
 
 export interface LocalPayment {
@@ -199,6 +200,7 @@ export interface LocalPayment {
   device_id?: string | null;
   created_at: string;
   idempotency_key: string;
+  deleted_at?: string | null;
 }
 
 export interface LocalPurchase {
@@ -1269,17 +1271,11 @@ export async function deleteLocalCustomer(id: string): Promise<"deleted" | "arch
   const prev = (await db.get(STORES.customers, id)) as LocalCustomer | undefined;
   if (!prev) return "deleted";
   const allSales = (await db.getAll(STORES.sales)) as LocalSale[];
-  const hasSales = allSales.some((s) => s.customer_id === id);
-  if (hasSales) {
-    await db.put(STORES.customers, { ...prev, deleted_at: new Date().toISOString() });
-    await logAudit(db, "customers", id, "DELETE", prev as unknown as Record<string, unknown>, null);
-    notifyChange(STORES.customers);
-    return "archived";
-  }
-  await db.delete(STORES.customers, id);
+  const hasSales = allSales.some((s) => s.customer_id === id && !s.deleted_at);
+  await db.put(STORES.customers, { ...prev, deleted_at: new Date().toISOString() });
   await logAudit(db, "customers", id, "DELETE", prev as unknown as Record<string, unknown>, null);
   notifyChange(STORES.customers);
-  return "deleted";
+  return hasSales ? "archived" : "deleted";
 }
 
 export async function recalcCustomerBalance(customerId: string, existingDb?: IDBPDatabase): Promise<number> {
@@ -1292,8 +1288,8 @@ export async function recalcCustomerBalance(customerId: string, existingDb?: IDB
     db.getAll(STORES.payments) as Promise<LocalPayment[]>,
   ]);
 
-  const completedSales = allSales.filter((s) => s.customer_id === customerId && s.status === "completed");
-  const debtOnlyPayments = allPayments.filter((p) => p.customer_id === customerId && !p.sale_id);
+  const completedSales = allSales.filter((s) => s.customer_id === customerId && s.status === "completed" && !s.deleted_at);
+  const debtOnlyPayments = allPayments.filter((p) => p.customer_id === customerId && !p.sale_id && !p.deleted_at);
 
   const localLedgerBal = computeCustomerBalance({
     opening_balance: cust.opening_balance,
@@ -1701,6 +1697,7 @@ export async function listLocalSales(opts?: {
 
   return sales
     .filter((s) => {
+      if (s.deleted_at) return false;
       if (!opts?.includeRolledBack && s.status === "rolled_back") return false;
       const ms = new Date(s.created_at).getTime();
       if (opts?.fromTs !== undefined && ms < opts.fromTs) return false;
@@ -1979,13 +1976,16 @@ export async function rollbackOrDeleteLocalSale(saleId: string, hardDelete = fal
     }
   }
 
+  const now = new Date().toISOString();
   const allPays = (await db.getAll(STORES.payments)) as LocalPayment[];
   for (const p of allPays) {
-    if (p.sale_id === saleId) await db.delete(STORES.payments, p.id);
+    if (p.sale_id === saleId && !p.deleted_at) {
+      await db.put(STORES.payments, { ...p, deleted_at: now });
+    }
   }
 
   if (hardDelete) {
-    await db.delete(STORES.sales, saleId);
+    await db.put(STORES.sales, { ...prev, status: "rolled_back", deleted_at: now } satisfies LocalSale);
   } else {
     await db.put(STORES.sales, { ...prev, status: "rolled_back" } satisfies LocalSale);
   }
@@ -2057,6 +2057,7 @@ export async function listLocalPayments(opts?: { customerId?: string; fromTs?: n
 
   return payments
     .filter((p) => {
+      if (p.deleted_at) return false;
       if (opts?.customerId && p.customer_id !== opts.customerId) return false;
       const ms = new Date(p.created_at).getTime();
       if (opts?.fromTs !== undefined && ms < opts.fromTs) return false;
@@ -2096,7 +2097,7 @@ export async function deleteLocalDebtPayment(paymentId: string): Promise<void> {
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.payments, paymentId)) as LocalPayment | undefined;
   if (!prev) return;
-  await db.delete(STORES.payments, paymentId);
+  await db.put(STORES.payments, { ...prev, deleted_at: new Date().toISOString() });
   if (prev.customer_id) await recalcCustomerBalance(prev.customer_id, db);
   if (prev.shift_id) await recalcShiftStats(prev.shift_id, db);
   await logAudit(db, "payments", paymentId, "DELETE", prev as unknown as Record<string, unknown>, null);
@@ -2593,30 +2594,27 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
   ]);
 
   const unsyncedSales = salesAll.filter((s) => {
-    const k = `sale:${s.idempotency_key || s.id}:${s.status}`;
+    const k = `sale:${s.idempotency_key || s.id}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`;
     return includeAll || !syncedMap[k];
   });
 
   const unsyncedPayments = paymentsAll.filter((p) => {
-    if (p.sale_id) return false; // Sale-linked payments ship inside sales/standalone seamlessly; push debt-only separately + all on full sync
-    const k = `pay:${p.idempotency_key || p.id}`;
+    if (p.sale_id) return false;
+    const k = `pay:${p.idempotency_key || p.id}:${p.amount}:${p.method}:${p.deleted_at || "a"}`;
     return includeAll || !syncedMap[k];
   });
 
-  // Also include sale-linked payments so server has exact timestamps/methods
   const saleLinkedPayments = paymentsAll.filter((p) => {
     if (!p.sale_id) return false;
-    const k = `pay:${p.idempotency_key || p.id}`;
+    const k = `pay:${p.idempotency_key || p.id}:${p.amount}:${p.method}:${p.deleted_at || "a"}`;
     return includeAll || !syncedMap[k];
   });
 
-  const activeProducts = productsAll.filter((p) => !p.deleted_at);
-  const activeCustomers = customersAll.filter((c) => !c.deleted_at);
-
+  // O'chirilgan (deleted_at) mahsulot va mijozlar ham backendga yuboriladi, toki backendda ham o'chsin
   return {
     config,
-    products: activeProducts,
-    customers: activeCustomers,
+    products: productsAll,
+    customers: customersAll,
     sales: unsyncedSales,
     payments: [...unsyncedPayments, ...saleLinkedPayments],
     pendingCount: unsyncedSales.length + unsyncedPayments.length,
