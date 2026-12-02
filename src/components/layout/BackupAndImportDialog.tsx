@@ -12,22 +12,19 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import {
-  CloudDownload,
   Database,
   Download,
   Upload,
   Loader2,
-  CheckCircle2,
   ShieldCheck,
   Wifi,
   WifiOff,
   RotateCcw,
+  RefreshCw,
+  Globe,
 } from "lucide-react";
-import { useAuth } from "@/lib/auth-context";
 import {
   exportFullBackup,
   getLocalDBStats,
@@ -35,7 +32,7 @@ import {
   revertCloudImportKeepLocal,
   type SavdoProBackupBundle,
 } from "@/lib/local-db";
-import { importFromCloudToLocal } from "@/lib/cloud-import";
+import { pullCatalogFromNetwork, pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { saveExportBlob } from "@/lib/native-bridge";
 import { fmtDate, localDateISO } from "@/lib/format";
 
@@ -45,20 +42,14 @@ interface Props {
 }
 
 export function BackupAndImportDialog({ open, onOpenChange }: Props) {
-  const { cloudSession, signIn } = useAuth();
   const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [signingIn, setSigningIn] = useState(false);
-  const [importingCloud, setImportingCloud] = useState(false);
-  const [importProgress, setImportProgress] = useState("");
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [reverting, setReverting] = useState(false);
+  const [syncingWeb, setSyncingWeb] = useState(false);
   const [confirmRevertOpen, setConfirmRevertOpen] = useState(false);
-  const [confirmImportOpen, setConfirmImportOpen] = useState(false);
 
   const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
 
@@ -68,34 +59,20 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
     enabled: open,
   });
 
-  const handleCloudSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSigningIn(true);
-    const { error } = await signIn(email.trim(), password);
-    setSigningIn(false);
-    if (error) {
-      toast.error("Saytga ulanib bo'lmadi", { description: error });
-      return;
-    }
-    toast.success("Sayt hisobiga ulanildi! Endi bazani ko'chirishingiz mumkin.");
-  };
-
-  const handleImportFromCloud = async () => {
-    setConfirmImportOpen(false);
-    setImportingCloud(true);
-    setImportProgress("Ulanmoqda...");
+  const handleSyncWithWeb = async () => {
+    setSyncingWeb(true);
     try {
-      const res = await importFromCloudToLocal((m) => setImportProgress(m));
+      await pushLocalChangesToNetwork({ silent: true });
+      const res = await pullCatalogFromNetwork();
       await qc.invalidateQueries();
       await refetch();
-      toast.success("Saytdagi barcha ma'lumotlar telefonga ko'chirildi!", {
-        description: `${res.customers} mijoz · ${res.products} mahsulot · ${res.sales} sotuv`,
+      toast.success("Sayt va ilova bazasi birlashtirildi!", {
+        description: `${res.productsMerged} mahsulot · ${res.customersMerged} mijoz · ${res.salesMerged ?? 0} sotuv · ${res.paymentsMerged ?? 0} to'lov`,
       });
     } catch (err) {
-      toast.error("Ko'chirishda xatolik", { description: (err as Error).message });
+      toast.error("Sinxronlashda xatolik", { description: (err as Error).message });
     } finally {
-      setImportingCloud(false);
-      setImportProgress("");
+      setSyncingWeb(false);
     }
   };
 
@@ -238,27 +215,39 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
             </div>
           </div>
 
-          {/* Optional Cloud Import (1-tap from old Supabase web) */}
-          <div className="rounded-xl border bg-card p-3.5 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Eski saytdan ma'lumot ko'chirish (ixtiyoriy)
+          {/* Independent Website & Cloud Sync */}
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                <Globe className="h-3.5 w-3.5" /> Rasmiy Sayt bilan Sinxron
               </div>
-              {cloudSession && (
-                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Ulangan
-                </span>
-              )}
+              <a
+                href="https://muzaffarzed.github.io/savdopro/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-mono text-sky-300 underline truncate"
+              >
+                muzaffarzed.github.io/savdopro/
+              </a>
             </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Ilova internet siz ham 100% mustaqil ishlaydi. Internet ulanganda bu tugma telefon va rasmiy veb-saytdagi barcha savdo, to'lov va qarzlarni birlashtiradi.
+            </p>
+            <Button
+              type="button"
+              onClick={() => void handleSyncWithWeb()}
+              disabled={syncingWeb || !isOnline}
+              className="w-full gap-2 bg-sky-500 hover:bg-sky-600 text-white"
+            >
+              {syncingWeb ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              {syncingWeb ? "Birlashtirilmoqda..." : "Sayt va Telefon bazasini hozir sinxronlash"}
+            </Button>
 
             {((stats?.importedSalesCount ?? 0) > 0 || stats?.lastImport) && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
                 <div className="text-xs font-semibold text-amber-300">
-                  Saytdan ko'chirilgan eski ma'lumotlarni tozalash ({stats?.importedSalesCount ?? 0} ta sayt sotuvi)
+                  Oldin ko'chirilgan eski sotuvlarni tozalash ({stats?.importedSalesCount ?? 0} ta)
                 </div>
-                <p className="text-[11px] text-muted-foreground leading-relaxed">
-                  Agar "Saytdan telefonga yuklab olish" bosilgandan keyin eski sotuvlar va mijozlar aralashib ketgan bo'lsa, faqat saytdan tushganlarni o'chirib, telefonda o'zingiz qilgan sotuvlar va qarzlarni toza qoldiradi.
-                </p>
                 <Button
                   type="button"
                   variant="destructive"
@@ -268,45 +257,9 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
                   className="w-full h-auto min-h-9 py-2 px-3 gap-2 whitespace-normal text-center leading-snug"
                 >
                   {reverting ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <RotateCcw className="h-4 w-4 shrink-0" />}
-                  <span>Saytdan yuklanganlarni o'chirish (O'z sotuvlarimni saqlash)</span>
+                  <span>Eski importni o'chirish (O'z sotuvlarimni saqlash)</span>
                 </Button>
               </div>
-            )}
-
-            {cloudSession ? (
-              <div className="space-y-2">
-                <p className="text-xs text-muted-foreground">
-                  Hisob: <span className="font-mono text-foreground">{cloudSession.user.email}</span>. Saytdagi barcha mijoz, tovar, narx va qarzlarni 1 marta telefonga yuklab oling.
-                </p>
-                <Button
-                  onClick={() => setConfirmImportOpen(true)}
-                  disabled={importingCloud || !isOnline}
-                  className="w-full gap-2"
-                >
-                  {importingCloud ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudDownload className="h-4 w-4" />}
-                  {importingCloud ? importProgress || "Yuklanmoqda..." : "Saytdan telefonga yuklab olish"}
-                </Button>
-              </div>
-            ) : (
-              <form onSubmit={handleCloudSignIn} className="space-y-2.5">
-                <p className="text-xs text-muted-foreground">
-                  Agar eski veb-saytdagi 343 ta mijoz va mahsulotlaringizni telefonga ko'chirmoqchi bo'lsangiz, bir marta kiring (ko'chirgach internet shart emas).
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Email</Label>
-                    <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" required />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Parol</Label>
-                    <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••" required />
-                  </div>
-                </div>
-                <Button type="submit" variant="secondary" disabled={signingIn || !isOnline} className="w-full">
-                  {signingIn && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  Sayt hisobiga kirish
-                </Button>
-              </form>
             )}
           </div>
         </div>
@@ -316,32 +269,15 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
     <AlertDialog open={confirmRevertOpen} onOpenChange={setConfirmRevertOpen}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Saytdan yuklanganlarni o'chirish</AlertDialogTitle>
+          <AlertDialogTitle>Eski yuklanganlarni o'chirish</AlertDialogTitle>
           <AlertDialogDescription>
-            Saytdan ko'chirilgan barcha eski sotuvlar ({stats?.importedSalesCount ?? 0} ta), sayt to'lovlari va ortiqcha mijozlar o'chiriladi. Telefoningizda o'zingiz qilgan haqiqiy sotuvlar va mijoz qarzlari saqlanib qayta hisoblanadi. Davom etamizmi?
+            Oldin ko'chirilgan barcha eski sotuvlar ({stats?.importedSalesCount ?? 0} ta), to'lovlar va ortiqcha mijozlar o'chiriladi. O'zingiz qilgan haqiqiy sotuvlar va mijoz qarzlari saqlanib qayta hisoblanadi. Davom etamizmi?
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Bekor</AlertDialogCancel>
           <AlertDialogAction onClick={() => void handleRevertCloudImport()} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
             Ha, tozalab tiklash
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-
-    <AlertDialog open={confirmImportOpen} onOpenChange={setConfirmImportOpen}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Saytdan ma'lumot ko'chirish</AlertDialogTitle>
-          <AlertDialogDescription>
-            Diqqat! Eski saytdagi barcha sotuvlar, to'lovlar va mijozlar telefoningizdagi bazaga qo'shiladi. Agar telefonda allaqachon yangi sotuvlar qilgan bo'lsangiz, avval "Zaxirani saqlash" bosib oling. Davom etamizmi?
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Bekor</AlertDialogCancel>
-          <AlertDialogAction onClick={() => void handleImportFromCloud()}>
-            Ha, yuklab olish
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

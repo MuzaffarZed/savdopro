@@ -26,6 +26,7 @@ import {
   Wifi,
   RefreshCw,
   Wallet,
+  Lock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { subscribeLocalDB } from "@/lib/local-db";
 import { BackupAndImportDialog } from "@/components/layout/BackupAndImportDialog";
 import { NetworkSyncListener } from "@/components/layout/NetworkSyncListener";
+import { WebPinGate } from "@/components/layout/WebPinGate";
+import { getWebPinConfig, lockWebPinSession, shouldRequireWebPin } from "@/lib/web-lock";
 import {
   getNetworkSyncState,
   subscribeNetworkSyncState,
@@ -81,6 +84,8 @@ function AppLayout() {
   const [backupOpen, setBackupOpen] = useState(false);
   const [syncState, setSyncState] = useState(getNetworkSyncState);
   const [otaReadyVer, setOtaReadyVer] = useState<string | null>(null);
+  const [pinLocked, setPinLocked] = useState<boolean>(() => shouldRequireWebPin());
+  const [hasPinLock, setHasPinLock] = useState<boolean>(() => getWebPinConfig().enabled);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -98,13 +103,18 @@ function AppLayout() {
       const custom = ev as CustomEvent<{ otaVersion?: string }>;
       setOtaReadyVer(custom.detail?.otaVersion || "yangi");
     };
+    const onPinChanged = () => {
+      setHasPinLock(getWebPinConfig().enabled);
+    };
     window.addEventListener("savdopro:ota-ready", onOtaReady);
+    window.addEventListener("savdopro:web-pin-changed", onPinChanged);
     const stopTgPolling = startTelegramBotAutoPolling(4000);
     return () => {
       unsubDb();
       unsubSync();
       stopTgPolling();
       window.removeEventListener("savdopro:ota-ready", onOtaReady);
+      window.removeEventListener("savdopro:web-pin-changed", onPinChanged);
     };
   }, [qc]);
 
@@ -114,6 +124,10 @@ function AppLayout() {
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     );
+  }
+
+  if (pinLocked) {
+    return <WebPinGate onUnlocked={() => setPinLocked(false)} />;
   }
 
   return (
@@ -197,6 +211,19 @@ function AppLayout() {
                         : "Mustaqil rejim"}
               </Link>
             </div>
+            {hasPinLock && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => {
+                  lockWebPinSession();
+                  setPinLocked(true);
+                }}
+                title="Ekranni PIN bilan qulflash"
+              >
+                <Lock className="h-4 w-4 text-amber-400" />
+              </Button>
+            )}
             <Button
               size="icon"
               variant="ghost"
@@ -242,6 +269,20 @@ function AppLayout() {
             </Link>
           </div>
           <div className="flex items-center gap-1">
+            {hasPinLock && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-8 w-8 text-amber-400"
+                onClick={() => {
+                  lockWebPinSession();
+                  setPinLocked(true);
+                }}
+                aria-label="Mobil ekranni PIN bilan qulflash"
+              >
+                <Lock className="h-4 w-4" />
+              </Button>
+            )}
             <Button
               size="icon"
               variant="ghost"

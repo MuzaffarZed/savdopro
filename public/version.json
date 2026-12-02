@@ -1,10 +1,10 @@
 {
-  "versionCode": 26,
-  "versionName": "2.6.19",
+  "versionCode": 27,
+  "versionName": "2.6.20",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.19 (APK v26) — Haqiqiy 24/7 Telegram Bot (Foreground Service + Batareya Himoyasi + Cloud Tayyor):\n- Ilova yopib yuborilsa ham Android Foreground Service fonda Telegram mijozlariga javob beraveradi\n- Batareya cheklovini 1-bosishda o'chirish + Supabase 24/7 Cloud Webhook boshqaruvi qo'shildi",
+  "releaseNotes": "SavdoPro v2.6.20 (APK v27) — 100% Oflayn Mustaqil Ilova + muzaffarzed.github.io/savdopro/ Yagona Ekotizim:\n- Eski sayt butunlay uzildi; telefoningizdagi barcha ma'lumotlar avtomatik yangi mustaqil bazaga ko'chiriladi\n- Internet umuman bo'lmaganda ham APK 0.2 soniyada ochiladi va ishlayveradi\n- Rasmiy saytda (muzaffarzed.github.io/savdopro/) to'liq sotuv/to'lov sinxroni va PIN-kod himoyasi qo'shildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

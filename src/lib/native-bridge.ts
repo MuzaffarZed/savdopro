@@ -22,6 +22,8 @@ export interface SavdoProNativeBridgeAPI {
   setTelegramLastUpdateId?: (updateId: number) => void;
   isBatteryOptimizationIgnored?: () => boolean;
   requestBatteryOptimizationExemption?: () => boolean;
+  completeOriginMigration?: (bundleJson: string) => boolean;
+  consumePendingOriginMigration?: () => string;
 }
 
 export function getNativeBridge(): SavdoProNativeBridgeAPI | null {

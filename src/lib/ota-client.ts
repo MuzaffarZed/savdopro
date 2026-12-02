@@ -7,8 +7,8 @@
 
 import { getNativeBridge } from "./native-bridge";
 
-export const APP_VERSION_NAME = "2.6.19";
-export const APP_VERSION_CODE = 26;
+export const APP_VERSION_NAME = "2.6.20";
+export const APP_VERSION_CODE = 27;
 
 export interface OtaUpdateState {
   isNative: boolean;

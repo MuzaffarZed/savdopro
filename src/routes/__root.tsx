@@ -6,6 +6,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { PwaInstallPrompt } from "@/components/pwa-prompt";
 import { TelegramBotSyncListener } from "@/components/layout/TelegramBotSyncListener";
 import { useEffect, useState } from "react";
+import { getNativeBridge } from "@/lib/native-bridge";
+import { exportFullBackup, restoreFullBackup, type SavdoProBackupBundle } from "@/lib/local-db";
 
 function NotFoundComponent() {
   return (
@@ -78,8 +80,57 @@ function RootComponent() {
   const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, refetchOnWindowFocus: false, retry: false } } }));
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
+    const runOriginMigrationIfNeeded = async () => {
+      try {
+        const bridge = getNativeBridge();
+        if (typeof window === "undefined") {
+          setMounted(true);
+          return;
+        }
+        // 1) Eski APK virtual domenidan ma'lumotlarni bir martalik ko'chirib olish
+        if (window.location.search.includes("sp_migrate_export=1") && bridge?.completeOriginMigration) {
+          const bundle = await exportFullBackup();
+          const lsSnapshot: Record<string, string> = {};
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith("savdopro_")) {
+              const v = localStorage.getItem(k);
+              if (v !== null) lsSnapshot[k] = v;
+            }
+          }
+          bridge.completeOriginMigration(JSON.stringify({ bundle, localStorage: lsSnapshot }));
+          return;
+        }
+        // 2) Yangi mustaqil domen (muzaffarzed.github.io/savdopro/) da ma'lumotlarni tiklash
+        if (bridge?.consumePendingOriginMigration) {
+          const raw = bridge.consumePendingOriginMigration();
+          if (raw && raw.trim().startsWith("{")) {
+            const parsed = JSON.parse(raw) as {
+              bundle?: SavdoProBackupBundle;
+              localStorage?: Record<string, string>;
+            };
+            if (parsed.bundle?.data) {
+              await restoreFullBackup(parsed.bundle, "merge");
+            }
+            if (parsed.localStorage) {
+              for (const [k, v] of Object.entries(parsed.localStorage)) {
+                if (k.startsWith("savdopro_") && v) {
+                  localStorage.setItem(k, v);
+                }
+              }
+            }
+            await qc.invalidateQueries();
+          }
+        }
+      } catch {
+        // Ignore migration error gracefully
+      } finally {
+        setMounted(true);
+      }
+    };
+
+    void runOriginMigrationIfNeeded();
+  }, [qc]);
 
   return (
     <QueryClientProvider client={qc}>

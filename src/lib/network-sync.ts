@@ -348,34 +348,58 @@ export async function pushLocalChangesToNetwork(options?: {
   return inFlightPush;
 }
 
-export async function pullCatalogFromNetwork(): Promise<{ productsMerged: number; customersMerged: number }> {
+export async function pullCatalogFromNetwork(): Promise<{
+  productsMerged: number;
+  customersMerged: number;
+  salesMerged?: number;
+  paymentsMerged?: number;
+}> {
   const cfg = await getSyncNetworkConfig();
   if (!cfg.enabled) throw new Error("Avval tarmoqqa ulaning");
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     throw new Error("Katalogni tortish uchun internet/Wi-Fi kerak");
   }
 
-  // Avval qurilmadagi yuborilmagan sotuv/to'lovlarni yuboramiz, so'ng markaziy balansni tortamiz
+  // Avval qurilmadagi yuborilmagan sotuv/to'lovlarni yuboramiz, so'ng markaziy balans va tarixni tortamiz
   await pushLocalChangesToNetwork({ silent: true }).catch(() => null);
 
   let products: Partial<LocalProduct>[] = [];
   let customers: Partial<LocalCustomer>[] = [];
+  let sales: Partial<LocalSale>[] = [];
+  let payments: Partial<LocalPayment>[] = [];
 
   if (cfg.mode === "supabase") {
     const overview = await fetchNetworkOverview({ date: "all", workerId: "all", preferServer: true });
     products = overview.products;
     customers = overview.customers;
+    sales = overview.sales || [];
+    payments = overview.payments || [];
   } else {
-    const res = await fetchJsonWithTimeout(
-      `${cfg.serverUrl}/api/sync/catalog`,
-      { headers: { "X-Network-Code": cfg.networkCode } },
-      12000
-    );
-    products = Array.isArray(res.products) ? res.products : [];
-    customers = Array.isArray(res.customers) ? res.customers : [];
+    const [catRes, ovRes] = await Promise.all([
+      fetchJsonWithTimeout(
+        `${cfg.serverUrl}/api/sync/catalog`,
+        { headers: { "X-Network-Code": cfg.networkCode } },
+        12000
+      ),
+      fetchJsonWithTimeout(
+        `${cfg.serverUrl}/api/sync/overview?date=all&workerId=all`,
+        { headers: { "X-Network-Code": cfg.networkCode } },
+        12000
+      ).catch(() => null),
+    ]);
+    products = Array.isArray(catRes.products) ? catRes.products : [];
+    customers = Array.isArray(catRes.customers) ? catRes.customers : [];
+    sales = Array.isArray(ovRes?.sales) ? ovRes.sales : [];
+    payments = Array.isArray(ovRes?.payments) ? ovRes.payments : [];
   }
 
-  const merged = await applySyncedCatalogFromServer({ products, customers, syncCustomerBalances: true });
+  const merged = await applySyncedCatalogFromServer({
+    products,
+    customers,
+    sales,
+    payments,
+    syncCustomerBalances: true,
+  });
   await saveSyncNetworkConfig({ lastPullAt: new Date().toISOString(), lastSyncError: null });
   return merged;
 }

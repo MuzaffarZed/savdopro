@@ -15,6 +15,8 @@ import {
   UploadCloud,
   UserCheck,
   Wifi,
+  Lock,
+  Globe,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -24,6 +26,12 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { fmtDate } from "@/lib/format";
+import {
+  disableWebPinLock,
+  enableWebPinLock,
+  getWebPinConfig,
+  type WebPinConfig,
+} from "@/lib/web-lock";
 import {
   getSyncNetworkConfig,
   saveSyncNetworkConfig,
@@ -65,6 +73,9 @@ export function TarmoqAndUpdatesPage() {
   const [pulling, setPulling] = useState(false);
   const [lanSuggestions, setLanSuggestions] = useState<string[]>([]);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [pinCfg, setPinCfg] = useState<WebPinConfig>(getWebPinConfig);
+  const [newPinInput, setNewPinInput] = useState("");
+  const [pinOnApk, setPinOnApk] = useState<boolean>(() => getWebPinConfig().applyOnNativeApk);
 
   useEffect(() => {
     void consumeNetworkJoinUrlParams()
@@ -497,6 +508,97 @@ export function TarmoqAndUpdatesPage() {
                 Supabase SQL Editor ochish
               </a>
             </div>
+          </div>
+        </div>
+
+        {/* CARD 5: OFFICIAL WEBSITE & WEB PIN SECURITY */}
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold flex items-center gap-2 text-sky-400">
+                <Globe className="h-4 w-4" />
+                Rasmiy Veb-sayt va PIN-kod Himoyasi
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Kompyuterdan{" "}
+                <a
+                  href="https://muzaffarzed.github.io/savdopro/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sky-300 underline font-mono"
+                >
+                  muzaffarzed.github.io/savdopro/
+                </a>{" "}
+                orqali kirganda begona odamlar ko'ra olmasligi uchun PIN-kod o'rnating.
+              </p>
+            </div>
+            <Badge
+              variant="outline"
+              className={
+                pinCfg.enabled
+                  ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/15 text-[11px]"
+                  : "border-border text-muted-foreground text-[11px]"
+              }
+            >
+              {pinCfg.enabled ? "PIN Himoya Yoqilgan" : "PIN O'rnatilmagan"}
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <div className="space-y-1">
+              <Label className="text-xs flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5 text-amber-400" />
+                Yangi 4–6 xonali PIN-kod
+              </Label>
+              <Input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="Masalan: 2026"
+                value={newPinInput}
+                onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                className="font-mono"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border bg-card/60 px-3 py-2">
+              <div className="text-xs">
+                <div className="font-medium">APK ilovada ham so'ralsinmi?</div>
+                <div className="text-[10px] text-muted-foreground">O'chiq bo'lsa faqat brauzer saytda so'raydi</div>
+              </div>
+              <Switch checked={pinOnApk} onCheckedChange={setPinOnApk} />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              className="gap-1.5 bg-sky-500 hover:bg-sky-600 text-white"
+              onClick={() => {
+                void enableWebPinLock(newPinInput, pinOnApk)
+                  .then(() => {
+                    setPinCfg(getWebPinConfig());
+                    setNewPinInput("");
+                    toast.success("PIN-kod himoyasi saqlandi!");
+                  })
+                  .catch((e) => toast.error((e as Error).message));
+              }}
+            >
+              <Lock className="h-3.5 w-3.5" /> PIN-kodni saqlash
+            </Button>
+            {pinCfg.enabled && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-rose-400 border-rose-500/40 hover:bg-rose-500/10"
+                onClick={() => {
+                  disableWebPinLock();
+                  setPinCfg(getWebPinConfig());
+                  toast.success("PIN-kod himoyasi o'chirildi");
+                }}
+              >
+                PIN himoyani o'chirish
+              </Button>
+            )}
           </div>
         </div>
       </div>

@@ -2,38 +2,44 @@ import { useEffect } from "react";
 import { subscribeLocalDB, getSyncNetworkConfig } from "@/lib/local-db";
 import {
   consumeNetworkJoinUrlParams,
+  pullCatalogFromNetwork,
   pushLocalChangesToNetwork,
   refreshPendingStatus,
 } from "@/lib/network-sync";
+import { isAndroidNativeApp } from "@/lib/native-bridge";
 import { toast } from "sonner";
 
 /**
  * Orqa fonda avtomatik tarmoq sinxronizatori:
  * - Ilova ochilganda URL (?joinServer=...&joinCode=...) orqali tezkor ulanishni qabul qiladi
- * - Internet chiqqanda (online event) va har bir yangi sotuv/to'lovdan 2 soniya o'tib
- *   kutayotgan ma'lumotlarni markaziy serverga jimgina uzatadi
- * - Oflayn paytda xatolik bilan ishchiga xalaqit bermaydi
+ * - Veb-sayt (muzaffarzed.github.io/savdopro/) brauzerda ochilganda barcha telefonlardan tushgan
+ *   mahsulot, mijoz, sotuv va to'lovlarni ham avtomatik tortib ko'rsatadi
+ * - Internet chiqqanda va har bir yangi sotuv/to'lovdan 2 soniya o'tib markazga yuboradi
  * Dasturchi: MuzaffarZed
  */
 export function NetworkSyncListener() {
   useEffect(() => {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let alive = true;
+    const isWebBrowser = !isAndroidNativeApp();
 
-    const triggerSync = async () => {
+    const triggerSync = async (alsoPullOnWeb = false) => {
       if (!alive) return;
       const cfg = await getSyncNetworkConfig();
       await refreshPendingStatus();
       if (!cfg.enabled || !cfg.autoSync) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       await pushLocalChangesToNetwork({ silent: true });
+      if (isWebBrowser && alsoPullOnWeb) {
+        await pullCatalogFromNetwork().catch(() => null);
+      }
     };
 
     void consumeNetworkJoinUrlParams().then((joined) => {
       if (joined) {
         toast.success("Yagona tarmoq sozlamalari qabul qilindi!");
       }
-      void triggerSync();
+      void triggerSync(true);
     });
 
     const unsubDb = subscribeLocalDB((store) => {
@@ -41,13 +47,13 @@ export function NetworkSyncListener() {
         void refreshPendingStatus();
         if (store !== "meta") {
           if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => void triggerSync(), 2200);
+          debounceTimer = setTimeout(() => void triggerSync(false), 2200);
         }
       }
     });
 
     const onOnline = () => {
-      void triggerSync();
+      void triggerSync(true);
     };
     const onOffline = () => {
       void refreshPendingStatus();
@@ -56,7 +62,7 @@ export function NetworkSyncListener() {
     window.addEventListener("offline", onOffline);
 
     const interval = setInterval(() => {
-      void triggerSync();
+      void triggerSync(true);
     }, 45000);
 
     return () => {
