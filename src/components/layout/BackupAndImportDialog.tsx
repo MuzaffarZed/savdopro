@@ -1,6 +1,16 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,12 +25,14 @@ import {
   ShieldCheck,
   Wifi,
   WifiOff,
+  RotateCcw,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import {
   exportFullBackup,
   getLocalDBStats,
   restoreFullBackup,
+  revertCloudImportKeepLocal,
   type SavdoProBackupBundle,
 } from "@/lib/local-db";
 import { importFromCloudToLocal } from "@/lib/cloud-import";
@@ -44,6 +56,9 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
   const [importProgress, setImportProgress] = useState("");
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [reverting, setReverting] = useState(false);
+  const [confirmRevertOpen, setConfirmRevertOpen] = useState(false);
+  const [confirmImportOpen, setConfirmImportOpen] = useState(false);
 
   const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
 
@@ -66,6 +81,7 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
   };
 
   const handleImportFromCloud = async () => {
+    setConfirmImportOpen(false);
     setImportingCloud(true);
     setImportProgress("Ulanmoqda...");
     try {
@@ -80,6 +96,23 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
     } finally {
       setImportingCloud(false);
       setImportProgress("");
+    }
+  };
+
+  const handleRevertCloudImport = async () => {
+    setConfirmRevertOpen(false);
+    setReverting(true);
+    try {
+      const res = await revertCloudImportKeepLocal();
+      await qc.invalidateQueries();
+      await refetch();
+      toast.success("Saytdan kelgan ma'lumotlar tozalandi! O'z sotuvlaringiz tiklandi.", {
+        description: `O'chirildi: ${res.removedSales} sotuv, ${res.removedPayments} to'lov, ${res.removedCustomers} mijoz. Qoldi: ${res.keptSales} ta o'zingizning sotuvingiz.`,
+      });
+    } catch (err) {
+      toast.error("Tozalashda xatolik", { description: (err as Error).message });
+    } finally {
+      setReverting(false);
     }
   };
 
@@ -117,6 +150,7 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
   };
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
@@ -217,13 +251,35 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
               )}
             </div>
 
+            {((stats?.importedSalesCount ?? 0) > 0 || stats?.lastImport) && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
+                <div className="text-xs font-semibold text-amber-300">
+                  Saytdan ko'chirilgan eski ma'lumotlarni tozalash ({stats?.importedSalesCount ?? 0} ta sayt sotuvi)
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  Agar "Saytdan telefonga yuklab olish" bosilgandan keyin eski sotuvlar va mijozlar aralashib ketgan bo'lsa, faqat saytdan tushganlarni o'chirib, telefonda o'zingiz qilgan sotuvlar va qarzlarni toza qoldiradi.
+                </p>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={reverting}
+                  onClick={() => setConfirmRevertOpen(true)}
+                  className="w-full gap-2"
+                >
+                  {reverting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+                  Saytdan yuklanganlarni o'chirish (O'z sotuvlarimni saqlash)
+                </Button>
+              </div>
+            )}
+
             {cloudSession ? (
               <div className="space-y-2">
                 <p className="text-xs text-muted-foreground">
                   Hisob: <span className="font-mono text-foreground">{cloudSession.user.email}</span>. Saytdagi barcha mijoz, tovar, narx va qarzlarni 1 marta telefonga yuklab oling.
                 </p>
                 <Button
-                  onClick={handleImportFromCloud}
+                  onClick={() => setConfirmImportOpen(true)}
                   disabled={importingCloud || !isOnline}
                   className="w-full gap-2"
                 >
@@ -256,5 +312,40 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
         </div>
       </DialogContent>
     </Dialog>
+
+    <AlertDialog open={confirmRevertOpen} onOpenChange={setConfirmRevertOpen}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Saytdan yuklanganlarni o'chirish</AlertDialogTitle>
+          <AlertDialogDescription>
+            Saytdan ko'chirilgan barcha eski sotuvlar ({stats?.importedSalesCount ?? 0} ta), sayt to'lovlari va ortiqcha mijozlar o'chiriladi. Telefoningizda o'zingiz qilgan haqiqiy sotuvlar va mijoz qarzlari saqlanib qayta hisoblanadi. Davom etamizmi?
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Bekor</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void handleRevertCloudImport()} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+            Ha, tozalab tiklash
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+
+    <AlertDialog open={confirmImportOpen} onOpenChange={setConfirmImportOpen}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Saytdan ma'lumot ko'chirish</AlertDialogTitle>
+          <AlertDialogDescription>
+            Diqqat! Eski saytdagi barcha sotuvlar, to'lovlar va mijozlar telefoningizdagi bazaga qo'shiladi. Agar telefonda allaqachon yangi sotuvlar qilgan bo'lsangiz, avval "Zaxirani saqlash" bosib oling. Davom etamizmi?
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Bekor</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void handleImportFromCloud()}>
+            Ha, yuklab olish
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }

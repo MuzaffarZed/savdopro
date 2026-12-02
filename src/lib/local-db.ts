@@ -12,7 +12,7 @@ import { getProductUnit, newIdempotencyKey } from "./format";
 const DB_NAME = "savdopro-local-sovereign-v1";
 const DB_VERSION = 1;
 
-const STORES = {
+export const STORES = {
   meta: "meta",
   branches: "branches",
   warehouses: "warehouses",
@@ -2541,11 +2541,110 @@ export async function getLocalDBStats() {
     productsCount: products.length,
     pinnedCount: products.filter((p) => p.pinned).length,
     customersCount: customers.length,
-    salesCount: sales.filter((s) => s.status === "completed").length,
-    paymentsCount: payments.length,
+    salesCount: sales.filter((s) => s.status === "completed" && !s.deleted_at).length,
+    importedSalesCount: sales.filter((s) => s.idempotency_key?.startsWith("imp-sale-")).length,
+    paymentsCount: payments.filter((p) => !p.deleted_at).length,
     shiftsCount: shifts.length,
     lastImport: lastImport ?? null,
     lastBackupAt: lastBackupAt ?? null,
+  };
+}
+
+/**
+ * Saytdan ("Saytdan telefonga yuklab olish") aralashib tushgan eski sotuvlar,
+ * to'lovlar va mijozlarni tozalab, foydalanuvchining telefonda o'zi qilgan
+ * haqiqiy sotuvlari va qarz balanslarini 100% saqlab tiklaydi.
+ */
+export async function revertCloudImportKeepLocal(): Promise<{
+  removedSales: number;
+  removedPayments: number;
+  removedCustomers: number;
+  keptSales: number;
+}> {
+  const db = await ensureLocalDB();
+  const [salesAll, paymentsAll, customersAll, productsAll, purchasesAll, shiftsAll] = await Promise.all([
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+    db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+    db.getAll(STORES.products) as Promise<LocalProduct[]>,
+    db.getAll(STORES.purchases) as Promise<LocalPurchase[]>,
+    db.getAll(STORES.shifts) as Promise<LocalShift[]>,
+  ]);
+
+  let removedSales = 0;
+  let removedPayments = 0;
+  let removedCustomers = 0;
+
+  const keptSales: LocalSale[] = [];
+  const keptCustomerIds = new Set<string>();
+  const keptShiftIds = new Set<string>();
+  const soldQtyByProduct = new Map<string, number>();
+
+  for (const s of salesAll) {
+    if (s.idempotency_key?.startsWith("imp-sale-")) {
+      await db.delete(STORES.sales, s.id);
+      removedSales++;
+    } else {
+      keptSales.push(s);
+      if (s.customer_id) keptCustomerIds.add(s.customer_id);
+      if (s.shift_id) keptShiftIds.add(s.shift_id);
+      if (s.status === "completed" && !s.deleted_at) {
+        for (const it of s.items ?? []) {
+          soldQtyByProduct.set(
+            it.product_id,
+            roundQty((soldQtyByProduct.get(it.product_id) ?? 0) + safeNumber(it.quantity, 0))
+          );
+        }
+      }
+    }
+  }
+
+  for (const p of paymentsAll) {
+    if (p.idempotency_key?.startsWith("imp-pay-")) {
+      await db.delete(STORES.payments, p.id);
+      removedPayments++;
+    } else if (p.customer_id) {
+      keptCustomerIds.add(p.customer_id);
+    }
+  }
+
+  for (const pur of purchasesAll) {
+    if (pur.batch_id?.startsWith("imp-pur-")) {
+      await db.delete(STORES.purchases, pur.id);
+    }
+  }
+
+  for (const sh of shiftsAll) {
+    if (sh.cashier_name === "Kassir" && !keptShiftIds.has(sh.id)) {
+      await db.delete(STORES.shifts, sh.id);
+    }
+  }
+
+  for (const c of customersAll) {
+    const isImportedCustomer = !c.created_by && !c.worker_name;
+    if (isImportedCustomer && !keptCustomerIds.has(c.id)) {
+      await db.delete(STORES.customers, c.id);
+      removedCustomers++;
+    } else {
+      await recalcCustomerBalance(c.id, db);
+    }
+  }
+
+  for (const pr of productsAll) {
+    const nextSold = soldQtyByProduct.get(pr.id) ?? 0;
+    if (pr.sold_qty !== nextSold) {
+      await db.put(STORES.products, { ...pr, sold_qty: nextSold });
+    }
+  }
+
+  await db.delete(STORES.meta, "cloud_imported_at");
+  notifyChange();
+
+  return {
+    removedSales,
+    removedPayments,
+    removedCustomers,
+    keptSales: keptSales.filter((s) => s.status === "completed" && !s.deleted_at).length,
   };
 }
 

@@ -4,6 +4,7 @@ import { getProductUnit } from "./format";
 import { safeNumber, roundMoney } from "./accounting";
 import {
   ensureLocalDB,
+  exportFullBackup,
   restoreFullBackup,
   setLocalMeta,
   type LocalBranch,
@@ -38,6 +39,12 @@ export async function importFromCloudToLocal(
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     throw new Error("Serverdan ko'chirish uchun vaqtincha internet kerak");
   }
+
+  onProgress?.("Avval joriy baza zaxirasi saqlanmoqda...");
+  try {
+    const preBackup = await exportFullBackup();
+    await setLocalMeta("pre_cloud_import_backup", preBackup);
+  } catch {}
 
   onProgress?.("Filiallar va skladlar yuklanmoqda...");
   const [branchesRaw, warehousesRaw, productsRaw, batchesRaw, settingsRaw, overridesRaw, customersRaw] =
