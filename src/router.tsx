@@ -67,11 +67,8 @@ export const getRouter = () => {
     }
   }
 
-  const basepath =
-    typeof window !== "undefined" &&
-    (window.location.pathname === "/savdopro" || window.location.pathname.startsWith("/savdopro/"))
-      ? "/savdopro"
-      : undefined;
+  const configuredBase = (import.meta.env.BASE_URL || "/").replace(/\/+$/, "");
+  const basepath = configuredBase && configuredBase !== "" ? configuredBase : undefined;
 
   const router = createRouter({
     routeTree,
