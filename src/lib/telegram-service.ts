@@ -7,7 +7,14 @@
 import { supabase } from "@/integrations/supabase/client";
 import { fmtMoney, fmtDate } from "./format";
 import QRCode from "qrcode";
-import { listLocalCustomers } from "./local-db";
+import {
+  listLocalCustomers,
+  listLocalPayments,
+  listLocalSales,
+  type LocalCustomer,
+  type LocalPayment,
+  type LocalSale,
+} from "./local-db";
 
 // ======================= MODELLAR VA TURLAR =======================
 
@@ -31,7 +38,7 @@ export interface TelegramOutboxMessage {
   customerName?: string;
   saleId?: string | null;
   paymentId?: string | null;
-  eventType: "sale" | "payment" | "test";
+  eventType: "sale" | "payment" | "history" | "reminder" | "test";
   telegramChatId: number;
   status: "pending" | "processing" | "sent" | "failed";
   telegramMessageId?: number | null;
@@ -72,6 +79,9 @@ export interface SaleReceiptPayload {
   splitCash?: number;
   splitClick?: number;
   discountAmount?: number;
+  cashierName?: string;
+  branchName?: string;
+  note?: string;
 }
 
 export interface PaymentReceiptPayload {
@@ -282,6 +292,14 @@ export async function getCustomerTelegramLink(customerId: string): Promise<Custo
   const local = loadLocalLinks();
   const localData = local[customerId];
 
+  // Lokal bazada allaqachon ulangan bo'lsa yoki oflayn bo'lsa — 0ms darhol qaytaramiz
+  if (localData && localData.linkStatus === "linked" && localData.telegramChatId) {
+    return localData;
+  }
+  if (typeof navigator !== "undefined" && !navigator.onLine && localData) {
+    return localData;
+  }
+
   try {
     const queryPromise = supabase
       .from("customer_telegram_links" as never)
@@ -453,8 +471,31 @@ export function escapeTelegramHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+export const CUSTOMER_BOT_KEYBOARD = {
+  keyboard: [
+    [{ text: "📊 Balans va Qarz" }, { text: "📜 To'liq tarix" }],
+    [{ text: "🧾 Xaridlar tarixi" }, { text: "💰 To'lovlar tarixi" }],
+  ],
+  resize_keyboard: true,
+  persistent: true,
+};
+
+function formatSignedBalanceText(balance: number): string {
+  const num = Number(balance || 0);
+  if (num > 0) return `${fmtMoney(num)} (qarz)`;
+  if (num < 0) return `${fmtMoney(Math.abs(num))} (avans / haqdor)`;
+  return `${fmtMoney(0)} (qarzsiz)`;
+}
+
+function getSalePaymentBadge(saleTotal: number, salePaid: number, saleDebt: number): string {
+  if (saleDebt <= 0 && saleTotal > 0) return "💵 TO'LIQ TO'LANGAN (NAQD / CLICK)";
+  if (salePaid <= 0 && saleDebt > 0) return "📌 NASIYA (QARZGA OLINGAN)";
+  if (salePaid > 0 && saleDebt > 0) return "⚖️ QISMAN TO'LANGAN SAVDO";
+  return "🧾 XARID";
+}
+
 /**
- * 4-QISM: SAVDODAN KEYINGI XABAR SHABLONI (100% spetsifikatsiya talabiga mos)
+ * 4-QISM: SAVDODAN KEYINGI XABAR SHABLONI (Naqd, Click va Nasiya — to'liq tafsilot)
  */
 export function formatSaleReceiptMessage(
   payload: SaleReceiptPayload,
@@ -464,52 +505,58 @@ export function formatSaleReceiptMessage(
   const businessName = businessNameOverride || settings.businessName || "SavdoPro";
   const dateStr = fmtDate(payload.date);
 
-  const productLines = payload.items
-    .map((item) => {
-      const unit = item.unit ? ` ${item.unit}` : "";
-      return `${item.name} — ${item.quantity}${unit} × ${fmtMoney(item.unitPrice)} = ${fmtMoney(item.lineTotal)}`;
-    })
-    .join("\n");
+  const productLines = payload.items.map((item, idx) => {
+    const unit = item.unit ? ` ${item.unit}` : "";
+    return `${idx + 1}. ${item.name} — ${item.quantity}${unit} × ${fmtMoney(item.unitPrice)} = ${fmtMoney(item.lineTotal)}`;
+  });
 
   let paymentMethodDetail = payload.paymentMethod;
   if (payload.splitCash && payload.splitClick) {
     paymentMethodDetail = `Naqd ${fmtMoney(payload.splitCash)}, Click ${fmtMoney(payload.splitClick)}`;
   }
 
-  return [
-    `🧾 POS APP — XARID CHEKI`,
+  const badge = getSalePaymentBadge(payload.saleTotal, payload.salePaid, payload.saleDebt);
+
+  const lines: string[] = [
+    `🧾 SAVDOPRO — XARID CHEKI`,
+    `${badge}`,
     ``,
     `Assalomu alaykum, hurmatli mijoz!`,
     ``,
     `Savdo №: ${payload.saleNumber}`,
     `Sana: ${dateStr}`,
-    `To‘lov usuli: ${paymentMethodDetail}`,
-    ``,
-    `Mahsulotlar:`,
-    productLines,
-    ``,
-    payload.discountAmount && payload.discountAmount > 0
-      ? `Chegirma: ${fmtMoney(payload.discountAmount)}\n`
-      : ``,
-    `Xarid jami: ${fmtMoney(payload.saleTotal)}`,
-    `Ushbu savdoda to‘landi: ${fmtMoney(payload.salePaid)}`,
-    `Ushbu savdodan qolgan qarz: ${fmtMoney(payload.saleDebt)}`,
-    ``,
-    `📊 UMUMIY HISOB-KITOB`,
-    `Oldingi qarz: ${fmtMoney(payload.previousBalance)}`,
-    `Yangi savdo qarzi: ${fmtMoney(payload.newDebt)}`,
-    `Umumiy qarz qoldig‘i: ${fmtMoney(payload.currentBalance)}`,
-    ``,
-    `Xaridingiz uchun rahmat!`,
-    `${businessName}`,
-    `by MuzaffarZed`,
-  ]
-    .filter((l) => l !== undefined)
-    .join("\n");
+  ];
+  if (payload.branchName) lines.push(`Filial: ${payload.branchName}`);
+  if (payload.cashierName) lines.push(`Kassir: ${payload.cashierName}`);
+  lines.push(`To‘lov usuli: ${paymentMethodDetail}`);
+  lines.push(``);
+  lines.push(`📦 Mahsulotlar (${payload.items.length} xil):`);
+  lines.push(...productLines);
+  lines.push(``);
+  if (payload.discountAmount && payload.discountAmount > 0) {
+    lines.push(`Chegirma: -${fmtMoney(payload.discountAmount)}`);
+  }
+  lines.push(`Xarid jami: ${fmtMoney(payload.saleTotal)}`);
+  lines.push(`Kassada to‘landi: ${fmtMoney(payload.salePaid)}`);
+  lines.push(`Ushbu savdodan qolgan qarz: ${fmtMoney(payload.saleDebt)}`);
+  if (payload.note) {
+    lines.push(`Izoh: ${payload.note}`);
+  }
+  lines.push(``);
+  lines.push(`📊 UMUMIY HISOB-KITOB`);
+  lines.push(`Oldingi hisob: ${formatSignedBalanceText(payload.previousBalance)}`);
+  lines.push(`Yangi savdo qarzi: +${fmtMoney(payload.newDebt)}`);
+  lines.push(`Umumiy yakuniy hisob: ${formatSignedBalanceText(payload.currentBalance)}`);
+  lines.push(``);
+  lines.push(`Xaridingiz uchun rahmat! Istalgan payt pastdagi tugmalar orqali butun tarixingizni ko'rishingiz mumkin.`);
+  lines.push(`${businessName}`);
+  lines.push(`Dasturchi: MuzaffarZed`);
+
+  return lines.join("\n");
 }
 
 /**
- * 5-QISM: TO'LOVDAN KEYINGI XABAR SHABLONI (100% spetsifikatsiya talabiga mos)
+ * 5-QISM: TO'LOVDAN KEYINGI XABAR SHABLONI (Eski qarzdan to'lov — to'liq tafsilot)
  */
 export function formatPaymentReceiptMessage(
   payload: PaymentReceiptPayload,
@@ -520,30 +567,606 @@ export function formatPaymentReceiptMessage(
   const dateStr = fmtDate(payload.date);
 
   const lines = [
-    `💰 POS APP — TO‘LOV CHEKI`,
+    `💰 SAVDOPRO — QARZ TO‘LOV CHEKI`,
     ``,
     `Assalomu alaykum!`,
     ``,
-    `To‘lov qabul qilindi.`,
+    `To‘lov muvaffaqiyatli qabul qilindi.`,
     `To‘lov №: ${payload.paymentNumber}`,
     `Sana: ${dateStr}`,
     `To‘lov usuli: ${payload.paymentMethod}`,
     ``,
     `To‘langan summa: ${fmtMoney(payload.paymentAmount)}`,
-    `To‘lovdan oldingi umumiy qarz: ${fmtMoney(payload.previousBalance)}`,
-    `To‘lovdan keyingi umumiy qarz: ${fmtMoney(payload.currentBalance)}`,
+    `To‘lovdan oldingi hisob: ${formatSignedBalanceText(payload.previousBalance)}`,
+    `To‘lovdan keyingi yakuniy hisob: ${formatSignedBalanceText(payload.currentBalance)}`,
     ``,
   ];
 
   if (payload.currentBalance <= 0) {
-    lines.push(`“Qarzingiz to‘liq yopildi. To‘lov uchun rahmat!”`);
+    lines.push(`✅ Qarzingiz to‘liq yopildi. To‘lov uchun rahmat!`);
     lines.push(``);
   }
 
   lines.push(`${businessName}`);
-  lines.push(`by MuzaffarZed`);
+  lines.push(`Dasturchi: MuzaffarZed`);
 
   return lines.join("\n");
+}
+
+// ======================= MIJOZ TO'LIQ TARIXI & ESKILARINI YIG'ISH MOTORI =======================
+
+export interface CustomerLedgerSnapshot {
+  customer: LocalCustomer;
+  sales: Array<LocalSale & { sale_items?: Array<{ product_name?: string; quantity: number; sell_price: number; total_price: number; unit?: string }> }>;
+  payments: LocalPayment[];
+  openingBalance: number;
+  totalSalesCount: number;
+  cashSalesCount: number;
+  debtSalesCount: number;
+  totalPurchased: number;
+  totalPaidAtSale: number;
+  totalDebtFromSales: number;
+  totalDebtPayments: number;
+  totalPaidOverall: number;
+  currentBalance: number;
+  lastActivityAt: string | null;
+}
+
+export async function loadCustomerLedgerSnapshot(customerId: string): Promise<CustomerLedgerSnapshot | null> {
+  let customer: LocalCustomer | undefined;
+  try {
+    const localCusts = await listLocalCustomers();
+    customer = localCusts.find((c) => c.id === customerId);
+  } catch {}
+
+  let sales: CustomerLedgerSnapshot["sales"] = [];
+  let payments: LocalPayment[] = [];
+
+  try {
+    sales = await listLocalSales({ customerId, includeRolledBack: false });
+  } catch {}
+
+  try {
+    payments = await listLocalPayments({ customerId });
+  } catch {}
+
+  // Agar lokal bazada mijoz topilmasa — Supabase zaxiradan o'qish
+  if (!customer) {
+    try {
+      const { data: custRow } = await supabase
+        .from("customers")
+        .select("*")
+        .eq("id", customerId)
+        .maybeSingle();
+      if (custRow) {
+        customer = custRow as unknown as LocalCustomer;
+      }
+    } catch {}
+  }
+
+  if (!customer) return null;
+
+  if (sales.length === 0) {
+    try {
+      const { data: sbSales } = await supabase
+        .from("sales")
+        .select("*, sale_items(*, products(name, unit))")
+        .eq("customer_id", customerId)
+        .neq("status", "rolled_back")
+        .order("created_at", { ascending: false });
+      if (Array.isArray(sbSales) && sbSales.length > 0) {
+        sales = sbSales.map((s) => {
+          const rec = s as Record<string, unknown>;
+          const rawItems = Array.isArray(rec.sale_items) ? (rec.sale_items as Array<Record<string, unknown>>) : [];
+          return {
+            ...(rec as unknown as LocalSale),
+            items: rawItems.map((it) => {
+              const prod = (it.products as { name?: string; unit?: string } | null) || null;
+              return {
+                id: String(it.id || ""),
+                product_id: String(it.product_id || ""),
+                product_name: String(it.product_name || prod?.name || "Mahsulot"),
+                category: null,
+                unit: String(it.unit || prod?.unit || "dona"),
+                quantity: Number(it.quantity || 0),
+                sell_price: Number(it.sell_price || 0),
+                cost_price: Number(it.cost_price || 0),
+                total_price: Number(it.total_price || 0),
+                total_cost: Number(it.total_cost || 0),
+              };
+            }),
+          };
+        });
+      }
+    } catch {}
+  }
+
+  if (payments.length === 0) {
+    try {
+      const { data: sbPays } = await supabase
+        .from("payments")
+        .select("*")
+        .eq("customer_id", customerId)
+        .order("created_at", { ascending: false });
+      if (Array.isArray(sbPays) && sbPays.length > 0) {
+        payments = sbPays as unknown as LocalPayment[];
+      }
+    } catch {}
+  }
+
+  // Saralash: eng yangisi yuqorida (tarixni ko'rish qulayligi uchun)
+  sales.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  payments.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+  let cashSalesCount = 0;
+  let debtSalesCount = 0;
+  let totalPurchased = 0;
+  let totalPaidAtSale = 0;
+  let totalDebtFromSales = 0;
+
+  for (const s of sales) {
+    const t = Number(s.total_sale || 0);
+    const p = Number(s.amount_paid || 0);
+    const d = Number(s.remaining_debt || 0);
+    totalPurchased += t;
+    totalPaidAtSale += p;
+    totalDebtFromSales += d;
+    if (d > 0) debtSalesCount += 1;
+    else cashSalesCount += 1;
+  }
+
+  const totalDebtPayments = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const openingBalance = Number(customer.opening_balance || 0);
+  const currentBalance = Number(customer.balance || 0);
+
+  const timestamps = [
+    ...sales.map((s) => new Date(s.created_at).getTime()),
+    ...payments.map((p) => new Date(p.created_at).getTime()),
+  ].filter((t) => Number.isFinite(t) && t > 0);
+
+  const lastActivityAt = timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null;
+
+  return {
+    customer,
+    sales,
+    payments,
+    openingBalance,
+    totalSalesCount: sales.length,
+    cashSalesCount,
+    debtSalesCount,
+    totalPurchased,
+    totalPaidAtSale,
+    totalDebtFromSales,
+    totalDebtPayments,
+    totalPaidOverall: totalPaidAtSale + totalDebtPayments,
+    currentBalance,
+    lastActivityAt,
+  };
+}
+
+function formatPaymentMethodLabel(sale: LocalSale): string {
+  if (sale.payment_method === "split") {
+    const parts: string[] = [];
+    if (Number(sale.cash_paid || 0) > 0) parts.push(`Naqd ${fmtMoney(sale.cash_paid)}`);
+    if (Number(sale.click_paid || 0) > 0) parts.push(`Click ${fmtMoney(sale.click_paid)}`);
+    return parts.length > 0 ? parts.join(" + ") : "Bo'lib to'lov";
+  }
+  return sale.payment_method === "click" ? "Click" : "Naqd";
+}
+
+function getSaleItemsNormalized(
+  sale: CustomerLedgerSnapshot["sales"][number]
+): Array<{ name: string; quantity: number; unit: string; unitPrice: number; totalPrice: number }> {
+  const src = Array.isArray(sale.items) && sale.items.length > 0 ? sale.items : sale.sale_items || [];
+  return src.map((it) => {
+    const qty = Number(it.quantity || 0);
+    const totalPrice = Number(it.total_price || 0);
+    const unitPrice = Number(it.sell_price || (qty > 0 ? Math.round(totalPrice / qty) : 0));
+    return {
+      name: String(it.product_name || "Mahsulot"),
+      quantity: qty,
+      unit: String(it.unit || "dona"),
+      unitPrice,
+      totalPrice,
+    };
+  });
+}
+
+export async function buildCustomerBalanceMessage(
+  customerId: string,
+  businessNameOverride?: string
+): Promise<string | null> {
+  const snap = await loadCustomerLedgerSnapshot(customerId);
+  if (!snap) return null;
+
+  const settings = loadTelegramSettings();
+  const businessName = businessNameOverride || settings.businessName || "SavdoPro";
+  const bal = snap.currentBalance;
+
+  const lines: string[] = [
+    `📊 ${businessName} — SHAXSIY HISOB VA QARZ`,
+    ``,
+    `Hurmatli ${snap.customer.name}!`,
+    ``,
+    `💰 Joriy yakuniy hisob: ${formatSignedBalanceText(bal)}`,
+    bal > 0
+      ? `🔴 Sizda ochiq qarz mavjud. Iltimos, o'z vaqtida yopishni unutmang.`
+      : bal < 0
+        ? `💙 Sizda oldindan to'langan avans mablag'i mavjud.`
+        : `🟢 Sizda qarzdorlik mavjud emas. Rahmat!`,
+    ``,
+    `📈 UMUMIY KO'RSATKICHLAR:`,
+  ];
+
+  if (snap.openingBalance !== 0) {
+    lines.push(`• Boshlang'ich qoldiq: ${formatSignedBalanceText(snap.openingBalance)}`);
+  }
+  lines.push(`• Jami xaridlar soni: ${snap.totalSalesCount} ta (${snap.cashSalesCount} naqd/click, ${snap.debtSalesCount} nasiya)`);
+  lines.push(`• Jami olingan tovar summasi: ${fmtMoney(snap.totalPurchased)}`);
+  lines.push(`• Kassada to'langan (naqd/click): ${fmtMoney(snap.totalPaidAtSale)}`);
+  lines.push(`• Eski qarzdan to'lovlar (${snap.payments.length} marta): ${fmtMoney(snap.totalDebtPayments)}`);
+  lines.push(`• Jami to'lagan summangiz: ${fmtMoney(snap.totalPaidOverall)}`);
+  if (snap.lastActivityAt) {
+    lines.push(`• Oxirgi harakat: ${fmtDate(new Date(snap.lastActivityAt))}`);
+  }
+  lines.push(``);
+  lines.push(`👇 Pastdagi tugmalardan xaridlar va to'lovlarning to'liq ro'yxatini ko'ring.`);
+  lines.push(`Dasturchi: MuzaffarZed`);
+
+  return lines.join("\n");
+}
+
+export async function buildCustomerSalesText(
+  customerId: string,
+  businessNameOverride?: string
+): Promise<string | null> {
+  const snap = await loadCustomerLedgerSnapshot(customerId);
+  if (!snap) return null;
+
+  const settings = loadTelegramSettings();
+  const businessName = businessNameOverride || settings.businessName || "SavdoPro";
+
+  if (snap.sales.length === 0) {
+    return [
+      `🧾 ${businessName} — XARIDLAR TARIXI`,
+      ``,
+      `Mijoz: ${snap.customer.name}`,
+      `Hozircha xaridlar tarixi mavjud emas.`,
+      ``,
+      `💰 Joriy hisob: ${formatSignedBalanceText(snap.currentBalance)}`,
+      `Dasturchi: MuzaffarZed`,
+    ].join("\n");
+  }
+
+  const blocks: string[] = [
+    [
+      `🧾 ${businessName} — BARCHA XARIDLAR TARIXI`,
+      `Mijoz: ${snap.customer.name}`,
+      `Jami: ${snap.totalSalesCount} ta xarid · Summa: ${fmtMoney(snap.totalPurchased)}`,
+      `💵 Naqd/Click to'langan: ${fmtMoney(snap.totalPaidAtSale)} · 📌 Nasiya: ${fmtMoney(snap.totalDebtFromSales)}`,
+      `💰 Joriy qarz: ${formatSignedBalanceText(snap.currentBalance)}`,
+    ].join("\n"),
+  ];
+
+  snap.sales.forEach((sale, idx) => {
+    const no = snap.sales.length - idx;
+    const total = Number(sale.total_sale || 0);
+    const paid = Number(sale.amount_paid || 0);
+    const debt = Number(sale.remaining_debt || 0);
+    const badge = debt <= 0 ? "💵 Naqd/Click" : paid <= 0 ? "📌 Nasiya" : "⚖️ Qisman to'lov";
+    const items = getSaleItemsNormalized(sale);
+
+    const sLines: string[] = [
+      `━━━━━━━━━━━━━━━━━━`,
+      `#${no} · ${fmtDate(new Date(sale.created_at))} · ${badge}`,
+      `Chek №: ${sale.id.slice(0, 8)} · Usul: ${formatPaymentMethodLabel(sale)}`,
+    ];
+
+    if (items.length > 0) {
+      sLines.push(`Tovarlar:`);
+      for (const it of items) {
+        sLines.push(`  • ${it.name}: ${it.quantity} ${it.unit} × ${fmtMoney(it.unitPrice)} = ${fmtMoney(it.totalPrice)}`);
+      }
+    }
+    if (Number(sale.discount_amount || 0) > 0) {
+      sLines.push(`Chegirma: -${fmtMoney(sale.discount_amount)}`);
+    }
+    sLines.push(`Jami: ${fmtMoney(total)} | To'landi: ${fmtMoney(paid)} | Qarz: ${fmtMoney(debt)}`);
+    if (sale.note) sLines.push(`Izoh: ${sale.note}`);
+    blocks.push(sLines.join("\n"));
+  });
+
+  blocks.push(`Dasturchi: MuzaffarZed`);
+  return blocks.join("\n\n");
+}
+
+export async function buildCustomerPaymentsText(
+  customerId: string,
+  businessNameOverride?: string
+): Promise<string | null> {
+  const snap = await loadCustomerLedgerSnapshot(customerId);
+  if (!snap) return null;
+
+  const settings = loadTelegramSettings();
+  const businessName = businessNameOverride || settings.businessName || "SavdoPro";
+
+  if (snap.payments.length === 0) {
+    return [
+      `💰 ${businessName} — QARZ TO'LOVLARI TARIXI`,
+      ``,
+      `Mijoz: ${snap.customer.name}`,
+      `Hozircha alohida qarz to'lovlari qayd etilmagan.`,
+      `(Savdo paytidagi naqd/click to'lovlar Xaridlar tarixida ko'rinadi)`,
+      ``,
+      `💰 Joriy hisob: ${formatSignedBalanceText(snap.currentBalance)}`,
+      `Dasturchi: MuzaffarZed`,
+    ].join("\n");
+  }
+
+  const blocks: string[] = [
+    [
+      `💰 ${businessName} — ESKI QARZ TO'LOVLARI TARIXI`,
+      `Mijoz: ${snap.customer.name}`,
+      `Jami to'lovlar: ${snap.payments.length} ta · Summa: ${fmtMoney(snap.totalDebtPayments)}`,
+      `💰 Joriy hisob: ${formatSignedBalanceText(snap.currentBalance)}`,
+    ].join("\n"),
+  ];
+
+  snap.payments.forEach((pay, idx) => {
+    const no = snap.payments.length - idx;
+    const methodLabel = pay.method === "click" ? "Click" : "Naqd";
+    const pLines: string[] = [
+      `━━━━━━━━━━━━━━━━━━`,
+      `#${no} · ${fmtDate(new Date(pay.created_at))}`,
+      `Summa: ${fmtMoney(pay.amount)} (${methodLabel})`,
+    ];
+    if (pay.worker_name) pLines.push(`Qabul qildi: ${pay.worker_name}`);
+    if (pay.note) pLines.push(`Izoh: ${pay.note}`);
+    blocks.push(pLines.join("\n"));
+  });
+
+  blocks.push(`Dasturchi: MuzaffarZed`);
+  return blocks.join("\n\n");
+}
+
+export async function buildCustomerFullHistoryText(
+  customerId: string,
+  businessNameOverride?: string
+): Promise<string | null> {
+  const snap = await loadCustomerLedgerSnapshot(customerId);
+  if (!snap) return null;
+
+  const settings = loadTelegramSettings();
+  const businessName = businessNameOverride || settings.businessName || "SavdoPro";
+
+  type LedgerEvent =
+    | { kind: "sale"; ts: number; sale: CustomerLedgerSnapshot["sales"][number] }
+    | { kind: "payment"; ts: number; payment: LocalPayment };
+
+  const events: LedgerEvent[] = [
+    ...snap.sales.map((sale) => ({
+      kind: "sale" as const,
+      ts: new Date(sale.created_at).getTime(),
+      sale,
+    })),
+    ...snap.payments.map((payment) => ({
+      kind: "payment" as const,
+      ts: new Date(payment.created_at).getTime(),
+      payment,
+    })),
+  ].sort((a, b) => b.ts - a.ts);
+
+  const headerLines = [
+    `📜 ${businessName} — MIJOZNING TO'LIQ TARIXI`,
+    `👤 Mijoz: ${snap.customer.name}${snap.customer.phone ? ` (${snap.customer.phone})` : ""}`,
+    ``,
+    `📊 UMUMIY HISOBOT:`,
+    ...(snap.openingBalance !== 0 ? [`• Boshlang'ich hisob: ${formatSignedBalanceText(snap.openingBalance)}`] : []),
+    `• Xaridlar: ${snap.totalSalesCount} ta (${snap.cashSalesCount} naqd/click, ${snap.debtSalesCount} nasiya)`,
+    `• Jami olingan mahsulot: ${fmtMoney(snap.totalPurchased)}`,
+    `• Kassada to'langan: ${fmtMoney(snap.totalPaidAtSale)}`,
+    `• Qarzdan to'lovlar: ${snap.payments.length} ta — ${fmtMoney(snap.totalDebtPayments)}`,
+    `• Jami to'langan: ${fmtMoney(snap.totalPaidOverall)}`,
+    `• 💰 YAKUNIY HISOB: ${formatSignedBalanceText(snap.currentBalance)}`,
+  ];
+
+  if (events.length === 0) {
+    headerLines.push(``, `Hozircha xarid yoki to'lov operatsiyalari yo'q.`, `Dasturchi: MuzaffarZed`);
+    return headerLines.join("\n");
+  }
+
+  const blocks: string[] = [headerLines.join("\n")];
+
+  events.forEach((ev, idx) => {
+    const no = events.length - idx;
+    if (ev.kind === "sale") {
+      const s = ev.sale;
+      const total = Number(s.total_sale || 0);
+      const paid = Number(s.amount_paid || 0);
+      const debt = Number(s.remaining_debt || 0);
+      const badge = debt <= 0 ? "💵 NAQD/CLICK XARID" : paid <= 0 ? "📌 NASIYA XARID" : "⚖️ QISMAN XARID";
+      const items = getSaleItemsNormalized(s);
+      const lines: string[] = [
+        `━━━━━━━━━━━━━━━━━━`,
+        `[${no}] ${badge} · ${fmtDate(new Date(s.created_at))}`,
+        `Chek: #${s.id.slice(0, 8)} · Usul: ${formatPaymentMethodLabel(s)}`,
+      ];
+      for (const it of items) {
+        lines.push(`  • ${it.name} — ${it.quantity} ${it.unit} × ${fmtMoney(it.unitPrice)} = ${fmtMoney(it.totalPrice)}`);
+      }
+      if (Number(s.discount_amount || 0) > 0) {
+        lines.push(`Chegirma: -${fmtMoney(s.discount_amount)}`);
+      }
+      lines.push(`Jami: ${fmtMoney(total)} | To'landi: ${fmtMoney(paid)} | Qarz: ${fmtMoney(debt)}`);
+      if (s.note) lines.push(`Izoh: ${s.note}`);
+      blocks.push(lines.join("\n"));
+    } else {
+      const p = ev.payment;
+      const methodLabel = p.method === "click" ? "Click" : "Naqd";
+      const lines: string[] = [
+        `━━━━━━━━━━━━━━━━━━`,
+        `[${no}] 💰 QARZDAN TO'LOV · ${fmtDate(new Date(p.created_at))}`,
+        `To'landi: +${fmtMoney(p.amount)} (${methodLabel})`,
+      ];
+      if (p.note) lines.push(`Izoh: ${p.note}`);
+      blocks.push(lines.join("\n"));
+    }
+  });
+
+  blocks.push(`Dasturchi: MuzaffarZed · ${businessName}`);
+  return blocks.join("\n\n");
+}
+
+export function splitTelegramTextChunks(text: string, maxLen = 3850): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxLen) return [trimmed];
+
+  const blocks = trimmed.split(/\n\n+/);
+  const rawChunks: string[] = [];
+  let current = "";
+
+  const pushPiece = (piece: string) => {
+    if (!piece) return;
+    if (current && current.length + 2 + piece.length > maxLen) {
+      rawChunks.push(current);
+      current = piece;
+    } else {
+      current = current ? `${current}\n\n${piece}` : piece;
+    }
+  };
+
+  for (const block of blocks) {
+    if (block.length <= maxLen) {
+      pushPiece(block);
+    } else {
+      // Juda uzun blok bo'lsa satr bo'yicha bo'lamiz
+      if (current) {
+        rawChunks.push(current);
+        current = "";
+      }
+      const lines = block.split("\n");
+      let lineBuf = "";
+      for (const line of lines) {
+        if (lineBuf && lineBuf.length + 1 + line.length > maxLen) {
+          rawChunks.push(lineBuf);
+          lineBuf = line;
+        } else {
+          lineBuf = lineBuf ? `${lineBuf}\n${line}` : line;
+        }
+      }
+      if (lineBuf) rawChunks.push(lineBuf);
+    }
+  }
+  if (current) rawChunks.push(current);
+
+  if (rawChunks.length <= 1) return rawChunks;
+  return rawChunks.map((chunk, i) => `📄 (${i + 1}/${rawChunks.length}-qism)\n${chunk}`);
+}
+
+export async function sendChunkedTelegramMessage(
+  botToken: string,
+  chatId: number,
+  text: string,
+  options?: { replyMarkup?: Record<string, unknown> }
+): Promise<{ ok: boolean; messageId?: number; error?: string; chunksSent?: number }> {
+  const chunks = splitTelegramTextChunks(text, 3850);
+  if (chunks.length === 0) return { ok: false, error: "Xabar matni bo'sh" };
+
+  let lastMsgId: number | undefined;
+  let sentCount = 0;
+
+  for (let i = 0; i < chunks.length; i++) {
+    const isLast = i === chunks.length - 1;
+    const res = await sendTelegramDirectMessage(botToken, chatId, chunks[i], {
+      replyMarkup: isLast ? options?.replyMarkup : undefined,
+    });
+    if (!res.ok) {
+      return { ok: false, error: res.error, messageId: lastMsgId, chunksSent: sentCount };
+    }
+    lastMsgId = res.messageId;
+    sentCount += 1;
+  }
+
+  return { ok: true, messageId: lastMsgId, chunksSent: sentCount };
+}
+
+export async function sendCustomerFullHistoryToTelegram(
+  customerId: string
+): Promise<{ ok: boolean; error?: string; chunksSent?: number }> {
+  const settings = loadTelegramSettings();
+  if (!settings.botToken) {
+    return { ok: false, error: "Telegram Bot tokeni sozlanmagan" };
+  }
+  const link = await getCustomerTelegramLink(customerId);
+  if (link.linkStatus !== "linked" || !link.telegramChatId) {
+    return { ok: false, error: "Mijoz Telegram botga ulanmagan" };
+  }
+
+  const fullText = await buildCustomerFullHistoryText(customerId, settings.businessName);
+  if (!fullText) {
+    return { ok: false, error: "Mijoz ma'lumotlari topilmadi" };
+  }
+
+  const snap = await loadCustomerLedgerSnapshot(customerId);
+  const res = await enqueueAndSendTelegramMessage({
+    customerId,
+    customerName: snap?.customer.name,
+    eventType: "history",
+    telegramChatId: link.telegramChatId,
+    formattedText: fullText,
+    idempotencyKey: `hist-${customerId}-${Date.now()}`,
+  });
+
+  return res.sent
+    ? { ok: true }
+    : { ok: false, error: res.error || "Telegramga yuborishda xatolik" };
+}
+
+export async function sendCustomerDebtReminderToTelegram(
+  customerId: string,
+  customNote?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const settings = loadTelegramSettings();
+  if (!settings.botToken) {
+    return { ok: false, error: "Telegram Bot tokeni sozlanmagan" };
+  }
+  const link = await getCustomerTelegramLink(customerId);
+  if (link.linkStatus !== "linked" || !link.telegramChatId) {
+    return { ok: false, error: "Mijoz Telegram botga ulanmagan" };
+  }
+
+  const snap = await loadCustomerLedgerSnapshot(customerId);
+  if (!snap) return { ok: false, error: "Mijoz topilmadi" };
+
+  const businessName = settings.businessName || "SavdoPro";
+  const msg = [
+    `🔔 ${businessName} — QARZDORLIK ESLATMASI`,
+    ``,
+    `Assalomu alaykum, hurmatli ${snap.customer.name}!`,
+    ``,
+    `Eslatib o'tamiz: do'konimizda sizning nomingizda ${fmtMoney(snap.currentBalance)} miqdorida ochiq qarz mavjud.`,
+    snap.lastActivityAt ? `Oxirgi harakat sanasi: ${fmtDate(new Date(snap.lastActivityAt))}` : ``,
+    customNote ? `Izoh: ${customNote}` : ``,
+    ``,
+    `📜 Barcha olgan tovarlaringiz va to'lovlar tarixini tekshirish uchun pastdagi "📜 To'liq tarix" tugmasini bosing.`,
+    `Imkon qadar tezroq hisob-kitob qilishingizni so'raymiz. Rahmat!`,
+    `${businessName}`,
+    `Dasturchi: MuzaffarZed`,
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+
+  const res = await enqueueAndSendTelegramMessage({
+    customerId,
+    customerName: snap.customer.name,
+    eventType: "reminder",
+    telegramChatId: link.telegramChatId,
+    formattedText: msg,
+    idempotencyKey: `rem-${customerId}-${new Date().toISOString().slice(0, 13)}`,
+  });
+
+  return res.sent ? { ok: true } : { ok: false, error: res.error || "Yuborilmadi" };
 }
 
 // ======================= TELEGRAM DISPATCHER & OUTBOX QUEUE =======================
@@ -554,20 +1177,26 @@ export function formatPaymentReceiptMessage(
 export async function sendTelegramDirectMessage(
   botToken: string,
   chatId: number,
-  text: string
+  text: string,
+  options?: { replyMarkup?: Record<string, unknown> }
 ): Promise<{ ok: boolean; messageId?: number; error?: string }> {
   if (!botToken || !chatId) {
     return { ok: false, error: "Bot tokeni yoki Chat ID kiritilmagan" };
   }
 
   try {
+    const bodyPayload: Record<string, unknown> = {
+      chat_id: chatId,
+      text: text,
+    };
+    if (options?.replyMarkup) {
+      bodyPayload.reply_markup = options.replyMarkup;
+    }
+
     const res = await fetch(`https://api.telegram.org/bot${botToken.trim()}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: text,
-      }),
+      body: JSON.stringify(bodyPayload),
     });
 
     const data = await res.json();
@@ -624,10 +1253,16 @@ export async function enqueueAndSendTelegramMessage(
     } as never);
   } catch {}
 
-  // Fon rejimida darhol jo'natish (Non-blocking)
+  // Fon rejimida darhol jo'natish (Non-blocking) + katta tarixni bo'lib yuborish + mijoz klaviaturasi
   if (settings.botToken && msg.telegramChatId) {
     try {
-      const sendRes = await sendTelegramDirectMessage(settings.botToken, msg.telegramChatId, msg.formattedText);
+      const replyMarkup = msg.eventType !== "test" ? CUSTOMER_BOT_KEYBOARD : undefined;
+      const sendRes = await sendChunkedTelegramMessage(
+        settings.botToken,
+        msg.telegramChatId,
+        msg.formattedText,
+        { replyMarkup }
+      );
       const updatedOutbox = loadLocalOutbox();
       const item = updatedOutbox.find((m) => m.id === id);
 
@@ -695,7 +1330,13 @@ export async function resendTelegramMessage(
   }
 
   msg.attemptCount = (msg.attemptCount || 0) + 1;
-  const sendRes = await sendTelegramDirectMessage(settings.botToken, msg.telegramChatId, msg.formattedText);
+  const replyMarkup = msg.eventType !== "test" ? CUSTOMER_BOT_KEYBOARD : undefined;
+  const sendRes = await sendChunkedTelegramMessage(
+    settings.botToken,
+    msg.telegramChatId,
+    msg.formattedText,
+    { replyMarkup }
+  );
 
   if (sendRes.ok) {
     msg.status = "sent";
@@ -871,19 +1512,32 @@ export async function pollTelegramBotUpdates(): Promise<{
               ``,
               `Sizning Telegram hisobingiz ${settings.businessName || "SavdoPro"} tizimiga muvaffaqiyatli bog'landi! 🎉`,
               ``,
-              `Endi har bir xaridingizda:`,
-              `🧾 Elektron xarid cheki`,
-              `💰 To'lov kvitansiyasi`,
-              `📊 Nasiya va qarz balansingiz`,
-              `to'g'ridan-to'g'ri ushbu botingizga avtomatik yetkaziladi.`,
+              `Endi har bir xaridingiz (naqd, Click yoki nasiya — barcha tovarlar ro'yxati bilan) va eski qarzdan qilingan to'lovlar shaxsiy botingizga avtomatik yetkaziladi.`,
               ``,
-              `Har doim joriy qarz va hisobingizni bilish uchun /balans yoki /qarz deb yozishingiz mumkin.`,
+              `👇 Pastdagi menyu tugmalari orqali butun tarixingizni istalgan payt ko'rishingiz mumkin:`,
+              `• 📊 Balans va Qarz`,
+              `• 📜 To'liq tarix (xaridlar + to'lovlar)`,
+              `• 🧾 Xaridlar tarixi (olgan barcha tovarlar)`,
+              `• 💰 To'lovlar tarixi (eski qarzdan berilganlari)`,
               ``,
               `${settings.businessName || "SavdoPro"}`,
-              `by MuzaffarZed`,
+              `Dasturchi: MuzaffarZed`,
             ].join("\n");
 
-            await sendTelegramDirectMessage(settings.botToken, chatId, welcomeReply);
+            await sendTelegramDirectMessage(settings.botToken, chatId, welcomeReply, {
+              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            });
+
+            // Ulanishi bilanoq joriy hisob va qarz ma'lumotini darhol ko'rsatamiz
+            const initialBalanceMsg = await buildCustomerBalanceMessage(
+              bindRes.customerId,
+              settings.businessName
+            );
+            if (initialBalanceMsg) {
+              await sendChunkedTelegramMessage(settings.botToken, chatId, initialBalanceMsg, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+            }
           } else {
             const failReply = [
               `⚠️ Bog'lanish amalga oshmadi:`,
@@ -891,7 +1545,7 @@ export async function pollTelegramBotUpdates(): Promise<{
               ``,
               `Iltimos, do'kon kassiridan yangi QR-kod yoki havola so'rang.`,
               ``,
-              `by MuzaffarZed`,
+              `Dasturchi: MuzaffarZed`,
             ].join("\n");
 
             await sendTelegramDirectMessage(settings.botToken, chatId, failReply);
@@ -899,77 +1553,116 @@ export async function pollTelegramBotUpdates(): Promise<{
         }
       }
 
-      // 2-HOLAT: /balans yoki /qarz (Mijoz o'z nasiya qarzini so'raganda)
-      else if (text === "/balans" || text === "/qarz" || text === "/hisob") {
+      // Buyruq va tugma matnlarini normallashtirish
+      else {
+        const norm = text.toLowerCase().trim();
         const link = getCustomerByTelegramChatId(chatId);
-        if (link && link.customerId) {
-          let customerName = senderName;
-          let balance = 0;
-          try {
-            const localCusts = await listLocalCustomers();
-            const custObj = localCusts.find((c) => c.id === link.customerId);
-            if (custObj) {
-              customerName = custObj.name;
-              balance = Number(custObj.balance || 0);
-            } else {
-              const { data } = await supabase
-                .from("customers")
-                .select("name, balance")
-                .eq("id", link.customerId)
-                .maybeSingle();
-              if (data) {
-                customerName = (data as { name: string }).name;
-                balance = Number((data as { balance: number }).balance || 0);
-              }
-            }
-          } catch {}
 
-          const debtStatusMsg = [
-            `📊 SAVDOPRO — SHAXSIY HISOB-KITOB`,
-            ``,
-            `Hurmatli ${customerName}!`,
-            ``,
-            `💰 Joriy umumiy qarzingiz: ${fmtMoney(balance)}`,
-            balance <= 0
-              ? `🟢 Sizda qarzdorlik mavjud emas. To'lovlaringiz uchun rahmat!`
-              : `🔴 Iltimos, qarzingizni o'z vaqtida so'ndirishni unutmang.`,
-            ``,
-            `Savollar yoki to'lov bo'yicha do'kon ma'muriyatiga murojaat qiling.`,
-            `${settings.businessName || "SavdoPro"}`,
-            `by MuzaffarZed`,
-          ].join("\n");
+        const isBalanceCmd =
+          norm === "/balans" ||
+          norm === "/qarz" ||
+          norm === "/hisob" ||
+          norm === "📊 balans va qarz" ||
+          norm === "balans" ||
+          norm === "qarz";
+        const isSalesCmd =
+          norm === "/xaridlar" ||
+          norm === "/sotuvlar" ||
+          norm === "🧾 xaridlar tarixi" ||
+          norm === "xaridlar";
+        const isPaymentsCmd =
+          norm === "/tolovlar" ||
+          norm === "💰 to'lovlar tarixi" ||
+          norm === "to'lovlar" ||
+          norm === "tolovlar";
+        const isFullHistoryCmd =
+          norm === "/tarix" ||
+          norm === "/hisobot" ||
+          norm === "/all" ||
+          norm === "📜 to'liq tarix" ||
+          norm === "tarix";
+        const isStartOrHelp = norm === "/start" || norm === "/help" || norm === "/yordam";
 
-          await sendTelegramDirectMessage(settings.botToken, chatId, debtStatusMsg);
-        } else {
+        const sendUnlinkedNotice = async () => {
           const notLinkedReply = [
             `Assalomu alaykum!`,
-            `Sizning Telegram hisobingiz hali SavdoPro do'kon tizimiga ulanmagan.`,
+            `Sizning Telegram hisobingiz hali ${settings.businessName || "SavdoPro"} do'kon tizimiga ulanmagan.`,
             ``,
-            `Hisobingizni ulash uchun do'kon kassasida ko'rsatilgan QR-kodni skanerlang yoki sotuvchidan havola oling.`,
+            `Hisobingizni ulash uchun do'kon kassasida ko'rsatilgan QR-kodni skanerlang yoki sotuvchidan maxsus havola oling.`,
             ``,
-            `by MuzaffarZed`,
+            `Dasturchi: MuzaffarZed`,
           ].join("\n");
-
           await sendTelegramDirectMessage(settings.botToken, chatId, notLinkedReply);
+        };
+
+        if (isStartOrHelp) {
+          if (link && link.linkStatus === "linked" && link.customerId) {
+            const welcomeText = [
+              `👋 Assalomu alaykum, ${senderName}!`,
+              ``,
+              `${settings.businessName || "SavdoPro"} shaxsiy mijoz kabinetiga xush kelibsiz!`,
+              ``,
+              `✅ Sizning hisobingiz ulangan. Pastdagi tugmalardan yoki buyruqlardan foydalaning:`,
+              `/balans — Joriy qarzingiz va umumiy hisob`,
+              `/tarix — Butun xarid va to'lovlar tarixi`,
+              `/xaridlar — Olgan barcha mahsulotlaringiz (naqd va nasiya)`,
+              `/tolovlar — Eski qarzdan qilingan to'lovlar`,
+              ``,
+              `Dasturchi: MuzaffarZed`,
+            ].join("\n");
+            await sendTelegramDirectMessage(settings.botToken, chatId, welcomeText, {
+              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            });
+          } else {
+            await sendUnlinkedNotice();
+          }
+        } else if (isBalanceCmd || isSalesCmd || isPaymentsCmd || isFullHistoryCmd) {
+          if (!link || link.linkStatus !== "linked" || !link.customerId) {
+            await sendUnlinkedNotice();
+          } else if (isBalanceCmd) {
+            const msgBody =
+              (await buildCustomerBalanceMessage(link.customerId, settings.businessName)) ||
+              `Ma'lumot topilmadi.`;
+            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            });
+          } else if (isSalesCmd) {
+            const msgBody =
+              (await buildCustomerSalesText(link.customerId, settings.businessName)) ||
+              `Xaridlar tarixi topilmadi.`;
+            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            });
+          } else if (isPaymentsCmd) {
+            const msgBody =
+              (await buildCustomerPaymentsText(link.customerId, settings.businessName)) ||
+              `To'lovlar tarixi topilmadi.`;
+            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            });
+          } else if (isFullHistoryCmd) {
+            const msgBody =
+              (await buildCustomerFullHistoryText(link.customerId, settings.businessName)) ||
+              `Tarix ma'lumotlari topilmadi.`;
+            await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
+              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            });
+          }
+        } else if (link && link.linkStatus === "linked" && link.customerId) {
+          // Noma'lum matn yozilganda ham qulay menyu tugmalarini ko'rsatamiz
+          const guideMsg = [
+            `Buyruq tushunilmadi. Iltimos, pastdagi tugmalardan birini tanlang 👇`,
+            `• 📊 Balans va Qarz`,
+            `• 📜 To'liq tarix`,
+            `• 🧾 Xaridlar tarixi`,
+            `• 💰 To'lovlar tarixi`,
+          ].join("\n");
+          await sendTelegramDirectMessage(settings.botToken, chatId, guideMsg, {
+            replyMarkup: CUSTOMER_BOT_KEYBOARD,
+          });
+        } else {
+          await sendUnlinkedNotice();
         }
-      }
-
-      // 3-HOLAT: /start (oddiy parametr bo'lmaganda)
-      else if (text === "/start" || text === "/help" || text === "/yordam") {
-        const link = getCustomerByTelegramChatId(chatId);
-        const welcomeText = [
-          `👋 Assalomu alaykum, ${senderName}!`,
-          ``,
-          `${settings.businessName || "SavdoPro"} rasmiy xaridlar va elektron cheklar botiga xush kelibsiz!`,
-          ``,
-          link && link.linkStatus === "linked"
-            ? `✅ Sizning hisobingiz do'kon tizimiga ulangan.\nBuyruqlar:\n/balans — Joriy qarzingiz va hisob-kitobingizni ko'rish\n/qarz — Qarz qoldig'i haqida ma'lumot`
-            : `ℹ️ Siz hali birorta do'kon mijoziga bog'lanmagansiz. Kassir sizga ko'rsatgan QR-kodni skanerlab hisobingizni ulab oling.`,
-          ``,
-          `by MuzaffarZed`,
-        ].join("\n");
-
-        await sendTelegramDirectMessage(settings.botToken, chatId, welcomeText);
       }
     }
 

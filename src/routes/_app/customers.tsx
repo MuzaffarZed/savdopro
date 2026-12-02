@@ -88,6 +88,7 @@ import {
   Printer,
   QrCode,
   Star,
+  History,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -110,6 +111,9 @@ import {
   enqueueAndSendTelegramMessage,
   getCustomerTelegramLink,
   getLocalCustomerTelegramLink,
+  loadTelegramSettings,
+  sendCustomerFullHistoryToTelegram,
+  sendCustomerDebtReminderToTelegram,
 } from "@/lib/telegram-service";
 import {
   dispatchNasiyaPaymentNotification,
@@ -391,10 +395,11 @@ function CustomersPage() {
         toast.success("To'lov qabul qilindi");
 
         // Telegram Engine v2 va SIM-karta SMS parallel yuboriladi (0 ms kechikishsiz)
+        const tgCfg = loadTelegramSettings();
         const localTgLink = getLocalCustomerTelegramLink(payCustomer.id);
         const hasLocalTg = localTgLink?.linkStatus === "linked" && !!localTgLink.telegramChatId;
 
-        if (hasLocalTg && localTgLink.telegramChatId) {
+        if (hasLocalTg && localTgLink.telegramChatId && tgCfg.autoSendPayment !== false) {
           const paymentText = formatPaymentReceiptMessage({
             paymentNumber: payIdemKey.slice(0, 8),
             date: new Date(),
@@ -687,6 +692,9 @@ function CustomersPage() {
   // Inactive customers: no purchase in the last N days
   const [inactiveDays, setInactiveDays] = useState(10);
   const [inactiveOpen, setInactiveOpen] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
+  const [reminderFilterDays, setReminderFilterDays] = useState<0 | 15>(0);
+  const [sendingBatchReminder, setSendingBatchReminder] = useState(false);
   const { data: lastSales } = useQuery({
     queryKey: ["customers-last-sale"],
     queryFn: async () => {
@@ -1004,6 +1012,14 @@ function CustomersPage() {
                 {inactiveList.length}
               </span>
             )}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setReminderOpen(true)}
+            className="rounded-xl border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/15"
+          >
+            <Bell className="h-3.5 w-3.5 mr-1" /> Qarz eslatma
           </Button>
         </div>
 
@@ -1517,20 +1533,40 @@ function CustomersPage() {
                           )}
                         </div>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2.5 text-[11px] border-sky-500/40 text-sky-400 hover:bg-sky-500/15 shrink-0 gap-1.5 font-medium"
-                        onClick={() => {
-                          setLinkCustomer({
-                            id: quickCustomer.id,
-                            name: quickCustomer.name,
-                            phone: quickCustomer.phone,
-                          });
-                        }}
-                      >
-                        <QrCode className="h-3 w-3" /> Telegramni ulash
-                      </Button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isLinked && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/15 gap-1 font-medium"
+                            onClick={() => {
+                              void sendCustomerFullHistoryToTelegram(quickCustomer.id).then((r) => {
+                                if (r.ok) toast.success("To'liq tarix Telegramga yuborildi!");
+                                else toast.error(r.error || "Yuborishda xatolik");
+                              });
+                            }}
+                            title="Mijozga butun xarid va to'lovlar tarixini yuborish"
+                          >
+                            <History className="h-3 w-3" /> Tarix
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2.5 text-[11px] border-sky-500/40 text-sky-400 hover:bg-sky-500/15 gap-1.5 font-medium"
+                          onClick={() => {
+                            const target = {
+                              id: quickCustomer.id,
+                              name: quickCustomer.name,
+                              phone: quickCustomer.phone,
+                            };
+                            setQuickId(null);
+                            setLinkCustomer(target);
+                          }}
+                        >
+                          <QrCode className="h-3 w-3" /> {isLinked ? "Ulangan" : "Telegramni ulash"}
+                        </Button>
+                      </div>
                     </div>
                   );
                 })()}
@@ -2305,6 +2341,183 @@ function CustomersPage() {
               </button>
             ))}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Debtor Reminders Dialog (Telegram bepul + SMS zaxira) */}
+      <Dialog open={reminderOpen} onOpenChange={setReminderOpen}>
+        <DialogContent className="max-w-2xl p-0 gap-0 overflow-hidden">
+          {(() => {
+            const allDebtors = (customers ?? [])
+              .filter((c) => Number(c.balance || 0) > 0)
+              .map((c) => {
+                const last = lastSales?.get(c.id) ?? null;
+                const days = last ? Math.floor((Date.now() - new Date(last).getTime()) / 86400000) : null;
+                const localTg = getLocalCustomerTelegramLink(c.id);
+                const isTgLinked = localTg?.linkStatus === "linked" && !!localTg.telegramChatId;
+                return { ...c, lastSaleAt: last, daysSince: days, isTgLinked };
+              })
+              .filter((c) => reminderFilterDays === 0 || c.daysSince === null || c.daysSince >= reminderFilterDays)
+              .sort((a, b) => Number(b.balance) - Number(a.balance));
+
+            const tgLinkedDebtors = allDebtors.filter((d) => d.isTgLinked);
+
+            const handleBatchTelegramReminders = async () => {
+              if (tgLinkedDebtors.length === 0) {
+                toast.warning("Ushbu ro'yxatda Telegram botga ulangan qarzdor yo'q");
+                return;
+              }
+              setSendingBatchReminder(true);
+              let okCount = 0;
+              let failCount = 0;
+              for (const d of tgLinkedDebtors) {
+                const res = await sendCustomerDebtReminderToTelegram(d.id);
+                if (res.ok) okCount++;
+                else failCount++;
+                await new Promise((r) => setTimeout(r, 150));
+              }
+              setSendingBatchReminder(false);
+              if (okCount > 0) {
+                toast.success(`${okCount} ta qarzdorga Telegram eslatma yuborildi`);
+              }
+              if (failCount > 0) {
+                toast.error(`${failCount} ta mijozga yuborishda xatolik`);
+              }
+            };
+
+            return (
+              <>
+                <DialogHeader className="px-4 pt-4 pb-3 border-b space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <DialogTitle className="flex items-center gap-2 text-base">
+                      <Bell className="h-4 w-4 text-sky-400" /> Qarzdorlarga eslatma ({allDebtors.length})
+                    </DialogTitle>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setReminderFilterDays(0)}
+                        className={cn(
+                          "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                          reminderFilterDays === 0
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border/70 bg-card text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Barcha qarzdorlar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReminderFilterDays(15)}
+                        className={cn(
+                          "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                          reminderFilterDays === 15
+                            ? "border-amber-500 bg-amber-500/20 text-amber-300"
+                            : "border-border/70 bg-card text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        15+ kun to'lamagan / olmagan
+                      </button>
+                    </div>
+                    <Button
+                      size="sm"
+                      className="h-7 text-[11px] bg-sky-500 hover:bg-sky-600 text-white gap-1.5"
+                      disabled={sendingBatchReminder || tgLinkedDebtors.length === 0}
+                      onClick={() => void handleBatchTelegramReminders()}
+                    >
+                      <Send className="h-3 w-3" />
+                      {sendingBatchReminder
+                        ? "Yuborilmoqda..."
+                        : `Telegramga yuborish (${tgLinkedDebtors.length})`}
+                    </Button>
+                  </div>
+                </DialogHeader>
+                <div className="max-h-[65vh] overflow-y-auto divide-y">
+                  {allDebtors.length === 0 && (
+                    <div className="p-8 text-center text-sm text-muted-foreground">
+                      Bu filtr bo'yicha qarzdorlar topilmadi
+                    </div>
+                  )}
+                  {allDebtors.map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-4 py-2.5 hover:bg-muted/30"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReminderOpen(false);
+                          setQuickId(d.id);
+                        }}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-medium truncate">{d.name}</span>
+                          {d.isTgLinked ? (
+                            <span className="shrink-0 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+                              TG ulangan
+                            </span>
+                          ) : (
+                            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              TG yo'q
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground truncate">
+                          Qarz: <span className="font-mono font-semibold text-warning">{fmtMoney(d.balance)}</span>
+                          {d.daysSince !== null ? ` · ${d.daysSince} kun oldin` : ""}
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {d.isTgLinked ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] border-sky-500/40 text-sky-400 hover:bg-sky-500/10 gap-1"
+                            onClick={() => {
+                              void sendCustomerDebtReminderToTelegram(d.id).then((r) => {
+                                if (r.ok) toast.success(`${d.name}: Telegram eslatma yuborildi`);
+                                else toast.error(r.error || "Xatolik");
+                              });
+                            }}
+                          >
+                            <Send className="h-3 w-3" /> TG eslatma
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] border-sky-500/30 text-sky-400 hover:bg-sky-500/10 gap-1"
+                            onClick={() => {
+                              setLinkCustomer({ id: d.id, name: d.name, phone: d.phone });
+                            }}
+                          >
+                            <QrCode className="h-3 w-3" /> TG ulash
+                          </Button>
+                        )}
+                        {d.phone && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px] gap-1"
+                            onClick={() => {
+                              const smsText = `Hurmatli ${d.name}, do'konimizdagi qarzingiz ${fmtMoney(d.balance)}. Imkon qadar to'lab berishingizni so'raymiz. Rahmat!`;
+                              const res = sendDeviceSms(d.phone!, smsText, false);
+                              if (res.ok) toast.success("SMS ilovasida ochildi");
+                              else toast.error(res.error || "SMS xatosi");
+                            }}
+                          >
+                            <MessageSquare className="h-3 w-3" /> SMS
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 

@@ -59,6 +59,7 @@ import {
   enqueueAndSendTelegramMessage,
   formatPaymentReceiptMessage,
   getLocalCustomerTelegramLink,
+  loadTelegramSettings,
 } from "@/lib/telegram-service";
 import { cn } from "@/lib/utils";
 
@@ -157,9 +158,10 @@ function PaymentsHistoryPage() {
       if (cust) {
         const finalDebt = Math.max(0, prevDebt - amt);
         const debtCleared = Math.min(prevDebt, amt);
+        const tgCfg = loadTelegramSettings();
         const tgLink = getLocalCustomerTelegramLink(cust.id);
         const hasTg = tgLink?.linkStatus === "linked" && !!tgLink.telegramChatId;
-        if (hasTg && tgLink.telegramChatId) {
+        if (hasTg && tgLink.telegramChatId && tgCfg.autoSendPayment !== false) {
           const text = formatPaymentReceiptMessage({
             paymentNumber: idem.slice(0, 8),
             date: new Date(),

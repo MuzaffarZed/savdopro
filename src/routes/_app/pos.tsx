@@ -134,6 +134,7 @@ import {
   enqueueAndSendTelegramMessage,
   formatSaleReceiptMessage,
   getCustomerTelegramLink,
+  loadTelegramSettings,
 } from "@/lib/telegram-service";
 import {
   hasNativeSmsPermission,
@@ -612,9 +613,11 @@ export function POSPage() {
           price: i.price,
         }));
 
-        // 1. Telegram Botga ulangan mijozga har doim shaxsiy chek yuborish
+        // 1. Telegram Botga ulangan mijozga har doim (naqd ham, nasiya ham) shaxsiy chek yuborish
         void (async () => {
           try {
+            const tgCfg = loadTelegramSettings();
+            if (tgCfg.autoSendSale === false) return;
             const tgLink = await getCustomerTelegramLink(selectedCustomer.id);
             if (tgLink.linkStatus === "linked" && tgLink.telegramChatId) {
               const tgMsg = formatSaleReceiptMessage({
@@ -632,11 +635,14 @@ export function POSPage() {
                 saleDebt: financials.remaining_debt,
                 previousBalance: previousDebt,
                 newDebt: financials.remaining_debt,
-                currentBalance: Math.max(0, finalDebt),
+                currentBalance: finalDebt,
                 paymentMethod: methodLabel,
                 splitCash: financials.cash_paid,
                 splitClick: financials.click_paid,
                 discountAmount: financials.discount_amount,
+                cashierName: profile?.name ?? "Kassir",
+                branchName: activeBranchName,
+                note: note.trim() || undefined,
               });
               await enqueueAndSendTelegramMessage({
                 customerId: selectedCustomer.id,

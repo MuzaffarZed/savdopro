@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ArrowLeft, FileDown, Trash2, Pencil, AlertCircle, ShoppingCart, Wallet, Phone, MessageSquare, ExternalLink, TrendingUp, TrendingDown, Package, Receipt, Sparkles, Send } from "lucide-react";
+import { ArrowLeft, FileDown, Trash2, Pencil, AlertCircle, ShoppingCart, Wallet, Phone, MessageSquare, ExternalLink, TrendingUp, TrendingDown, Package, Receipt, Sparkles, Send, History } from "lucide-react";
 import { toast } from "sonner";
 import { fmtMoney, fmtDate, newIdempotencyKey, getProductUnit } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -21,6 +21,7 @@ import {
   formatPaymentReceiptMessage,
   enqueueAndSendTelegramMessage,
   loadTelegramSettings,
+  sendCustomerFullHistoryToTelegram,
   type CustomerTelegramLink,
 } from "@/lib/telegram-service";
 import { Badge } from "@/components/ui/badge";
@@ -165,8 +166,9 @@ function CustomerDetail() {
         void (async () => {
           let directSent = false;
           try {
+            const tgCfg = loadTelegramSettings();
             const link = await getCustomerTelegramLink(id);
-            if (link.linkStatus === "linked" && link.telegramChatId) {
+            if (tgCfg.autoSendPayment !== false && link.linkStatus === "linked" && link.telegramChatId) {
               const paymentText = formatPaymentReceiptMessage({
                 paymentNumber: payIdemKey.slice(0, 8),
                 date: new Date(),
@@ -311,12 +313,27 @@ function CustomerDetail() {
                     </>
                   )}
                   {tgLinkInfo?.linkStatus === "linked" ? (
-                    <Badge
-                      className="bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 border-emerald-500/30 cursor-pointer gap-1.5 py-1 px-2.5 transition-colors"
-                      onClick={() => setTgDialogOpen(true)}
-                    >
-                      <Send className="h-3 w-3" /> Telegram: Ulangan
-                    </Badge>
+                    <>
+                      <Badge
+                        className="bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 border-emerald-500/30 cursor-pointer gap-1.5 py-1 px-2.5 transition-colors"
+                        onClick={() => setTgDialogOpen(true)}
+                      >
+                        <Send className="h-3 w-3" /> Telegram: Ulangan
+                      </Badge>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs gap-1.5 border-sky-500/40 text-sky-400 hover:bg-sky-500/10"
+                        onClick={() => {
+                          void sendCustomerFullHistoryToTelegram(id).then((r) => {
+                            if (r.ok) toast.success("To'liq tarix Telegramga yuborildi!");
+                            else toast.error(r.error || "Yuborishda xatolik");
+                          });
+                        }}
+                      >
+                        <History className="h-3 w-3" /> Tarix yuborish
+                      </Button>
+                    </>
                   ) : tgLinkInfo?.linkStatus === "disconnected" ? (
                     <Badge
                       className="bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border-amber-500/30 cursor-pointer gap-1.5 py-1 px-2.5 transition-colors"

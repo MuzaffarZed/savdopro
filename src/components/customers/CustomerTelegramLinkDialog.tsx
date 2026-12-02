@@ -20,6 +20,7 @@ import {
   Radio,
   Settings,
   ExternalLink,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "@tanstack/react-router";
@@ -30,6 +31,7 @@ import {
   pollTelegramBotUpdates,
   verifyTelegramBotToken,
   saveTelegramSettings,
+  sendCustomerFullHistoryToTelegram,
   type CustomerTelegramLink,
   type GeneratedDeepLinkResult,
   loadTelegramSettings,
@@ -60,6 +62,24 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
   const [botConfigured, setBotConfigured] = useState(true);
   const [quickToken, setQuickToken] = useState("");
   const [savingToken, setSavingToken] = useState(false);
+  const [sendingHistory, setSendingHistory] = useState(false);
+
+  const handleSendFullHistory = async () => {
+    if (!customer?.id) return;
+    setSendingHistory(true);
+    try {
+      const res = await sendCustomerFullHistoryToTelegram(customer.id);
+      if (res.ok) {
+        toast.success("Mijozning to'liq tarixi Telegramga yuborildi!");
+      } else {
+        toast.error(res.error || "Tarixni yuborishda xatolik");
+      }
+    } catch {
+      toast.error("Tarix yuborishda kutilmagan xatolik");
+    } finally {
+      setSendingHistory(false);
+    }
+  };
 
   const loadStatus = async () => {
     if (!customer?.id) return;
@@ -359,7 +379,7 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
                 <div className="text-xs space-y-1">
                   <div className="font-semibold text-emerald-300">Telegram hisobi muvaffaqiyatli bog'langan</div>
                   <p className="text-muted-foreground leading-relaxed">
-                    Kassada savdo yakunlanganda yoki qarz to'langanda elektron cheklar avtomatik tarzda mijozning shaxsiy Telegram lichkasiga boradi.
+                    Kassada naqd/nasiya savdo yakunlanganda va eski qarz to'langanda cheklar avtomatik Telegramga boradi. Mijoz bot ichidan butun xarid va to'lovlar tarixini ham ko'ra oladi.
                   </p>
                 </div>
               </div>
@@ -383,6 +403,25 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
                 </div>
               </div>
             </div>
+
+            <Button
+              size="sm"
+              className="w-full h-9 text-xs bg-sky-500 hover:bg-sky-600 text-white font-medium gap-1.5"
+              onClick={handleSendFullHistory}
+              disabled={sendingHistory}
+            >
+              {sendingHistory ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Butun tarix yuborilmoqda...
+                </>
+              ) : (
+                <>
+                  <History className="h-3.5 w-3.5" />
+                  Butun xarid va to'lov tarixini hozir yuborish
+                </>
+              )}
+            </Button>
 
             <div className="flex items-center gap-2 pt-1">
               <Button

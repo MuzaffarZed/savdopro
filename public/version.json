@@ -1,10 +1,10 @@
 {
   "versionCode": 24,
-  "versionName": "2.6.15",
+  "versionName": "2.6.16",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.9 — SIM-karta Avto/Qo'lda SMS (+998 & Dual-SIM) va Telegram Cheklar:\n- Qarzga sotuv yakunlanganda va qarz to'langanda SIM-karta orqali avtomatik SMS yuborish\n- POS va Mijozlar sahifasida 1-bosishda Avto SMS: ON/OFF kaliti + qo'lda SMS yuborish tugmasi\n- Telegram botga ulangan mijozlarga har doim chek va kvitansiya yuborish",
+  "releaseNotes": "SavdoPro v2.6.16 — Mijoz Telegram Boti To'liq Tarix + Qarz Eslatma:\n- Bot ichida tugmalar (/balans, /tarix, /xaridlar, /tolovlar) orqali barcha naqd/nasiya xaridlar va tovarlar ro'yxati\n- Eski qarzdan berilgan to'lovlar alohida va birlashgan tarixda\n- Ulangan mijozlarga 1-bosishda butun tarixni yuborish va qarzdorlarga bepul Telegram eslatma yuborish",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

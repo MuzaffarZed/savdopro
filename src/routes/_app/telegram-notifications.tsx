@@ -41,6 +41,7 @@ import {
   MessageSquare,
   Sparkles,
   Phone,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate, fmtMoney } from "@/lib/format";
@@ -55,6 +56,8 @@ import {
   formatSaleReceiptMessage,
   formatPaymentReceiptMessage,
   getCustomerTelegramLink,
+  getLocalCustomerTelegramLink,
+  sendCustomerFullHistoryToTelegram,
   disconnectCustomerTelegram,
   pollTelegramBotUpdates,
   verifyTelegramBotToken,
@@ -78,7 +81,7 @@ function TelegramNotificationsPage() {
 
   // Filters
   const [searchTerm, setSearchTerm] = useState("");
-  const [filterType, setFilterType] = useState<"all" | "sale" | "payment" | "test">("all");
+  const [filterType, setFilterType] = useState<"all" | "sale" | "payment" | "history" | "reminder" | "test">("all");
   const [filterStatus, setFilterStatus] = useState<"all" | "sent" | "pending" | "failed">("all");
 
   // Selected message detail modal
@@ -444,6 +447,8 @@ function TelegramNotificationsPage() {
                 <option value="all">Barcha turlar</option>
                 <option value="sale">Savdo cheki</option>
                 <option value="payment">To'lov cheki</option>
+                <option value="history">To'liq tarix</option>
+                <option value="reminder">Qarz eslatmasi</option>
                 <option value="test">Sinov xabari</option>
               </select>
             </div>
@@ -499,6 +504,14 @@ function TelegramNotificationsPage() {
                         ) : msg.eventType === "payment" ? (
                           <Badge variant="outline" className="border-emerald-500/30 text-emerald-400 bg-emerald-500/10 text-[10px]">
                             To'lov cheki
+                          </Badge>
+                        ) : msg.eventType === "history" ? (
+                          <Badge variant="outline" className="border-amber-500/30 text-amber-400 bg-amber-500/10 text-[10px]">
+                            To'liq tarix
+                          </Badge>
+                        ) : msg.eventType === "reminder" ? (
+                          <Badge variant="outline" className="border-rose-500/30 text-rose-400 bg-rose-500/10 text-[10px]">
+                            Qarz eslatmasi
                           </Badge>
                         ) : (
                           <Badge variant="outline" className="border-purple-500/30 text-purple-400 bg-purple-500/10 text-[10px]">
@@ -576,28 +589,55 @@ function TelegramNotificationsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {customers.map((c) => (
-                  <TableRow key={c.id} className="text-xs hover:bg-muted/20">
-                    <TableCell className="font-medium text-foreground">{c.name}</TableCell>
-                    <TableCell className="font-mono text-muted-foreground">{c.phone || "—"}</TableCell>
-                    <TableCell className="font-mono">
-                      <span className={Number(c.balance) > 0 ? "text-amber-400 font-semibold" : "text-emerald-400"}>
-                        {fmtMoney(c.balance)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs border-sky-500/30 text-sky-400 hover:bg-sky-500/10 gap-1"
-                        onClick={() => setLinkCustomer({ id: c.id, name: c.name, phone: c.phone })}
-                      >
-                        <QrCode className="h-3 w-3" />
-                        Telegramni ulash
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {customers.map((c) => {
+                  const localLink = getLocalCustomerTelegramLink(c.id);
+                  const isLinked = localLink?.linkStatus === "linked" && !!localLink.telegramChatId;
+                  return (
+                    <TableRow key={c.id} className="text-xs hover:bg-muted/20">
+                      <TableCell className="font-medium text-foreground">{c.name}</TableCell>
+                      <TableCell className="font-mono text-muted-foreground">{c.phone || "—"}</TableCell>
+                      <TableCell className="font-mono">
+                        <span className={Number(c.balance) > 0 ? "text-amber-400 font-semibold" : "text-emerald-400"}>
+                          {fmtMoney(c.balance)}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {isLinked && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10 gap-1"
+                              onClick={() => {
+                                void sendCustomerFullHistoryToTelegram(c.id).then((res) => {
+                                  if (res.ok) {
+                                    toast.success(`${c.name} tarixi Telegramga yuborildi`);
+                                    setOutboxList(loadLocalOutbox());
+                                  } else {
+                                    toast.error(res.error || "Xatolik");
+                                  }
+                                });
+                              }}
+                              title="Butun xarid va to'lov tarixini yuborish"
+                            >
+                              <History className="h-3 w-3" />
+                              Tarix
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs border-sky-500/30 text-sky-400 hover:bg-sky-500/10 gap-1"
+                            onClick={() => setLinkCustomer({ id: c.id, name: c.name, phone: c.phone })}
+                          >
+                            <QrCode className="h-3 w-3" />
+                            {isLinked ? "Ulangan" : "Telegramni ulash"}
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
