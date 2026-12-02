@@ -1,5 +1,5 @@
 import { fmtMoney, fmtDate } from "./format";
-import { formatUzPhoneForSms, sendDeviceSms } from "./native-bridge";
+import { formatUzPhoneForSms, sanitizeSmsGsm7, sendDeviceSms } from "./native-bridge";
 
 export interface NasiyaItem {
   name: string;
@@ -307,19 +307,14 @@ export function buildNasiyaSaleReceiptText(
   const phone = s.shopPhone;
 
   if (!isTg) {
-    // SMS uchun ixcham va tushunarli format
-    const itemsCount = data.items.reduce((acc, i) => acc + i.qty, 0);
-    return (
-      `[${shop}]\n` +
-      `Nasiya savdo cheki\n` +
-      `Sana: ${dateStr}\n` +
-      `Jami: ${fmtMoney(data.totalSale)} (${data.items.length} xil, ${itemsCount} dona)\n` +
-      `To'landi: ${fmtMoney(data.amountPaid)}\n` +
-      `Eski qarz: ${fmtMoney(data.previousDebt)}\n` +
-      `Qo'shilgan qarz: +${fmtMoney(data.newDebtAdded)}\n` +
-      `Qolgan qarz: ${fmtMoney(data.finalDebt)}\n` +
-      (phone ? `Tel: ${phone}\n` : "") +
-      `${footerNote}`
+    // GSM-7 (1 ta SMS <= 160 belgi): MMS ga aylanib ketmasligi uchun toza ASCII
+    const cleanTel = phone ? phone.replace(/\s+/g, "") : "";
+    return sanitizeSmsGsm7(
+      `[${shop}] Xarid: ${fmtMoney(data.totalSale)} (${data.items.length} xil)\n` +
+        `To'landi: ${fmtMoney(data.amountPaid)}\n` +
+        `Eski: ${fmtMoney(data.previousDebt)} | Qarz: +${fmtMoney(data.newDebtAdded)}\n` +
+        `JAMI QARZ: ${fmtMoney(data.finalDebt)}` +
+        (cleanTel ? `\nTel: ${cleanTel}` : "")
     );
   }
 
@@ -373,17 +368,13 @@ export function buildNasiyaPaymentReceiptText(
   const phone = s.shopPhone;
 
   if (!isTg) {
-    // SMS uchun ixcham format
-    return (
-      `[${shop}]\n` +
-      `Qarz to'lovi qabul qilindi\n` +
-      `Sana: ${dateStr}\n` +
-      `To'landi: ${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
-      `Eski qarz: ${fmtMoney(data.previousDebt)}\n` +
-      `O'chirilgan qarz: -${fmtMoney(data.debtCleared)}\n` +
-      `Qolgan qarz: ${data.finalDebt <= 0 ? "0 so'm (To'liq yopildi!)" : `${fmtMoney(data.finalDebt)}`}\n` +
-      (phone ? `Tel: ${phone}\n` : "") +
-      `${footerNote}`
+    // GSM-7 (1 ta SMS <= 160 belgi): MMS ga aylanib ketmasligi uchun toza ASCII
+    const cleanTel = phone ? phone.replace(/\s+/g, "") : "";
+    return sanitizeSmsGsm7(
+      `[${shop}] To'lov: ${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
+        `Eski qarz: ${fmtMoney(data.previousDebt)}\n` +
+        `QOLGAN QARZ: ${data.finalDebt <= 0 ? "0 so'm (Yopildi!)" : fmtMoney(data.finalDebt)}` +
+        (cleanTel ? `\nTel: ${cleanTel}` : "")
     );
   }
 

@@ -131,6 +131,15 @@ export function requestNativeSmsPermission(): void {
   bridge?.requestSmsPermission?.();
 }
 
+export function sanitizeSmsGsm7(text: string): string {
+  return text
+    .replace(/[\u00A0\u202F\u2007\u2009]/g, " ")
+    .replace(/[‘’`ʻʼ]/g, "'")
+    .replace(/[“”«»]/g, '"')
+    .replace(/[—–]/g, "-")
+    .replace(/[^\x20-\x7E\n]/g, "");
+}
+
 export function formatUzPhoneForSms(phone: string): string {
   const digits = phone.replace(/\D/g, "");
   if (digits.length === 9) return `+998${digits}`;
@@ -145,17 +154,18 @@ export function sendDeviceSms(
   autoSilent = true
 ): { ok: boolean; mode: "sim_auto" | "sms_app"; error?: string } {
   const clean = formatUzPhoneForSms(phone);
+  const safeMsg = sanitizeSmsGsm7(message);
   if (!clean) {
     return { ok: false, mode: "sms_app", error: "Telefon raqami noto'g'ri yoki kiritilmagan" };
   }
   const bridge = getNativeBridge();
   if (autoSilent && bridge?.sendSms) {
     try {
-      if (bridge.sendSms(clean, message)) {
+      if (bridge.sendSms(clean, safeMsg)) {
         return { ok: true, mode: "sim_auto" };
       }
       // Agar ruxsat yo'q bo'lsa yoki yuborib bo'lmasa SMS ilovasini ochib beramiz
-      if (bridge.openSmsApp && bridge.openSmsApp(clean, message)) {
+      if (bridge.openSmsApp && bridge.openSmsApp(clean, safeMsg)) {
         return { ok: true, mode: "sms_app" };
       }
       return { ok: false, mode: "sim_auto", error: "SIM-karta orqali SMS yuborishga ruxsat berilmagan" };
@@ -165,13 +175,13 @@ export function sendDeviceSms(
   }
   if (bridge?.openSmsApp) {
     try {
-      const ok = bridge.openSmsApp(clean, message);
+      const ok = bridge.openSmsApp(clean, safeMsg);
       if (ok) return { ok: true, mode: "sms_app" };
     } catch {}
   }
   if (typeof document !== "undefined") {
     const a = document.createElement("a");
-    a.href = `sms:${clean}?body=${encodeURIComponent(message)}`;
+    a.href = `sms:${clean}?body=${encodeURIComponent(safeMsg)}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
