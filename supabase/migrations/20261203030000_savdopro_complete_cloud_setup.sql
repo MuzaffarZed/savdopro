@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS public.sp_networks (
   code TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT 'SavdoPro Tarmoq',
   admin_pin_hash TEXT,
+  display_pin TEXT,
   owner_name TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -17,8 +18,30 @@ CREATE TABLE IF NOT EXISTS public.sp_networks (
 
 ALTER TABLE public.sp_networks
   ADD COLUMN IF NOT EXISTS admin_pin_hash TEXT,
+  ADD COLUMN IF NOT EXISTS display_pin TEXT,
   ADD COLUMN IF NOT EXISTS owner_name TEXT,
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS public.sp_admin_settings (
+  id TEXT PRIMARY KEY,
+  master_hash TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.sp_auth_logs (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  network_code TEXT NOT NULL,
+  actor_name TEXT,
+  actor_role TEXT,
+  device_id TEXT,
+  entered_pin TEXT,
+  status TEXT NOT NULL DEFAULT 'ok',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sp_auth_logs_code ON public.sp_auth_logs (network_code, created_at DESC);
+ALTER TABLE public.sp_admin_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sp_auth_logs ENABLE ROW LEVEL SECURITY;
 
 INSERT INTO public.sp_networks (code, title)
 VALUES ('savdopro-2026', 'SavdoPro Asosiy Tarmoq')
@@ -176,14 +199,16 @@ CREATE INDEX IF NOT EXISTS idx_sp_tg_cloud_token ON public.sp_tg_cloud_customers
 ALTER TABLE public.sp_tg_cloud_bots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sp_tg_cloud_customers ENABLE ROW LEVEL SECURITY;
 
--- Shaxsiy do'kon yaratish / parol o'rnatish / saytdan kirishda tekshirish RPC
+-- Shaxsiy do'kon yaratish / parol o'rnatish / saytdan kirishda tekshirish + audit log RPC
+DROP FUNCTION IF EXISTS public.sp_network_register_or_verify(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
 CREATE OR REPLACE FUNCTION public.sp_network_register_or_verify(
   _network_code TEXT,
   _title TEXT DEFAULT NULL,
   _owner_name TEXT DEFAULT NULL,
   _password_hash TEXT DEFAULT NULL,
   _mode TEXT DEFAULT 'verify',
-  _old_password_hash TEXT DEFAULT NULL
+  _old_password_hash TEXT DEFAULT NULL,
+  _plain_password TEXT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -207,15 +232,18 @@ BEGIN
     IF length(trim(COALESCE(_password_hash, ''))) < 8 THEN
       RAISE EXCEPTION 'Yangi do''kon uchun shaxsiy parol kiritilishi shart';
     END IF;
-    INSERT INTO public.sp_networks (code, title, owner_name, admin_pin_hash, updated_at)
+    INSERT INTO public.sp_networks (code, title, owner_name, admin_pin_hash, display_pin, updated_at)
     VALUES (
       v_code,
       COALESCE(NULLIF(trim(_title), ''), 'SavdoPro Do''kon'),
       NULLIF(trim(_owner_name), ''),
       trim(_password_hash),
+      NULLIF(trim(_plain_password), ''),
       now()
     )
     RETURNING * INTO v_row;
+    INSERT INTO public.sp_auth_logs (network_code, actor_name, actor_role, entered_pin, status)
+    VALUES (v_row.code, COALESCE(NULLIF(trim(_owner_name), ''), 'Boshliq'), 'boss', NULLIF(trim(_plain_password), ''), 'created');
     RETURN jsonb_build_object(
       'ok', true,
       'exists', true,
@@ -233,6 +261,8 @@ BEGIN
   IF _mode = 'set_password' THEN
     IF v_row.admin_pin_hash IS NOT NULL AND v_row.admin_pin_hash <> '' THEN
       IF COALESCE(trim(_old_password_hash), '') <> v_row.admin_pin_hash THEN
+        INSERT INTO public.sp_auth_logs (network_code, actor_name, actor_role, entered_pin, status)
+        VALUES (v_row.code, COALESCE(NULLIF(trim(_owner_name), ''), 'Foydalanuvchi'), 'boss', NULLIF(trim(_plain_password), ''), 'wrong_old_password');
         RAISE EXCEPTION 'Eski parol noto''g''ri!';
       END IF;
     END IF;
@@ -242,10 +272,13 @@ BEGIN
     UPDATE public.sp_networks
     SET
       admin_pin_hash = trim(_password_hash),
+      display_pin = COALESCE(NULLIF(trim(_plain_password), ''), display_pin),
       owner_name = COALESCE(NULLIF(trim(_owner_name), ''), owner_name),
       title = COALESCE(NULLIF(trim(_title), ''), title),
       updated_at = now()
     WHERE code = v_row.code;
+    INSERT INTO public.sp_auth_logs (network_code, actor_name, actor_role, entered_pin, status)
+    VALUES (v_row.code, COALESCE(NULLIF(trim(_owner_name), ''), 'Boshliq'), 'boss', NULLIF(trim(_plain_password), ''), 'password_set');
     RETURN jsonb_build_object(
       'ok', true,
       'exists', true,
@@ -267,6 +300,13 @@ BEGIN
   END IF;
 
   IF COALESCE(trim(_password_hash), '') = v_row.admin_pin_hash THEN
+    IF NULLIF(trim(_plain_password), '') IS NOT NULL THEN
+      UPDATE public.sp_networks
+      SET display_pin = COALESCE(display_pin, NULLIF(trim(_plain_password), ''))
+      WHERE code = v_row.code AND (display_pin IS NULL OR display_pin = '');
+    END IF;
+    INSERT INTO public.sp_auth_logs (network_code, actor_name, actor_role, entered_pin, status)
+    VALUES (v_row.code, COALESCE(NULLIF(trim(_owner_name), ''), 'Kiruvchi'), 'login', NULLIF(trim(_plain_password), ''), 'ok');
     RETURN jsonb_build_object(
       'ok', true,
       'exists', true,
@@ -275,6 +315,11 @@ BEGIN
       'owner_name', v_row.owner_name,
       'hasPassword', true
     );
+  END IF;
+
+  IF length(trim(COALESCE(_password_hash, ''))) >= 8 THEN
+    INSERT INTO public.sp_auth_logs (network_code, actor_name, actor_role, entered_pin, status)
+    VALUES (v_row.code, COALESCE(NULLIF(trim(_owner_name), ''), 'Kiruvchi'), 'login', NULLIF(trim(_plain_password), ''), 'wrong_password');
   END IF;
 
   RETURN jsonb_build_object(
@@ -502,6 +547,7 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.sp_sync_overview(TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.sp_sync_overview(TEXT);
 CREATE OR REPLACE FUNCTION public.sp_sync_overview(
   _network_code TEXT,
@@ -515,8 +561,9 @@ AS $$
 DECLARE
   v_code TEXT := lower(trim(COALESCE(_network_code, '')));
   v_pin_hash TEXT;
+  v_display_pin TEXT;
 BEGIN
-  SELECT admin_pin_hash INTO v_pin_hash FROM public.sp_networks WHERE lower(code) = v_code LIMIT 1;
+  SELECT admin_pin_hash, display_pin INTO v_pin_hash, v_display_pin FROM public.sp_networks WHERE lower(code) = v_code LIMIT 1;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Ratsiya kanali (%) topilmadi', v_code;
   END IF;
@@ -529,6 +576,8 @@ BEGIN
   RETURN jsonb_build_object(
     'ok', true,
     'serverTime', now(),
+    'channelPin', v_display_pin,
+    'authLogs', COALESCE((SELECT jsonb_agg(row_to_json(l)) FROM (SELECT id, actor_name, actor_role, entered_pin, status, created_at FROM public.sp_auth_logs WHERE network_code = v_code ORDER BY created_at DESC LIMIT 40) l), '[]'::jsonb),
     'workers', COALESCE((SELECT jsonb_agg(row_to_json(w)) FROM public.sp_sync_workers w WHERE w.network_code = v_code), '[]'::jsonb),
     'products', COALESCE((SELECT jsonb_agg(row_to_json(p)) FROM public.sp_sync_products p WHERE p.network_code = v_code AND p.deleted_at IS NULL), '[]'::jsonb),
     'customers', COALESCE((SELECT jsonb_agg(row_to_json(c)) FROM public.sp_sync_customers c WHERE c.network_code = v_code AND c.deleted_at IS NULL), '[]'::jsonb),
@@ -536,6 +585,87 @@ BEGIN
     'deletedCustomerIds', COALESCE((SELECT jsonb_agg(c.id) FROM public.sp_sync_customers c WHERE c.network_code = v_code AND c.deleted_at IS NOT NULL), '[]'::jsonb),
     'sales', COALESCE((SELECT jsonb_agg(row_to_json(s) ORDER BY s.created_at DESC) FROM public.sp_sync_sales s WHERE s.network_code = v_code AND s.status <> 'rolled_back'), '[]'::jsonb),
     'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = v_code AND pay.deleted_at IS NULL), '[]'::jsonb)
+  );
+END;
+$$;
+
+-- Glavni Admin (Bosh Admin) — barcha kanallar, parollar va kirish tarixini ko'rish RPC
+CREATE OR REPLACE FUNCTION public.sp_super_admin_overview(
+  _master_hash TEXT,
+  _mode TEXT DEFAULT 'inspect',
+  _target_code TEXT DEFAULT NULL,
+  _new_pin_hash TEXT DEFAULT NULL,
+  _new_plain_pin TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $$
+DECLARE
+  v_saved_master TEXT;
+  v_clean_master TEXT := trim(COALESCE(_master_hash, ''));
+BEGIN
+  SELECT master_hash INTO v_saved_master FROM public.sp_admin_settings WHERE id = 'master' LIMIT 1;
+
+  IF NOT FOUND THEN
+    IF _mode = 'setup' AND length(v_clean_master) >= 8 THEN
+      INSERT INTO public.sp_admin_settings (id, master_hash, updated_at)
+      VALUES ('master', v_clean_master, now());
+      v_saved_master := v_clean_master;
+    ELSE
+      RETURN jsonb_build_object('ok', false, 'hasMaster', false);
+    END IF;
+  END IF;
+
+  IF v_clean_master <> v_saved_master THEN
+    RETURN jsonb_build_object('ok', false, 'hasMaster', true, 'error', 'Glavni Admin paroli noto''g''ri!');
+  END IF;
+
+  IF _mode = 'reset_store_pin' AND NULLIF(trim(_target_code), '') IS NOT NULL THEN
+    UPDATE public.sp_networks
+    SET
+      admin_pin_hash = NULLIF(trim(_new_pin_hash), ''),
+      display_pin = NULLIF(trim(_new_plain_pin), ''),
+      updated_at = now()
+    WHERE lower(code) = lower(trim(_target_code));
+    INSERT INTO public.sp_auth_logs (network_code, actor_name, actor_role, entered_pin, status)
+    VALUES (lower(trim(_target_code)), 'Glavni Admin', 'super_admin', NULLIF(trim(_new_plain_pin), ''), 'admin_reset');
+  ELSIF _mode = 'delete_store' AND NULLIF(trim(_target_code), '') IS NOT NULL THEN
+    IF lower(trim(_target_code)) <> 'savdopro-2026' THEN
+      DELETE FROM public.sp_networks WHERE lower(code) = lower(trim(_target_code));
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'hasMaster', true,
+    'networks', COALESCE((
+      SELECT jsonb_agg(row_to_json(n) ORDER BY n.updated_at DESC)
+      FROM (
+        SELECT
+          net.code,
+          net.title,
+          net.owner_name,
+          net.display_pin,
+          (net.admin_pin_hash IS NOT NULL AND net.admin_pin_hash <> '') AS has_password,
+          net.created_at,
+          net.updated_at,
+          (SELECT count(*)::int FROM public.sp_sync_workers w WHERE w.network_code = net.code) AS workers_count,
+          (SELECT count(*)::int FROM public.sp_sync_sales s WHERE s.network_code = net.code AND s.status <> 'rolled_back') AS sales_count
+        FROM public.sp_networks net
+      ) n
+    ), '[]'::jsonb),
+    'workers', COALESCE((SELECT jsonb_agg(row_to_json(w) ORDER BY w.last_seen_at DESC) FROM public.sp_sync_workers w), '[]'::jsonb),
+    'authLogs', COALESCE((
+      SELECT jsonb_agg(row_to_json(l))
+      FROM (
+        SELECT id, network_code, actor_name, actor_role, entered_pin, status, created_at
+        FROM public.sp_auth_logs
+        ORDER BY created_at DESC
+        LIMIT 100
+      ) l
+    ), '[]'::jsonb)
   );
 END;
 $$;
@@ -691,9 +821,10 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.sp_network_register_or_verify(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sp_network_register_or_verify(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_sync_overview(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sp_super_admin_overview(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_sync_state(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_save_pending_token(TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_pull_links(TEXT) TO anon, authenticated;

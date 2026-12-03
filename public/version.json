@@ -1,10 +1,10 @@
 {
-  "versionCode": 34,
-  "versionName": "2.6.30",
+  "versionCode": 35,
+  "versionName": "2.6.31",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.30 (APK #34) — 3 Soniyali Eng Sodda Ulanish (Oddiy Odamlar Uchun):\n- 2 ta aniq tanlov: «Men Ishchiman (Boshliqqa ulanaman)» va «Men Boshliqman (4 xonali tayyor raqam)»\n- Bitta bosishda ulanish + ism saqlash, 1 ta umumiy «Sinxronlash» tugmasi va Telegramga tayyor taklif havolasi (#ulash=)\n- Saytga taklif havolasidan kirganda faqat ismingizni yozib Kirish tugmasini bosish kifoya",
+  "releaseNotes": "SavdoPro v2.6.31 (APK #35) — Rasmli Yo'riqnoma, 3 Qadamda Ulanish & Glavni Admin Parollar Nazorati:\n- Birinchi marta kirganlar uchun 3 ta rasmli/sxemali aniq qo'llanma (ham APK da, ham Sayt kirish oynasida)\n- Boshliq o'z kanali parolini ko'zcha tugmasi bilan ko'ra oladi va kirish tarixini kuzatadi\n- Boshliq Nazorati -> Glavni Admin paneli orqali barcha kanallar, kiritilgan parollar va kirish urinishlarini to'liq nazorat qilish",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

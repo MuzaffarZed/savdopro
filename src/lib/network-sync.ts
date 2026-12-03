@@ -50,10 +50,43 @@ export interface NetworkWorkerSummary {
   allTimeTotal: number;
 }
 
+export interface AuthLogEntry {
+  id: number;
+  network_code?: string;
+  actor_name: string | null;
+  actor_role: string | null;
+  entered_pin: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface SuperAdminNetworkRow {
+  code: string;
+  title: string;
+  owner_name: string | null;
+  display_pin: string | null;
+  has_password: boolean;
+  created_at: string;
+  updated_at: string;
+  workers_count: number;
+  sales_count: number;
+}
+
+export interface SuperAdminOverviewPayload {
+  ok: boolean;
+  hasMaster?: boolean;
+  error?: string;
+  networks?: SuperAdminNetworkRow[];
+  workers?: Array<Record<string, unknown>>;
+  authLogs?: AuthLogEntry[];
+}
+
 export interface NetworkOverviewPayload {
   source: "server" | "supabase" | "local";
   serverTime: string;
   lanUrls?: string[];
+  channelPin?: string | null;
+  authLogs?: AuthLogEntry[];
   workers: NetworkWorkerSummary[];
   sales: Array<LocalSale & { worker_id: string; worker_name: string }>;
   payments: Array<LocalPayment & { worker_id: string; worker_name: string }>;
@@ -774,6 +807,39 @@ export async function checkCloudNetworkStatus(networkCode: string): Promise<{
   };
 }
 
+export async function fetchSuperAdminOverview(params: {
+  masterPassword: string;
+  mode?: "inspect" | "setup" | "reset_store_pin" | "delete_store";
+  targetCode?: string;
+  newStorePin?: string;
+}): Promise<SuperAdminOverviewPayload> {
+  const cleanMaster = params.masterPassword.trim();
+  if (cleanMaster.length < 4) {
+    return { ok: false, error: "Glavni Admin paroli kamida 4 ta belgidan iborat bo'lsin" };
+  }
+  const masterHash = await hashStoreSecret(`master_${cleanMaster}`);
+  const newPinHash = params.newStorePin?.trim() ? await hashStoreSecret(params.newStorePin) : null;
+  try {
+    const { data, error } = await (supabase.rpc as unknown as (
+      fn: string,
+      args: Record<string, unknown>
+    ) => Promise<{ data: SuperAdminOverviewPayload | null; error: { message: string } | null }>)(
+      "sp_super_admin_overview",
+      {
+        _master_hash: masterHash,
+        _mode: params.mode || "inspect",
+        _target_code: params.targetCode?.trim().toLowerCase() || null,
+        _new_pin_hash: newPinHash,
+        _new_plain_pin: params.newStorePin?.trim() || null,
+      }
+    );
+    if (error) return { ok: false, error: error.message };
+    return data ?? { ok: false, error: "Bo'sh javob" };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
 export async function verifyOrCreateCloudNetwork(params: {
   networkCode: string;
   password: string;
@@ -798,7 +864,7 @@ export async function verifyOrCreateCloudNetwork(params: {
   const oldPasswordHash = params.oldPassword?.trim() ? await hashStoreSecret(params.oldPassword) : null;
 
   try {
-    const { data, error } = await (supabase.rpc as unknown as (
+    let { data, error } = await (supabase.rpc as unknown as (
       fn: string,
       args: Record<string, unknown>
     ) => Promise<{
@@ -818,7 +884,33 @@ export async function verifyOrCreateCloudNetwork(params: {
       _password_hash: passwordHash,
       _mode: params.mode,
       _old_password_hash: oldPasswordHash,
+      _plain_password: params.password.trim() || null,
     });
+    if (error && (error.message || "").includes("Could not find the function")) {
+      const retry = await (supabase.rpc as unknown as (
+        fn: string,
+        args: Record<string, unknown>
+      ) => Promise<{
+        data: {
+          ok?: boolean;
+          exists?: boolean;
+          hasPassword?: boolean;
+          code?: string;
+          title?: string;
+          owner_name?: string;
+        } | null;
+        error: { message: string } | null;
+      }>)("sp_network_register_or_verify", {
+        _network_code: cleanCode,
+        _title: params.title?.trim() || null,
+        _owner_name: params.ownerName?.trim() || null,
+        _password_hash: passwordHash,
+        _mode: params.mode,
+        _old_password_hash: oldPasswordHash,
+      });
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) {
       if (
         (error.message || "").includes("Could not find the function") &&
@@ -875,6 +967,8 @@ export async function fetchNetworkOverview(opts: {
       ) => Promise<{
         data: {
           serverTime?: string;
+          channelPin?: string | null;
+          authLogs?: AuthLogEntry[];
           workers?: Array<Partial<NetworkWorkerSummary>>;
           products?: LocalProduct[];
           customers?: LocalCustomer[];
@@ -895,6 +989,8 @@ export async function fetchNetworkOverview(opts: {
         ) => Promise<{
           data: {
             serverTime?: string;
+            channelPin?: string | null;
+            authLogs?: AuthLogEntry[];
             workers?: Array<Partial<NetworkWorkerSummary>>;
             products?: LocalProduct[];
             customers?: LocalCustomer[];
@@ -922,6 +1018,8 @@ export async function fetchNetworkOverview(opts: {
       });
       return {
         ...ov,
+        channelPin: data?.channelPin ?? null,
+        authLogs: Array.isArray(data?.authLogs) ? data!.authLogs : [],
         deletedProductIds: Array.isArray(data?.deletedProductIds) ? data!.deletedProductIds : [],
         deletedCustomerIds: Array.isArray(data?.deletedCustomerIds) ? data!.deletedCustomerIds : [],
       };

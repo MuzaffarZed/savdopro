@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import QRCode from "qrcode";
 import {
   CheckCircle2,
@@ -9,7 +9,10 @@ import {
   Copy,
   Crown,
   Download,
+  Eye,
+  EyeOff,
   Globe,
+  HelpCircle,
   KeyRound,
   Loader2,
   Lock,
@@ -27,6 +30,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { ConnectionVisualGuide } from "@/components/tarmoq/ConnectionVisualGuide";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -61,6 +65,7 @@ import {
 import {
   checkCloudNetworkStatus,
   consumeNetworkJoinUrlParams,
+  fetchNetworkOverview,
   getNetworkSyncState,
   hashStoreSecret,
   pullCatalogFromNetwork,
@@ -113,6 +118,8 @@ export function TarmoqAndUpdatesPage() {
 
   // Session-only invite password memory so Boss can share 1-tap Telegram invite right after setup
   const [sessionInvitePass, setSessionInvitePass] = useState("");
+  const [showChannelPin, setShowChannelPin] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [showChangePass, setShowChangePass] = useState(false);
@@ -173,6 +180,7 @@ export function TarmoqAndUpdatesPage() {
 
         if (!loaded.enabled || !loaded.networkCode) {
           setModeView("setup");
+          setShowGuide(true);
         } else {
           setModeView("connected");
           setSavedChannels(
@@ -212,7 +220,16 @@ export function TarmoqAndUpdatesPage() {
       return;
     }
     refreshCloudBadge(cfg.networkCode);
-  }, [cfg?.mode, cfg?.networkCode, refreshCloudBadge]);
+    if (cfg.enabled && cfg.workerRole === "boss") {
+      void fetchNetworkOverview({ date: "all", workerId: "all", preferServer: true })
+        .then((ov) => {
+          if (ov.channelPin) {
+            setSessionInvitePass((prev) => prev || ov.channelPin || "");
+          }
+        })
+        .catch(() => null);
+    }
+  }, [cfg?.mode, cfg?.networkCode, cfg?.enabled, cfg?.workerRole, refreshCloudBadge]);
 
   useEffect(() => {
     if (!cfg || !cfg.networkCode || !showQr) {
@@ -587,6 +604,22 @@ export function TarmoqAndUpdatesPage() {
           </div>
         </div>
 
+        {/* VISUAL GUIDE TOGGLE + 3-STEP PHONE/PC MOCKUP WALKTHROUGH */}
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowGuide((v) => !v)}
+            className="w-full rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/15 flex items-center justify-between transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <HelpCircle className="h-4 w-4 shrink-0" />
+              Qanday ulaniladi? Rasmli ko'rsatma (3 ta oddiy qadam)
+            </span>
+            {showGuide ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
+          </button>
+          {showGuide && <ConnectionVisualGuide />}
+        </div>
+
         {/* MIXED CHECKS ONE-TAP CLEANER (only appears if needed!) */}
         {otherSalesCount > 0 && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 flex flex-wrap items-center justify-between gap-2">
@@ -635,6 +668,17 @@ export function TarmoqAndUpdatesPage() {
                     />
                     <span className="text-sm font-medium text-emerald-300">Ulangan Kanal:</span>
                     <span className="text-xl font-bold font-mono tracking-tight">{cfg.networkCode}</span>
+                    {cfg.workerRole === "boss" && sessionInvitePass && (
+                      <button
+                        type="button"
+                        onClick={() => setShowChannelPin((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-card px-2 py-0.5 text-xs font-mono text-emerald-200 hover:bg-accent"
+                        title="Kanal parolini ko'rish"
+                      >
+                        {showChannelPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        <span>Parol: {showChannelPin ? sessionInvitePass : "••••"}</span>
+                      </button>
+                    )}
                     {cloudStatus && (
                       <Badge
                         variant="outline"
@@ -660,6 +704,11 @@ export function TarmoqAndUpdatesPage() {
                     >
                       Ismni o'zgartirish
                     </button>
+                    {cfg.workerRole === "boss" && (
+                      <Link to="/boss" className="text-emerald-400 hover:underline text-[11px] font-medium">
+                        Boshliq nazorati & Parollar →
+                      </Link>
+                    )}
                   </div>
                 </div>
 

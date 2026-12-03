@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Lock, ShieldCheck, Delete, Radio, UserPlus, WifiOff, Loader2, LogOut, Sparkles } from "lucide-react";
+import { Lock, ShieldCheck, Delete, Radio, UserPlus, WifiOff, Loader2, LogOut, Sparkles, HelpCircle, ChevronUp, ChevronDown } from "lucide-react";
+import { ConnectionVisualGuide } from "@/components/tarmoq/ConnectionVisualGuide";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,6 +46,7 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
   const [profileName, setProfileName] = useState("");
   const [role, setRole] = useState<"boss" | "worker">(() => initialInvite?.role || "boss");
   const [rememberDevice, setRememberDevice] = useState(true);
+  const [showGuide, setShowGuide] = useState(false);
 
   useEffect(() => {
     if (storeCode) return;
@@ -208,16 +210,30 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-md p-4 overflow-y-auto">
-      <div className="w-full max-w-md rounded-2xl border border-border/80 bg-card p-6 shadow-2xl space-y-4 my-auto">
+      <div className={`w-full ${showGuide ? "max-w-3xl" : "max-w-md"} rounded-2xl border border-border/80 bg-card p-5 sm:p-6 shadow-2xl space-y-4 my-auto transition-[max-width] duration-200`}>
         <div className="text-center space-y-1.5">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
             <Radio className="h-6 w-6" />
           </div>
-          <h2 className="text-lg font-bold text-foreground">SavdoPro — Ratsiya Kanal Kirishi</h2>
+          <h2 className="text-lg font-bold text-foreground">SavdoPro — Oson Kirish</h2>
           <p className="text-xs text-muted-foreground">
-            Har bir do'kon alohida parollangan kanalda ishlaydi. O'z kanalingizni tanlang yoki yangi kanal oching.
+            Telefonda olgan <strong>Kanal raqamingiz</strong> va <strong>Parol</strong>ingizni kiriting.
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShowGuide((v) => !v)}
+          className="w-full rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/15 flex items-center justify-between transition-colors"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <HelpCircle className="h-4 w-4 shrink-0" />
+            Birinchi marta kiryapsizmi? Rasmli ko'rsatmani ko'rish
+          </span>
+          {showGuide ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
+        </button>
+
+        {showGuide && <ConnectionVisualGuide compact />}
 
         <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-muted/40 border">
           <button

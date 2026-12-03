@@ -323,6 +323,7 @@ export async function signInWebsiteToStore(params: {
     networkCode: code,
     password,
     mode: "verify",
+    ownerName: cleanName,
   });
   if (check.error) {
     return { ok: false, message: check.error };

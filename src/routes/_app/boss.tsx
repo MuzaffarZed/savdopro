@@ -19,8 +19,16 @@ import {
   Clock,
   Crown,
   Download,
+  Eye,
+  EyeOff,
+  History,
+  KeyRound,
+  Loader2,
+  Lock,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
+  Trash2,
   Users,
   Wifi,
   WifiOff,
@@ -32,11 +40,17 @@ import { StatCard } from "@/components/layout/StatCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { fmtDate, fmtMoney, fmtNum, getProductUnit, localDateISO } from "@/lib/format";
 import { useBusinessDayRollover } from "@/lib/use-business-day";
 import { roundQty } from "@/lib/accounting";
 import { compareProductsOrder } from "@/lib/local-db";
-import { fetchNetworkOverview, pushLocalChangesToNetwork } from "@/lib/network-sync";
+import {
+  fetchNetworkOverview,
+  fetchSuperAdminOverview,
+  pushLocalChangesToNetwork,
+  type SuperAdminOverviewPayload,
+} from "@/lib/network-sync";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { cn } from "@/lib/utils";
 import syncMigrationSql from "../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw";
@@ -68,6 +82,61 @@ export function BossMonitorPage() {
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>("all");
   const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts">("visits");
   const [syncing, setSyncing] = useState(false);
+  const [showChannelPin, setShowChannelPin] = useState(false);
+  const [showAuthLogs, setShowAuthLogs] = useState(false);
+
+  // Glavni Admin (Master Password & All Stores Inspector)
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [masterPassInput, setMasterPassInput] = useState("");
+  const [adminNeedsSetup, setAdminNeedsSetup] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminData, setAdminData] = useState<SuperAdminOverviewPayload | null>(null);
+  const [adminTab, setAdminTab] = useState<"stores" | "logs">("stores");
+  const [resetPinTarget, setResetPinTarget] = useState<string | null>(null);
+  const [resetPinValue, setResetPinValue] = useState("");
+
+  const openMasterAdminModal = async () => {
+    setAdminOpen(true);
+    if (!adminData?.ok) {
+      setAdminBusy(true);
+      try {
+        const probe = await fetchSuperAdminOverview({ masterPassword: "check_master_exists", mode: "inspect" });
+        setAdminNeedsSetup(probe.hasMaster === false);
+      } finally {
+        setAdminBusy(false);
+      }
+    }
+  };
+
+  const submitMasterAdminAuth = async (mode: "inspect" | "setup" | "reset_store_pin" | "delete_store", targetCode?: string, newPin?: string) => {
+    setAdminBusy(true);
+    try {
+      const res = await fetchSuperAdminOverview({
+        masterPassword: masterPassInput,
+        mode,
+        targetCode,
+        newStorePin: newPin,
+      });
+      if (!res.ok) {
+        if (res.hasMaster === false) setAdminNeedsSetup(true);
+        toast.error(res.error || "Glavni Admin paroli noto'g'ri");
+        return;
+      }
+      setAdminNeedsSetup(false);
+      setAdminData(res);
+      if (mode === "setup") toast.success("Glavni Admin kaliti saqlandi!");
+      if (mode === "reset_store_pin") {
+        setResetPinTarget(null);
+        setResetPinValue("");
+        toast.success(`"${targetCode}" paroli yangilandi`);
+      }
+      if (mode === "delete_store") {
+        toast.success(`"${targetCode}" do'koni o'chirildi`);
+      }
+    } finally {
+      setAdminBusy(false);
+    }
+  };
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["boss-network-overview", date, selectedWorkerId],
@@ -343,6 +412,10 @@ export function BossMonitorPage() {
                 </Badge>
               </Link>
             )}
+            <Button size="sm" variant="outline" onClick={() => void openMasterAdminModal()} className="gap-1.5 border-amber-500/40 text-amber-300 hover:bg-amber-500/10">
+              <KeyRound className="h-3.5 w-3.5" />
+              Glavni Admin
+            </Button>
             <Button size="sm" variant="outline" onClick={handleForceRefresh} disabled={isFetching || syncing}>
               <RefreshCw className={cn("h-4 w-4 mr-1.5", (isFetching || syncing) && "animate-spin")} />
               Yangilash
@@ -356,6 +429,76 @@ export function BossMonitorPage() {
       />
 
       <div className="p-3 lg:p-6 space-y-5 pb-24 lg:pb-8">
+        {/* CURRENT CHANNEL PASSWORD & LOGIN AUDIT STRIP FOR STORE BOSS */}
+        {(data?.channelPin || (data?.authLogs && data.authLogs.length > 0)) && (
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.04] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Lock className="h-4 w-4 text-emerald-400" />
+                <span className="font-semibold text-emerald-300">Joriy do'kon paroli:</span>
+                {data?.channelPin ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowChannelPin((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-card px-2.5 py-1 font-mono text-xs text-foreground hover:bg-accent"
+                  >
+                    {showChannelPin ? <EyeOff className="h-3.5 w-3.5 text-emerald-400" /> : <Eye className="h-3.5 w-3.5 text-emerald-400" />}
+                    <span>{showChannelPin ? data.channelPin : "••••••"}</span>
+                  </button>
+                ) : (
+                  <span className="text-muted-foreground">Tarmoq bo'limida ko'rinadi</span>
+                )}
+              </div>
+              {data?.authLogs && data.authLogs.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowAuthLogs((v) => !v)}
+                  className="h-7 text-xs gap-1.5"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Kirish tarixi ({data.authLogs.length})
+                </Button>
+              )}
+            </div>
+
+            {showAuthLogs && data?.authLogs && data.authLogs.length > 0 && (
+              <div className="rounded-lg border bg-card/80 divide-y max-h-52 overflow-y-auto text-xs">
+                {data.authLogs.map((log) => (
+                  <div key={log.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        variant="outline"
+                        className={
+                          log.status.includes("wrong")
+                            ? "border-rose-500/40 text-rose-300 text-[10px]"
+                            : "border-emerald-500/40 text-emerald-300 text-[10px]"
+                        }
+                      >
+                        {log.status === "ok"
+                          ? "Kirdi"
+                          : log.status === "created"
+                            ? "Ochdi"
+                            : log.status === "password_set"
+                              ? "Parol qo'ydi"
+                              : log.status === "wrong_password"
+                                ? "Xato parol"
+                                : log.status}
+                      </Badge>
+                      <span className="font-medium">{log.actor_name || "Foydalanuvchi"}</span>
+                      {log.entered_pin && (
+                        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
+                          Parol: {log.entered_pin}
+                        </code>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">{fmtDate(log.created_at)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {/* Error / Supabase SQL setup hint */}
         {isError && (
           <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
@@ -754,6 +897,173 @@ export function BossMonitorPage() {
           </div>
         )}
       </div>
+
+      {/* GLAVNI ADMIN MASTER MODAL (ALL STORES + PASSWORDS + AUTH LOGS) */}
+      <Dialog open={adminOpen} onOpenChange={setAdminOpen}>
+        <DialogContent className="max-w-3xl max-h-[88vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-amber-400" />
+              Glavni Admin — Barcha Kanallar va Kiritilgan Parollar
+            </DialogTitle>
+            <DialogDescription>
+              Faqat sizning maxfiy Bosh Admin kalitingiz orqali barcha yaratilgan do'konlar, parollar va kim nima parol kiritgani ko'rinadi.
+            </DialogDescription>
+          </DialogHeader>
+
+          {!adminData?.ok ? (
+            <form
+              className="space-y-3 pt-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitMasterAdminAuth(adminNeedsSetup ? "setup" : "inspect");
+              }}
+            >
+              {adminNeedsSetup && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  Birinchi marta kiryapsiz: o'zingiz uchun shaxsiy <strong>Glavni Admin kalitini</strong> (kamida 4 belgi) yarating. Bundan keyin barcha do'kon va parollarni faqat shu kalit bilan ochasiz.
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Input
+                  type="password"
+                  value={masterPassInput}
+                  onChange={(e) => setMasterPassInput(e.target.value)}
+                  placeholder={adminNeedsSetup ? "Yangi Glavni Admin kaliti (4+ belgi)" : "Glavni Admin kalitingizni kiriting"}
+                />
+                <Button type="submit" disabled={adminBusy} className="gap-1.5 shrink-0">
+                  {adminBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                  {adminNeedsSetup ? "Kalitni O'rnatish va Ochish" : "Ko'rish"}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-4 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex gap-1.5">
+                  <Button
+                    size="sm"
+                    variant={adminTab === "stores" ? "default" : "outline"}
+                    onClick={() => setAdminTab("stores")}
+                  >
+                    Barcha Do'konlar ({adminData.networks?.length ?? 0})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={adminTab === "logs" ? "default" : "outline"}
+                    onClick={() => setAdminTab("logs")}
+                  >
+                    Kirishlar & Parollar ({adminData.authLogs?.length ?? 0})
+                  </Button>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => void submitMasterAdminAuth("inspect")} disabled={adminBusy}>
+                  <RefreshCw className={cn("h-3.5 w-3.5 mr-1", adminBusy && "animate-spin")} /> Yangilash
+                </Button>
+              </div>
+
+              {adminTab === "stores" ? (
+                <div className="space-y-2">
+                  {(adminData.networks ?? []).map((net) => (
+                    <div key={net.code} className="rounded-xl border bg-muted/20 p-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-sm text-sky-300">{net.code}</span>
+                          <span className="font-medium">{net.title}</span>
+                          {net.owner_name && (
+                            <Badge variant="outline" className="text-[10px]">
+                              Egasi: {net.owner_name}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge className="bg-amber-500/15 text-amber-300 border-amber-500/30 font-mono">
+                            Parol: {net.display_pin || (net.has_password ? "(eski shifrlangan)" : "Parolsiz")}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span>{net.workers_count} xodim · {net.sales_count} sotuv · {fmtDate(net.updated_at)}</span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            onClick={() => {
+                              setResetPinTarget(resetPinTarget === net.code ? null : net.code);
+                              setResetPinValue("");
+                            }}
+                          >
+                            Parolni almashtirish
+                          </Button>
+                          {net.code !== "savdopro-2026" && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                              onClick={() => void submitMasterAdminAuth("delete_store", net.code)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      {resetPinTarget === net.code && (
+                        <div className="flex gap-2 pt-1">
+                          <Input
+                            value={resetPinValue}
+                            onChange={(e) => setResetPinValue(e.target.value)}
+                            placeholder="Yangi parol (4+ belgi)"
+                            className="h-8 text-xs font-mono"
+                          />
+                          <Button
+                            size="sm"
+                            className="h-8 text-xs"
+                            disabled={adminBusy || resetPinValue.trim().length < 4}
+                            onClick={() => void submitMasterAdminAuth("reset_store_pin", net.code, resetPinValue)}
+                          >
+                            Saqlash
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border divide-y max-h-96 overflow-y-auto text-xs">
+                  {(adminData.authLogs ?? []).length === 0 ? (
+                    <div className="p-6 text-center text-muted-foreground">Hali kirish qaydlari yo'q</div>
+                  ) : (
+                    (adminData.authLogs ?? []).map((log) => (
+                      <div key={log.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-sky-300">{log.network_code}</span>
+                          <Badge
+                            variant="outline"
+                            className={
+                              log.status.includes("wrong")
+                                ? "border-rose-500/40 text-rose-300 text-[10px]"
+                                : "border-emerald-500/40 text-emerald-300 text-[10px]"
+                            }
+                          >
+                            {log.status}
+                          </Badge>
+                          <span className="font-medium">{log.actor_name || "Noma'lum"}</span>
+                          {log.entered_pin && (
+                            <code className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-amber-300">
+                              {log.entered_pin}
+                            </code>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-muted-foreground tabular-nums">{fmtDate(log.created_at)}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
