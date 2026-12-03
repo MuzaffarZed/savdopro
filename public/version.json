@@ -1,10 +1,10 @@
 {
-  "versionCode": 31,
-  "versionName": "2.6.27",
+  "versionCode": 32,
+  "versionName": "2.6.28",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.27 (APK #31) — Mustaqil Bulut, Tez Bo'lakli Sinxron, Shaxsiy Do'kon & GPS/Kamera:\n- To'liq shaxsiy Supabase bulut bazangizga (sfxmpcdoqhqewjxprjxb) ulandi — endi barcha navbatlar xatosiz ko'chadi\n- 40 tadan bo'lakli tezkor sinxronizatsiya (katta bazalarda ham qotmaydi)\n- Shaxsiy do'kon kodi + veb-kirish paroli, APK da parolsiz tezkor kassa, mijoz do'kon rasmi va GPS lokatsiya",
+  "releaseNotes": "SavdoPro v2.6.28 (APK #32) — APK ↔ Website Parol va Do'kon Integratsiyasi:\n- Do'kon Veb-Parolini APK da qo'yish va saytda (muzaffarzed.github.io/savdopro/) kirish to'liq birlashtirildi\n- HTTP/HTTPS/WebView hamma joyda bir xil SHA-256 parol xeshlash, saytga ?store= tezkor kirish havolasi\n- Do'kon almashtirilganda sinxron tarixni tozalash va yangi do'konni avtomatik bulutga yuklash",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

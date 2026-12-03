@@ -600,6 +600,14 @@ export async function saveSyncNetworkConfig(
     value: next,
     updated_at: new Date().toISOString(),
   });
+  if (prev.networkCode !== next.networkCode) {
+    // Do'kon kodi o'zgarganda yangi do'kon uchun sinxron xaritani tozalaymiz
+    await db.put(STORES.meta, {
+      key: "synced_keys_v1",
+      value: {},
+      updated_at: new Date().toISOString(),
+    });
+  }
   const identityChanged =
     prev.workerName !== next.workerName ||
     prev.workerRole !== next.workerRole ||

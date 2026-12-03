@@ -144,7 +144,7 @@ export async function signInWebsiteToStore(params: {
     return { ok: true, message: "Mustaqil mahalliy rejimda ochildi" };
   }
 
-  const code = (params.networkCode || "").trim().toLowerCase();
+  const code = (params.networkCode || "").trim().toLowerCase().replace(/\s+/g, "-");
   const password = (params.password || "").trim();
   if (code.length < 3) {
     return { ok: false, message: "Do'kon kodi kamida 3 ta belgidan iborat bo'lsin" };
@@ -217,7 +217,7 @@ export async function signInWebsiteToStore(params: {
   if (params.rememberDevice) localStorage.setItem(WEB_STORE_SAVED_KEY, "1");
   else localStorage.removeItem(WEB_STORE_SAVED_KEY);
 
-  await pullCatalogFromNetwork().catch(() => null);
+  await pullCatalogFromNetwork({ skipPush: true }).catch(() => null);
   window.dispatchEvent(new CustomEvent("savdopro:web-pin-changed"));
   return { ok: true, message: `"${check.title || code}" do'koniga muvaffaqiyatli kirdingiz!` };
 }

@@ -42,6 +42,7 @@ import {
   type SyncNetworkConfig,
 } from "@/lib/local-db";
 import {
+  checkCloudNetworkStatus,
   consumeNetworkJoinUrlParams,
   getNetworkSyncState,
   pullCatalogFromNetwork,
@@ -85,6 +86,30 @@ export function TarmoqAndUpdatesPage() {
   const [storeAdminPass, setStoreAdminPass] = useState("");
   const [oldStorePass, setOldStorePass] = useState("");
   const [storeBusy, setStoreBusy] = useState(false);
+  const [storeActionMode, setStoreActionMode] = useState<"protect" | "create">("protect");
+  const [cloudStoreStatus, setCloudStoreStatus] = useState<{
+    exists: boolean;
+    hasPassword: boolean;
+    code: string;
+    title?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!cfg || cfg.mode !== "supabase" || (cfg.networkCode || "").trim().length < 3) {
+      setCloudStoreStatus(null);
+      return;
+    }
+    let alive = true;
+    const t = setTimeout(() => {
+      void checkCloudNetworkStatus(cfg.networkCode).then((st) => {
+        if (alive && !st.error) setCloudStoreStatus(st);
+      });
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [cfg?.mode, cfg?.networkCode]);
 
   useEffect(() => {
     void consumeNetworkJoinUrlParams()
@@ -402,11 +427,23 @@ export function TarmoqAndUpdatesPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label className="text-xs">Tarmoq maxfiy kodi (Parol)</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs">Do'kon kodi (Tarmoq & Website kirish kodi)</Label>
+                {cfg.networkCode && (
+                  <button
+                    type="button"
+                    onClick={() => void copyText(cfg.networkCode, "Do'kon kodi")}
+                    className="text-[11px] text-sky-400 hover:underline font-mono"
+                  >
+                    Nusxalash
+                  </button>
+                )}
+              </div>
               <Input
                 value={cfg.networkCode}
-                onChange={(e) => setCfg({ ...cfg, networkCode: e.target.value })}
+                onChange={(e) => setCfg({ ...cfg, networkCode: e.target.value.toLowerCase().replace(/\s+/g, "-") })}
                 placeholder="savdopro-2026"
+                className="font-mono"
               />
             </div>
             <div className="flex items-end pb-1">
@@ -445,56 +482,129 @@ export function TarmoqAndUpdatesPage() {
           </div>
 
           {cfg.mode === "supabase" && (
-            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5 space-y-2.5">
-              <div className="text-xs font-semibold text-emerald-300">
-                Shaxsiy Do'kon Yaratish yoki Do'kon Parolini Himoyalash
+            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-emerald-300">
+                  Do'kon Veb-Paroli va Shaxsiy Do'kon (APK ↔ Website)
+                </div>
+                {cloudStoreStatus && (
+                  <Badge
+                    variant="outline"
+                    className={
+                      cloudStoreStatus.hasPassword
+                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[10px]"
+                        : "border-amber-500/40 bg-amber-500/15 text-amber-300 text-[10px]"
+                    }
+                  >
+                    {cloudStoreStatus.hasPassword
+                      ? `Himoyalangan (${cloudStoreStatus.code})`
+                      : cloudStoreStatus.exists
+                        ? `Parol qo'yilmagan (${cloudStoreStatus.code})`
+                        : `Yangi kod (${cloudStoreStatus.code})`}
+                  </Badge>
+                )}
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Begonalar do'koningizga kira olmasligi uchun o'z Do'kon kodingizni yarating yoki amaldagi kodingizga ({cfg.networkCode || "kiritilmagan"}) Veb/Admin parol o'rnating.
+                Shu yerda qo'yilgan <strong>Do'kon kodi</strong> va <strong>Parol</strong> bilan to'g'ridan-to'g'ri{" "}
+                <span className="font-mono text-sky-300">muzaffarzed.github.io/savdopro/</span> saytiga kirasiz.
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Input
-                  value={newStoreCode}
-                  onChange={(e) => setNewStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
-                  placeholder={`Do'kon kodi (${cfg.networkCode || "masalan: mening-dokonim"})`}
-                  className="h-8 text-xs font-mono"
-                />
-                <Input
-                  value={newStoreTitle}
-                  onChange={(e) => setNewStoreTitle(e.target.value)}
-                  placeholder="Do'kon nomi (ixtiyoriy)"
-                  className="h-8 text-xs"
-                />
-                <Input
-                  type="password"
-                  value={storeAdminPass}
-                  onChange={(e) => setStoreAdminPass(e.target.value)}
-                  placeholder="Yangi Shaxsiy / Admin parol *"
-                  className="h-8 text-xs"
-                />
-                <Input
-                  type="password"
-                  value={oldStorePass}
-                  onChange={(e) => setOldStorePass(e.target.value)}
-                  placeholder="Eski parol (o'zgartirish bo'lsa)"
-                  className="h-8 text-xs"
-                />
+
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted/40 p-1 border">
+                <button
+                  type="button"
+                  onClick={() => setStoreActionMode("protect")}
+                  className={cn(
+                    "py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors truncate",
+                    storeActionMode === "protect"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {cfg.networkCode ? `Joriy: ${cfg.networkCode}` : "Amaldagi do'kon paroli"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStoreActionMode("create")}
+                  className={cn(
+                    "py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors truncate",
+                    storeActionMode === "create"
+                      ? "bg-sky-600 text-white shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  + Yangi do'kon ochish
+                </button>
               </div>
-              <div className="flex flex-wrap gap-2">
+
+              {storeActionMode === "create" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Input
+                    value={newStoreCode}
+                    onChange={(e) => setNewStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+                    placeholder="Yangi do'kon kodi * (masalan: baraka-01)"
+                    className="h-8 text-xs font-mono"
+                  />
+                  <Input
+                    value={newStoreTitle}
+                    onChange={(e) => setNewStoreTitle(e.target.value)}
+                    placeholder="Do'kon nomi (masalan: Baraka Savdo)"
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    type="password"
+                    value={storeAdminPass}
+                    onChange={(e) => setStoreAdminPass(e.target.value)}
+                    placeholder="Yangi Shaxsiy / Admin parol * (4+ belgi)"
+                    className="h-8 text-xs sm:col-span-2"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Input
+                    type="password"
+                    value={storeAdminPass}
+                    onChange={(e) => setStoreAdminPass(e.target.value)}
+                    placeholder="Yangi Veb / Admin parol * (4+ belgi)"
+                    className={cn("h-8 text-xs", !cloudStoreStatus?.hasPassword && "sm:col-span-2")}
+                  />
+                  {cloudStoreStatus?.hasPassword && (
+                    <Input
+                      type="password"
+                      value={oldStorePass}
+                      onChange={(e) => setOldStorePass(e.target.value)}
+                      placeholder="Eski parol (almashtirish uchun) *"
+                      className="h-8 text-xs"
+                    />
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   disabled={storeBusy}
                   onClick={() => {
-                    const targetCode = (newStoreCode || cfg.networkCode).trim().toLowerCase();
-                    if (!targetCode || storeAdminPass.trim().length < 4) {
-                      toast.error("Do'kon kodi va kamida 4 belgili parol kiriting");
+                    const isCreate = storeActionMode === "create";
+                    const targetCode = (isCreate ? newStoreCode : cfg.networkCode).trim().toLowerCase().replace(/\s+/g, "-");
+                    if (targetCode.length < 3) {
+                      toast.error("Do'kon kodi kamida 3 ta belgidan iborat bo'lsin");
                       return;
                     }
+                    if (storeAdminPass.trim().length < 4) {
+                      toast.error("Parol kamida 4 ta belgidan iborat bo'lsin");
+                      return;
+                    }
+                    const rpcMode: "create" | "set_password" = isCreate
+                      ? "create"
+                      : cloudStoreStatus?.exists === false
+                        ? "create"
+                        : "set_password";
+
                     setStoreBusy(true);
                     void verifyOrCreateCloudNetwork({
                       networkCode: targetCode,
                       password: storeAdminPass,
-                      mode: newStoreCode.trim() && newStoreCode.trim() !== cfg.networkCode ? "create" : "set_password",
+                      mode: rpcMode,
                       title: newStoreTitle,
                       ownerName: cfg.workerName,
                       oldPassword: oldStorePass,
@@ -510,20 +620,56 @@ export function TarmoqAndUpdatesPage() {
                           }
                           return;
                         }
+                        const finalCode = res.code || targetCode;
                         await saveCfg(
-                          { enabled: true, mode: "supabase", networkCode: res.code || targetCode, workerRole: "boss" },
-                          `Do'kon (${res.code || targetCode}) parol bilan himoyalandi!`
+                          { enabled: true, mode: "supabase", networkCode: finalCode, workerRole: "boss" },
+                          `Do'kon (${finalCode}) parol bilan himoyalandi!`
                         );
+                        setCloudStoreStatus({
+                          exists: true,
+                          hasPassword: true,
+                          code: finalCode,
+                          title: res.title,
+                        });
                         setStoreAdminPass("");
                         setOldStorePass("");
                         setNewStoreCode("");
+                        setNewStoreTitle("");
+                        setStoreActionMode("protect");
+                        if (isCreate || rpcMode === "create") {
+                          const pushRes = await pushLocalChangesToNetwork({ forceAll: true, silent: true });
+                          if (pushRes.ok) {
+                            toast.success("Yangi do'kon bazasi saytga yuklandi!");
+                          }
+                        }
                       })
                       .finally(() => setStoreBusy(false));
                   }}
                 >
                   {storeBusy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Lock className="h-3.5 w-3.5 mr-1" />}
-                  {newStoreCode.trim() && newStoreCode.trim() !== cfg.networkCode ? "Yangi Do'kon Yaratish" : "Do'konga Veb-Parol Qo'yish"}
+                  {storeActionMode === "create"
+                    ? "Yangi Do'kon Yaratish va Yuklash"
+                    : cloudStoreStatus?.hasPassword
+                      ? "Veb-Parolni Yangilash"
+                      : "Do'konga Veb-Parol Qo'yish"}
                 </Button>
+
+                {cfg.networkCode && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5 text-xs border-sky-500/30 text-sky-300 hover:bg-sky-500/10"
+                    onClick={() =>
+                      void copyText(
+                        `https://muzaffarzed.github.io/savdopro/?store=${encodeURIComponent(cfg.networkCode)}`,
+                        "Saytga kirish havolasi"
+                      )
+                    }
+                  >
+                    <Globe className="h-3.5 w-3.5" /> Sayt kirish havolasi
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -648,10 +794,10 @@ export function TarmoqAndUpdatesPage() {
             <div>
               <h2 className="text-base font-semibold flex items-center gap-2 text-sky-400">
                 <Globe className="h-4 w-4" />
-                Rasmiy Veb-sayt va PIN-kod Himoyasi
+                Tez PIN-kod Qulfi (Ushbu Qurilma Uchun)
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Kompyuterdan{" "}
+                Rasmiy{" "}
                 <a
                   href="https://muzaffarzed.github.io/savdopro/"
                   target="_blank"
@@ -660,7 +806,7 @@ export function TarmoqAndUpdatesPage() {
                 >
                   muzaffarzed.github.io/savdopro/
                 </a>{" "}
-                orqali kirganda begona odamlar ko'ra olmasligi uchun PIN-kod o'rnating.
+                saytiga boshqa kompyuter/telefondan kirish paroli yuqoridagi «Do'kon Veb-Paroli» bo'limida o'rnatiladi. Bu yerdagi PIN-kod esa aynan shu qurilmada tezkor qulf qo'yish uchun xizmat qiladi.
               </p>
             </div>
             <Badge

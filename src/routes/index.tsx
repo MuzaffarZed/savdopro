@@ -15,5 +15,9 @@ function Index() {
       </div>
     );
   }
-  return <Navigate to="/pos" />;
+  const searchParams =
+    typeof window !== "undefined" && window.location.search
+      ? Object.fromEntries(new URLSearchParams(window.location.search).entries())
+      : undefined;
+  return <Navigate to="/pos" search={searchParams as never} replace />;
 }

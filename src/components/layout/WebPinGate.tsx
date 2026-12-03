@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Lock, ShieldCheck, Delete, Store, UserPlus, WifiOff, Loader2, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { getSyncNetworkConfig } from "@/lib/local-db";
 import {
   getWebPinConfig,
   signInWebsiteToStore,
@@ -25,12 +26,30 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const [storeCode, setStoreCode] = useState("");
+  const [storeCode, setStoreCode] = useState(() => {
+    if (typeof window === "undefined") return "";
+    const qs = new URLSearchParams(window.location.search);
+    return (qs.get("store") || qs.get("joinCode") || "").trim().toLowerCase().replace(/\s+/g, "-");
+  });
   const [password, setPassword] = useState("");
   const [storeTitle, setStoreTitle] = useState("");
   const [profileName, setProfileName] = useState("Muzaffar (Veb)");
   const [role, setRole] = useState<"boss" | "worker">("boss");
   const [rememberDevice, setRememberDevice] = useState(true);
+
+  useEffect(() => {
+    if (storeCode) return;
+    void getSyncNetworkConfig()
+      .then((cfg) => {
+        if (cfg.networkCode) {
+          setStoreCode(cfg.networkCode);
+        }
+        if (cfg.workerName && cfg.workerName !== "Foydalanuvchi") {
+          setProfileName(cfg.workerName);
+        }
+      })
+      .catch(() => null);
+  }, [storeCode]);
 
   const tryUnlockPin = async (candidate: string) => {
     if (candidate.length < 4 || busy) return;
@@ -214,15 +233,35 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
           </button>
         </div>
 
-        <div className="space-y-3">
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleStoreSubmit(view === "create" ? "create" : "login");
+          }}
+        >
           <div className="space-y-1">
             <Label className="text-xs">Do'kon kodi *</Label>
             <Input
               value={storeCode}
               onChange={(e) => setStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
-              placeholder="Masalan: mening-dokonim"
+              placeholder="Masalan: savdopro-2026 yoki mening-dokonim"
               className="font-mono"
             />
+            {view === "login" && storeCode !== "savdopro-2026" && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoreCode("savdopro-2026");
+                    setError("");
+                  }}
+                  className="text-[11px] rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 transition-colors font-mono"
+                >
+                  Asosiy kod: savdopro-2026
+                </button>
+              </div>
+            )}
           </div>
 
           {view === "create" && (
@@ -281,23 +320,25 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
             <span className="text-xs text-muted-foreground">Ushbu qurilmada eslab qolish</span>
             <Switch checked={rememberDevice} onCheckedChange={setRememberDevice} />
           </div>
-        </div>
 
-        {error && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-            {error}
-          </div>
-        )}
+          {error && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 space-y-1">
+              <div>{error}</div>
+              <div className="text-[11px] text-rose-200/75">
+                Eslatma: Ilovadan (APK) «Tarmoq & Yangilanish» bo'limida ko'rsatilgan Do'kon kodi va «Do'konga Veb-Parol Qo'yish» orqali o'rnatilgan parolni kiriting.
+              </div>
+            </div>
+          )}
 
-        <Button
-          type="button"
-          className="w-full gap-2"
-          disabled={busy}
-          onClick={() => void handleStoreSubmit(view === "create" ? "create" : "login")}
-        >
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-          {view === "create" ? "Yangi Do'kon Yaratish va Kirish" : "Do'konga Kirish"}
-        </Button>
+          <Button
+            type="submit"
+            className="w-full gap-2"
+            disabled={busy}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+            {view === "create" ? "Yangi Do'kon Yaratish va Kirish" : "Do'konga Kirish"}
+          </Button>
+        </form>
 
         <div className="pt-1 flex items-center justify-between border-t border-border/50">
           <button
