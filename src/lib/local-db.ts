@@ -2690,6 +2690,14 @@ export async function clearSyncedKeysMap(): Promise<void> {
   notifyChange("sync_meta");
 }
 
+export function buildProductSyncKey(p: LocalProduct): string {
+  return `prod:${p.id}:${p.name}:${p.sell_price}:${p.cost_price}:${p.sort_order ?? ""}:${p.pinned ? 1 : 0}:${p.in_chart ? 1 : 0}:${p.deleted_at || "a"}`;
+}
+
+export function buildCustomerSyncKey(c: LocalCustomer): string {
+  return `cust:${c.id}:${c.updated_at || c.created_at}:${c.name}:${c.phone || ""}:${c.latitude ?? ""}:${c.longitude ?? ""}:${c.image_url?.length ?? 0}:${c.pinned ? 1 : 0}:${c.deleted_at || "a"}`;
+}
+
 export async function getSyncOutboxPayload(includeAll = false): Promise<{
   config: SyncNetworkConfig;
   products: LocalProduct[];
@@ -2708,6 +2716,9 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
     db.getAll(STORES.payments) as Promise<LocalPayment[]>,
   ]);
 
+  const unsyncedProducts = productsAll.filter((p) => includeAll || !syncedMap[buildProductSyncKey(p)]);
+  const unsyncedCustomers = customersAll.filter((c) => includeAll || !syncedMap[buildCustomerSyncKey(c)]);
+
   const unsyncedSales = salesAll.filter((s) => {
     const k = `sale:${s.idempotency_key || s.id}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`;
     return includeAll || !syncedMap[k];
@@ -2725,11 +2736,10 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
     return includeAll || !syncedMap[k];
   });
 
-  // O'chirilgan (deleted_at) mahsulot va mijozlar ham backendga yuboriladi, toki backendda ham o'chsin
   return {
     config,
-    products: productsAll,
-    customers: customersAll,
+    products: unsyncedProducts,
+    customers: unsyncedCustomers,
     sales: unsyncedSales,
     payments: [...unsyncedPayments, ...saleLinkedPayments],
     pendingCount: unsyncedSales.length + unsyncedPayments.length,

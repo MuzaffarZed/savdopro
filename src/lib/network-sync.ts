@@ -11,6 +11,8 @@ import { roundMoney, roundQty } from "./accounting";
 import { localDateISO } from "./format";
 import {
   applySyncedCatalogFromServer,
+  buildCustomerSyncKey,
+  buildProductSyncKey,
   compareProductsOrder,
   getSyncNetworkConfig,
   getSyncOutboxPayload,
@@ -256,65 +258,97 @@ export async function pushLocalChangesToNetwork(options?: {
     };
 
     try {
-      let acceptedSales: string[] = [];
-      let acceptedPayments: string[] = [];
+      const CHUNK = 40;
+      let totalPushedSales = 0;
 
-      if (config.mode === "supabase") {
-        const { data, error } = await (supabase.rpc as unknown as (
-          fn: string,
-          args: Record<string, unknown>
-        ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
-          "sp_sync_push",
-          {
-            _network_code: config.networkCode,
-            _worker: workerMeta,
-            _products: products,
-            _customers: customers,
-            _sales: sales,
-            _payments: payments,
-          }
-        );
-        if (error) throw new Error(error.message);
-        acceptedSales = data?.acceptedSales ?? sales.map((s) => s.idempotency_key || s.id);
-        acceptedPayments = data?.acceptedPayments ?? payments.map((p) => p.idempotency_key || p.id);
-      } else {
-        const res = await fetchJsonWithTimeout(
-          `${config.serverUrl}/api/sync/push`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Network-Code": config.networkCode,
+      const sendBatch = async (
+        bProducts: LocalProduct[],
+        bCustomers: LocalCustomer[],
+        bSales: LocalSale[],
+        bPayments: LocalPayment[]
+      ) => {
+        let acceptedSales: string[] = [];
+        let acceptedPayments: string[] = [];
+
+        if (config.mode === "supabase") {
+          const { data, error } = await (supabase.rpc as unknown as (
+            fn: string,
+            args: Record<string, unknown>
+          ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
+            "sp_sync_push",
+            {
+              _network_code: config.networkCode,
+              _worker: workerMeta,
+              _products: bProducts,
+              _customers: bCustomers,
+              _sales: bSales,
+              _payments: bPayments,
+            }
+          );
+          if (error) throw new Error(error.message);
+          acceptedSales = data?.acceptedSales ?? bSales.map((s) => s.idempotency_key || s.id);
+          acceptedPayments = data?.acceptedPayments ?? bPayments.map((p) => p.idempotency_key || p.id);
+        } else {
+          const res = await fetchJsonWithTimeout(
+            `${config.serverUrl}/api/sync/push`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Network-Code": config.networkCode,
+              },
+              body: JSON.stringify({
+                networkCode: config.networkCode,
+                worker: workerMeta,
+                products: bProducts,
+                customers: bCustomers,
+                sales: bSales,
+                payments: bPayments,
+              }),
             },
-            body: JSON.stringify({
-              networkCode: config.networkCode,
-              worker: workerMeta,
-              products,
-              customers,
-              sales,
-              payments,
-            }),
-          },
-          15000
-        );
-        acceptedSales = Array.isArray(res.acceptedSales) ? res.acceptedSales : [];
-        acceptedPayments = Array.isArray(res.acceptedPayments) ? res.acceptedPayments : [];
-      }
+            15000
+          );
+          acceptedSales = Array.isArray(res.acceptedSales) ? res.acceptedSales : [];
+          acceptedPayments = Array.isArray(res.acceptedPayments) ? res.acceptedPayments : [];
+        }
 
-      const keysToMark: string[] = [];
-      for (const s of sales) {
-        const key = s.idempotency_key || s.id;
-        if (acceptedSales.includes(key) || acceptedSales.length === sales.length) {
-          keysToMark.push(`sale:${key}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`);
+        const keysToMark: string[] = [];
+        for (const p of bProducts) keysToMark.push(buildProductSyncKey(p));
+        for (const c of bCustomers) keysToMark.push(buildCustomerSyncKey(c));
+        for (const s of bSales) {
+          const key = s.idempotency_key || s.id;
+          if (acceptedSales.includes(key) || acceptedSales.length === bSales.length) {
+            keysToMark.push(`sale:${key}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`);
+            totalPushedSales += 1;
+          }
+        }
+        for (const p of bPayments) {
+          const key = p.idempotency_key || p.id;
+          if (acceptedPayments.includes(key) || acceptedPayments.length === bPayments.length) {
+            keysToMark.push(`pay:${key}:${p.amount}:${p.method}:${p.deleted_at || "a"}`);
+          }
+        }
+        await markSyncKeysDone(keysToMark);
+      };
+
+      const maxSteps = Math.max(
+        1,
+        Math.ceil(products.length / CHUNK),
+        Math.ceil(customers.length / CHUNK),
+        Math.ceil(sales.length / CHUNK),
+        Math.ceil(payments.length / CHUNK)
+      );
+
+      for (let i = 0; i < maxSteps; i++) {
+        const bp = products.slice(i * CHUNK, (i + 1) * CHUNK);
+        const bc = customers.slice(i * CHUNK, (i + 1) * CHUNK);
+        const bs = sales.slice(i * CHUNK, (i + 1) * CHUNK);
+        const bpay = payments.slice(i * CHUNK, (i + 1) * CHUNK);
+        // On first step always send heartbeat even if all arrays empty
+        if (i === 0 || bp.length > 0 || bc.length > 0 || bs.length > 0 || bpay.length > 0) {
+          await sendBatch(bp, bc, bs, bpay);
         }
       }
-      for (const p of payments) {
-        const key = p.idempotency_key || p.id;
-        if (acceptedPayments.includes(key) || acceptedPayments.length === payments.length) {
-          keysToMark.push(`pay:${key}:${p.amount}:${p.method}:${p.deleted_at || "a"}`);
-        }
-      }
-      await markSyncKeysDone(keysToMark);
 
       const now = new Date().toISOString();
       await saveSyncNetworkConfig({ lastPushAt: now, lastSyncError: null });
@@ -328,9 +362,9 @@ export async function pushLocalChangesToNetwork(options?: {
       });
       return {
         ok: true,
-        pushedSales: sales.length,
+        pushedSales: totalPushedSales,
         pushedPayments: payments.filter((p) => !p.sale_id).length,
-        message: `${sales.length} ta sotuv va katalog sinxronlandi.`,
+        message: `${totalPushedSales} ta sotuv va katalog sinxronlandi.`,
       };
     } catch (e) {
       const msg = (e as Error).message || "Sinxronlashda xato";

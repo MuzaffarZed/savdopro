@@ -39,7 +39,7 @@ import { compareProductsOrder } from "@/lib/local-db";
 import { fetchNetworkOverview, pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { cn } from "@/lib/utils";
-import syncMigrationSql from "../../../supabase/migrations/20261128190000_savdopro_network_sync.sql?raw";
+import syncMigrationSql from "../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw";
 
 export const Route = createFileRoute("/_app/boss")({
   component: BossMonitorPage,

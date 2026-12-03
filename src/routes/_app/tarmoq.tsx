@@ -17,6 +17,7 @@ import {
   Wifi,
   Lock,
   Globe,
+  LogOut,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -26,10 +27,12 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { fmtDate } from "@/lib/format";
+import { isAndroidNativeApp } from "@/lib/native-bridge";
 import {
   disableWebPinLock,
   enableWebPinLock,
   getWebPinConfig,
+  signOutWebsiteStore,
   type WebPinConfig,
 } from "@/lib/web-lock";
 import {
@@ -616,7 +619,7 @@ export function TarmoqAndUpdatesPage() {
             </p>
             <p className="text-muted-foreground">
               2) <strong>Supabase 24/7 Bulut:</strong> Agar kompyuter o'chib yursa ham ishlashi uchun Supabase SQL Editor ga{" "}
-              <code className="text-foreground">20261128190000_savdopro_network_sync.sql</code> skriptini 1 marta joylang.
+              <code className="text-foreground">20261203030000_savdopro_complete_cloud_setup.sql</code> skriptini 1 marta joylang.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -725,6 +728,19 @@ export function TarmoqAndUpdatesPage() {
                 }}
               >
                 PIN himoyani o'chirish
+              </Button>
+            )}
+            {!isAndroidNativeApp() && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5"
+                onClick={() => {
+                  signOutWebsiteStore();
+                  toast.info("Do'kon hisobidan chiqildi");
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" /> Chiqish / Boshqa do'konga kirish
               </Button>
             )}
           </div>
