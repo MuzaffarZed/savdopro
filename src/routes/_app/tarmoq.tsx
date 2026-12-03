@@ -61,7 +61,7 @@ export const Route = createFileRoute("/_app/tarmoq")({
 });
 
 const SUPABASE_SQL_SNIPPET = completeCloudSql;
-const SUPABASE_SQL_EDITOR_URL = "https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new";
+const SUPABASE_SQL_EDITOR_URL = "https://supabase.com/dashboard/project/sfxmpcdoqhqewjxprjxb/sql/new";
 
 export function TarmoqAndUpdatesPage() {
   const [cfg, setCfg] = useState<SyncNetworkConfig | null>(null);

@@ -2013,7 +2013,7 @@ function getSupabaseFunctionsBaseUrl(): string {
   const base =
     (typeof import.meta !== "undefined" &&
       (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPABASE_URL) ||
-    "https://giqmhpoinnnkfrbqrlid.supabase.co";
+    "https://sfxmpcdoqhqewjxprjxb.supabase.co";
   return `${base.replace(/\/$/, "")}/functions/v1`;
 }
 

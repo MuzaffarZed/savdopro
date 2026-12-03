@@ -367,7 +367,7 @@ export function BossMonitorPage() {
                   1. SQL kodini nusxalash
                 </Button>
                 <a
-                  href="https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new"
+                  href="https://supabase.com/dashboard/project/sfxmpcdoqhqewjxprjxb/sql/new"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center h-8 px-3 rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-400 text-xs font-medium hover:bg-sky-500/20"

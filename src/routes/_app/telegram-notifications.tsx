@@ -872,7 +872,7 @@ function TelegramNotificationsPage() {
                 <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-200 space-y-1.5">
                   <div>{cloudDeployError}</div>
                   <div className="font-mono text-[10px] text-amber-100/90 break-all">
-                    npx supabase login && npx supabase functions deploy telegram-bot --no-verify-jwt --project-ref giqmhpoinnnkfrbqrlid
+                    npx supabase login && npx supabase functions deploy telegram-bot --no-verify-jwt --project-ref sfxmpcdoqhqewjxprjxb
                   </div>
                 </div>
               )}

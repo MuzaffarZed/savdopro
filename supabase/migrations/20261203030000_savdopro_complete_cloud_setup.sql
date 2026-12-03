@@ -1,6 +1,6 @@
 -- ==============================================================================
 -- SavdoPro TO'LIQ BULUT O'RNATISH SKRIPTI (Barcha jadvallar + RPC + Telegram + Media/GPS)
--- Supabase SQL Editor (https://supabase.com/dashboard/project/giqmhpoinnnkfrbqrlid/sql/new)
+-- Supabase SQL Editor (https://supabase.com/dashboard/project/sfxmpcdoqhqewjxprjxb/sql/new)
 -- ga 1 MARTA tashlab RUN bosing — shundan so'ng telefoningizdagi barcha navbatlar,
 -- rasm/GPS va veb-kirish paroli darhol ishga tushadi!
 -- Dasturchi: MuzaffarZed
