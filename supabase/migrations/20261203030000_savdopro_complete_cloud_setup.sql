@@ -287,14 +287,16 @@ BEGIN
 END;
 $$;
 
--- Sotuv, to'lov, tovar va mijoz (rasm + GPS bilan) yuborish RPC
+-- Sotuv, to'lov, tovar va mijoz (rasm + GPS bilan) yuborish RPC (Kanal paroli tekshiruvi bilan)
+DROP FUNCTION IF EXISTS public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB);
 CREATE OR REPLACE FUNCTION public.sp_sync_push(
   _network_code TEXT,
   _worker JSONB,
   _products JSONB DEFAULT '[]'::jsonb,
   _customers JSONB DEFAULT '[]'::jsonb,
   _sales JSONB DEFAULT '[]'::jsonb,
-  _payments JSONB DEFAULT '[]'::jsonb
+  _payments JSONB DEFAULT '[]'::jsonb,
+  _password_hash TEXT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -302,15 +304,24 @@ SECURITY DEFINER
 SET search_path TO 'public'
 AS $$
 DECLARE
+  v_code TEXT := lower(trim(COALESCE(_network_code, '')));
+  v_pin_hash TEXT;
   v_worker_id TEXT;
   v_worker_name TEXT;
   v_item JSONB;
   v_accepted_sales JSONB := '[]'::jsonb;
   v_accepted_payments JSONB := '[]'::jsonb;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.sp_networks WHERE code = _network_code) THEN
-    RAISE EXCEPTION 'Tarmoq kodi noto''g''ri yoki mavjud emas';
+  SELECT admin_pin_hash INTO v_pin_hash FROM public.sp_networks WHERE lower(code) = v_code LIMIT 1;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Ratsiya kanali (%) topilmadi', v_code;
   END IF;
+  IF v_pin_hash IS NOT NULL AND v_pin_hash <> '' THEN
+    IF COALESCE(trim(_password_hash), '') <> v_pin_hash THEN
+      RAISE EXCEPTION 'Kanal paroli talab qilinadi yoki noto''g''ri! Tarmoq bo''limidan kanal parolini kiriting.';
+    END IF;
+  END IF;
+  _network_code := v_code;
 
   v_worker_id := COALESCE(_worker->>'workerId', 'local-owner');
   v_worker_name := COALESCE(NULLIF(_worker->>'workerName', ''), 'Ishchi');
@@ -491,27 +502,40 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.sp_sync_overview(_network_code TEXT)
+DROP FUNCTION IF EXISTS public.sp_sync_overview(TEXT);
+CREATE OR REPLACE FUNCTION public.sp_sync_overview(
+  _network_code TEXT,
+  _password_hash TEXT DEFAULT NULL
+)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path TO 'public'
 AS $$
+DECLARE
+  v_code TEXT := lower(trim(COALESCE(_network_code, '')));
+  v_pin_hash TEXT;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.sp_networks WHERE code = _network_code) THEN
-    RAISE EXCEPTION 'Tarmoq kodi topilmadi';
+  SELECT admin_pin_hash INTO v_pin_hash FROM public.sp_networks WHERE lower(code) = v_code LIMIT 1;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Ratsiya kanali (%) topilmadi', v_code;
+  END IF;
+  IF v_pin_hash IS NOT NULL AND v_pin_hash <> '' THEN
+    IF COALESCE(trim(_password_hash), '') <> v_pin_hash THEN
+      RAISE EXCEPTION 'Kanal paroli talab qilinadi yoki noto''g''ri!';
+    END IF;
   END IF;
 
   RETURN jsonb_build_object(
     'ok', true,
     'serverTime', now(),
-    'workers', COALESCE((SELECT jsonb_agg(row_to_json(w)) FROM public.sp_sync_workers w WHERE w.network_code = _network_code), '[]'::jsonb),
-    'products', COALESCE((SELECT jsonb_agg(row_to_json(p)) FROM public.sp_sync_products p WHERE p.network_code = _network_code AND p.deleted_at IS NULL), '[]'::jsonb),
-    'customers', COALESCE((SELECT jsonb_agg(row_to_json(c)) FROM public.sp_sync_customers c WHERE c.network_code = _network_code AND c.deleted_at IS NULL), '[]'::jsonb),
-    'deletedProductIds', COALESCE((SELECT jsonb_agg(p.id) FROM public.sp_sync_products p WHERE p.network_code = _network_code AND p.deleted_at IS NOT NULL), '[]'::jsonb),
-    'deletedCustomerIds', COALESCE((SELECT jsonb_agg(c.id) FROM public.sp_sync_customers c WHERE c.network_code = _network_code AND c.deleted_at IS NOT NULL), '[]'::jsonb),
-    'sales', COALESCE((SELECT jsonb_agg(row_to_json(s) ORDER BY s.created_at DESC) FROM public.sp_sync_sales s WHERE s.network_code = _network_code AND s.status <> 'rolled_back'), '[]'::jsonb),
-    'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = _network_code AND pay.deleted_at IS NULL), '[]'::jsonb)
+    'workers', COALESCE((SELECT jsonb_agg(row_to_json(w)) FROM public.sp_sync_workers w WHERE w.network_code = v_code), '[]'::jsonb),
+    'products', COALESCE((SELECT jsonb_agg(row_to_json(p)) FROM public.sp_sync_products p WHERE p.network_code = v_code AND p.deleted_at IS NULL), '[]'::jsonb),
+    'customers', COALESCE((SELECT jsonb_agg(row_to_json(c)) FROM public.sp_sync_customers c WHERE c.network_code = v_code AND c.deleted_at IS NULL), '[]'::jsonb),
+    'deletedProductIds', COALESCE((SELECT jsonb_agg(p.id) FROM public.sp_sync_products p WHERE p.network_code = v_code AND p.deleted_at IS NOT NULL), '[]'::jsonb),
+    'deletedCustomerIds', COALESCE((SELECT jsonb_agg(c.id) FROM public.sp_sync_customers c WHERE c.network_code = v_code AND c.deleted_at IS NOT NULL), '[]'::jsonb),
+    'sales', COALESCE((SELECT jsonb_agg(row_to_json(s) ORDER BY s.created_at DESC) FROM public.sp_sync_sales s WHERE s.network_code = v_code AND s.status <> 'rolled_back'), '[]'::jsonb),
+    'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = v_code AND pay.deleted_at IS NULL), '[]'::jsonb)
   );
 END;
 $$;
@@ -668,8 +692,8 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.sp_network_register_or_verify(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sp_sync_overview(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sp_sync_overview(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_sync_state(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_save_pending_token(TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_pull_links(TEXT) TO anon, authenticated;

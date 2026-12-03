@@ -161,12 +161,23 @@ export async function testNetworkServerConnection(cfg?: SyncNetworkConfig): Prom
   }
 
   if (config.mode === "supabase") {
-    const { data, error } = await (supabase.rpc as unknown as (
+    let { data, error } = await (supabase.rpc as unknown as (
       fn: string,
       args: Record<string, unknown>
     ) => Promise<{ data: unknown; error: { message: string } | null }>)("sp_sync_overview", {
       _network_code: config.networkCode,
+      _password_hash: config.channelPasswordHash ?? null,
     });
+    if (error && (error.message || "").includes("Could not find the function") && !config.channelPasswordHash) {
+      const retry = await (supabase.rpc as unknown as (
+        fn: string,
+        args: Record<string, unknown>
+      ) => Promise<{ data: unknown; error: { message: string } | null }>)("sp_sync_overview", {
+        _network_code: config.networkCode,
+      });
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) {
       const m = error.message || "";
       if (m.includes("Could not find the function") || m.includes("does not exist")) {
@@ -271,7 +282,7 @@ export async function pushLocalChangesToNetwork(options?: {
         let acceptedPayments: string[] = [];
 
         if (config.mode === "supabase") {
-          const { data, error } = await (supabase.rpc as unknown as (
+          let { data, error } = await (supabase.rpc as unknown as (
             fn: string,
             args: Record<string, unknown>
           ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
@@ -283,8 +294,27 @@ export async function pushLocalChangesToNetwork(options?: {
               _customers: bCustomers,
               _sales: bSales,
               _payments: bPayments,
+              _password_hash: config.channelPasswordHash ?? null,
             }
           );
+          if (error && (error.message || "").includes("Could not find the function") && !config.channelPasswordHash) {
+            const retry = await (supabase.rpc as unknown as (
+              fn: string,
+              args: Record<string, unknown>
+            ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
+              "sp_sync_push",
+              {
+                _network_code: config.networkCode,
+                _worker: workerMeta,
+                _products: bProducts,
+                _customers: bCustomers,
+                _sales: bSales,
+                _payments: bPayments,
+              }
+            );
+            data = retry.data;
+            error = retry.error;
+          }
           if (error) throw new Error(error.message);
           acceptedSales = data?.acceptedSales ?? bSales.map((s) => s.idempotency_key || s.id);
           acceptedPayments = data?.acceptedPayments ?? bPayments.map((p) => p.idempotency_key || p.id);
@@ -453,6 +483,8 @@ export async function pullCatalogFromNetwork(opts?: { skipPush?: boolean }): Pro
     deletedProductIds,
     deletedCustomerIds,
     syncCustomerBalances: true,
+    onlyWorkerId: cfg.workerRole === "boss" ? null : cfg.workerId,
+    onlyDeviceId: cfg.workerRole === "boss" ? null : cfg.deviceId,
   });
   await saveSyncNetworkConfig({ lastPullAt: new Date().toISOString(), lastSyncError: null });
   return merged;
@@ -473,23 +505,34 @@ function buildOverviewFromRecords(params: {
   const filterDate = params.date;
   const custNameMap = new Map(params.rawCustomers.map((c) => [c.id, c.name]));
 
+  const activeWorkerNameMap = new Map<string, string>();
+  for (const rw of params.rawWorkers) {
+    if (rw.workerId && rw.workerName) activeWorkerNameMap.set(rw.workerId, rw.workerName);
+  }
+
   const completedSales = params.rawSales
     .filter((s) => s.status !== "rolled_back")
-    .map((s) => ({
-      ...s,
-      worker_id: s.worker_id || s.created_by || "local-owner",
-      worker_name: (s as { worker_name?: string | null }).worker_name || s.cashier_name || "Ishchi",
-      customer_name: (s.customer_id ? custNameMap.get(s.customer_id) : null) || s.customer_name || "Mijoz",
-    }))
+    .map((s) => {
+      const wId = s.worker_id || s.created_by || "local-owner";
+      return {
+        ...s,
+        worker_id: wId,
+        worker_name: activeWorkerNameMap.get(wId) || (s as { worker_name?: string | null }).worker_name || s.cashier_name || "Ishchi",
+        customer_name: (s.customer_id ? custNameMap.get(s.customer_id) : null) || s.customer_name || "Mijoz",
+      };
+    })
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 
   const normalizedPayments = params.rawPayments
-    .map((p) => ({
-      ...p,
-      worker_id: p.worker_id || p.created_by || "local-owner",
-      worker_name: p.worker_name || "Ishchi",
-      customer_name: (p.customer_id ? custNameMap.get(p.customer_id) : null) || p.customer_name || "Mijoz",
-    }))
+    .map((p) => {
+      const wId = p.worker_id || p.created_by || "local-owner";
+      return {
+        ...p,
+        worker_id: wId,
+        worker_name: activeWorkerNameMap.get(wId) || p.worker_name || "Ishchi",
+        customer_name: (p.customer_id ? custNameMap.get(p.customer_id) : null) || p.customer_name || "Mijoz",
+      };
+    })
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 
   const sameLocalDay = (iso: string) => localDateISO(iso) === filterDate;
@@ -826,7 +869,7 @@ export async function fetchNetworkOverview(opts: {
 
   if (cfg.enabled && online && opts.preferServer !== false) {
     if (cfg.mode === "supabase") {
-      const { data, error } = await (supabase.rpc as unknown as (
+      let { data, error } = await (supabase.rpc as unknown as (
         fn: string,
         args: Record<string, unknown>
       ) => Promise<{
@@ -841,7 +884,30 @@ export async function fetchNetworkOverview(opts: {
           deletedCustomerIds?: string[];
         } | null;
         error: { message: string } | null;
-      }>)("sp_sync_overview", { _network_code: cfg.networkCode });
+      }>)("sp_sync_overview", {
+        _network_code: cfg.networkCode,
+        _password_hash: cfg.channelPasswordHash ?? null,
+      });
+      if (error && (error.message || "").includes("Could not find the function") && !cfg.channelPasswordHash) {
+        const retry = await (supabase.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>
+        ) => Promise<{
+          data: {
+            serverTime?: string;
+            workers?: Array<Partial<NetworkWorkerSummary>>;
+            products?: LocalProduct[];
+            customers?: LocalCustomer[];
+            sales?: LocalSale[];
+            payments?: LocalPayment[];
+            deletedProductIds?: string[];
+            deletedCustomerIds?: string[];
+          } | null;
+          error: { message: string } | null;
+        }>)("sp_sync_overview", { _network_code: cfg.networkCode });
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) throw new Error(error.message);
       const ov = buildOverviewFromRecords({
         source: "supabase",

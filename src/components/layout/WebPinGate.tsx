@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from "react";
-import { Lock, ShieldCheck, Delete, Store, UserPlus, WifiOff, Loader2, LogOut } from "lucide-react";
+import { Lock, ShieldCheck, Delete, Radio, UserPlus, WifiOff, Loader2, LogOut, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { getSyncNetworkConfig } from "@/lib/local-db";
 import {
+  generateEasyChannelCode,
+  getSavedWalkieChannels,
   getWebPinConfig,
   signInWebsiteToStore,
   signOutWebsiteStore,
   verifyAndUnlockWebPin,
+  type SavedWalkieChannel,
 } from "@/lib/web-lock";
 import { toast } from "sonner";
 
@@ -26,10 +29,11 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [savedChannels] = useState<SavedWalkieChannel[]>(() => getSavedWalkieChannels());
   const [storeCode, setStoreCode] = useState(() => {
     if (typeof window === "undefined") return "";
     const qs = new URLSearchParams(window.location.search);
-    return (qs.get("store") || qs.get("joinCode") || "").trim().toLowerCase().replace(/\s+/g, "-");
+    return (qs.get("store") || qs.get("kanal") || qs.get("joinCode") || "").trim().toLowerCase().replace(/\s+/g, "-");
   });
   const [password, setPassword] = useState("");
   const [storeTitle, setStoreTitle] = useState("");
@@ -198,11 +202,11 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
       <div className="w-full max-w-md rounded-2xl border border-border/80 bg-card p-6 shadow-2xl space-y-4 my-auto">
         <div className="text-center space-y-1.5">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
-            <Store className="h-6 w-6" />
+            <Radio className="h-6 w-6" />
           </div>
-          <h2 className="text-lg font-bold text-foreground">SavdoPro — Shaxsiy Do'kon Kirishi</h2>
+          <h2 className="text-lg font-bold text-foreground">SavdoPro — Ratsiya Kanal Kirishi</h2>
           <p className="text-xs text-muted-foreground">
-            Har bir do'konning ma'lumotlari alohida himoyalangan. O'z do'kon kodingiz va parolingizni kiriting.
+            Har bir do'kon alohida parollangan kanalda ishlaydi. O'z kanalingizni tanlang yoki yangi kanal oching.
           </p>
         </div>
 
@@ -217,19 +221,22 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
               view === "login" ? "bg-sky-500 text-white shadow-sm" : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <ShieldCheck className="h-3.5 w-3.5" /> Do'konga kirish
+            <Radio className="h-3.5 w-3.5" /> Kanalga kirish
           </button>
           <button
             type="button"
             onClick={() => {
               setView("create");
+              if (!storeCode || storeCode === "savdopro-2026") {
+                setStoreCode(generateEasyChannelCode());
+              }
               setError("");
             }}
             className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
               view === "create" ? "bg-emerald-600 text-white shadow-sm" : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <UserPlus className="h-3.5 w-3.5" /> Yangi do'kon ochish
+            <UserPlus className="h-3.5 w-3.5" /> Yangi kanal ochish
           </button>
         </div>
 
@@ -240,26 +247,57 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
             void handleStoreSubmit(view === "create" ? "create" : "login");
           }}
         >
-          <div className="space-y-1">
-            <Label className="text-xs">Do'kon kodi *</Label>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs">Ratsiya kanal kodi *</Label>
+              {view === "create" && (
+                <button
+                  type="button"
+                  onClick={() => setStoreCode(generateEasyChannelCode())}
+                  className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
+                >
+                  <Sparkles className="h-3 w-3" /> Tayyor kod berish
+                </button>
+              )}
+            </div>
             <Input
               value={storeCode}
               onChange={(e) => setStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
-              placeholder="Masalan: savdopro-2026 yoki mening-dokonim"
+              placeholder="Masalan: savdopro-2026 yoki kanal-4829"
               className="font-mono"
             />
-            {view === "login" && storeCode !== "savdopro-2026" && (
+            {view === "login" && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStoreCode("savdopro-2026");
-                    setError("");
-                  }}
-                  className="text-[11px] rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 transition-colors font-mono"
-                >
-                  Asosiy kod: savdopro-2026
-                </button>
+                {savedChannels.map((ch) => (
+                  <button
+                    key={ch.code}
+                    type="button"
+                    onClick={() => {
+                      setStoreCode(ch.code);
+                      if (ch.workerName) setProfileName(ch.workerName);
+                      setError("");
+                    }}
+                    className={`text-[11px] rounded-md border px-2 py-0.5 font-mono transition-colors ${
+                      storeCode === ch.code
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    📻 {ch.code}
+                  </button>
+                ))}
+                {!savedChannels.some((c) => c.code === "savdopro-2026") && storeCode !== "savdopro-2026" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreCode("savdopro-2026");
+                      setError("");
+                    }}
+                    className="text-[11px] rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 transition-colors font-mono"
+                  >
+                    Asosiy: savdopro-2026
+                  </button>
+                )}
               </div>
             )}
           </div>

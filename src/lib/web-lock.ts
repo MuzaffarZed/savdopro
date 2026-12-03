@@ -7,12 +7,74 @@
  */
 import { isAndroidNativeApp } from "./native-bridge";
 import { saveSyncNetworkConfig } from "./local-db";
-import { pullCatalogFromNetwork, verifyOrCreateCloudNetwork } from "./network-sync";
+import { hashStoreSecret, pullCatalogFromNetwork, verifyOrCreateCloudNetwork } from "./network-sync";
 
 const WEB_PIN_CONFIG_KEY = "savdopro_web_pin_cfg_v1";
 const WEB_PIN_SESSION_KEY = "savdopro_web_pin_unlocked_v1";
 const WEB_STORE_SESSION_KEY = "savdopro_web_store_unlocked_v1";
 const WEB_STORE_SAVED_KEY = "savdopro_web_store_remembered_v1";
+const SAVED_CHANNELS_KEY = "savdopro_saved_channels_v1";
+
+export interface SavedWalkieChannel {
+  code: string;
+  title?: string;
+  workerName?: string;
+  workerRole?: "boss" | "worker";
+  passwordHash?: string | null;
+  lastUsedAt: string;
+}
+
+export function generateEasyChannelCode(): string {
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `kanal-${num}`;
+}
+
+export function getSavedWalkieChannels(): SavedWalkieChannel[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(SAVED_CHANNELS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as SavedWalkieChannel[];
+    return Array.isArray(arr) ? arr.filter((c) => c?.code) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveWalkieChannelPreset(entry: Omit<SavedWalkieChannel, "lastUsedAt">): SavedWalkieChannel[] {
+  if (typeof window === "undefined") return [];
+  const code = entry.code.trim().toLowerCase().replace(/\s+/g, "-");
+  if (!code) return getSavedWalkieChannels();
+  const prev = getSavedWalkieChannels();
+  const existing = prev.find((c) => c.code === code);
+  const merged: SavedWalkieChannel = {
+    code,
+    title: entry.title || existing?.title,
+    workerName: entry.workerName || existing?.workerName,
+    workerRole: entry.workerRole || existing?.workerRole,
+    passwordHash: entry.passwordHash !== undefined ? entry.passwordHash : existing?.passwordHash ?? null,
+    lastUsedAt: new Date().toISOString(),
+  };
+  const next = [merged, ...prev.filter((c) => c.code !== code)].slice(0, 8);
+  try {
+    localStorage.setItem(SAVED_CHANNELS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function removeWalkieChannelPreset(code: string): SavedWalkieChannel[] {
+  if (typeof window === "undefined") return [];
+  const clean = code.trim().toLowerCase();
+  const next = getSavedWalkieChannels().filter((c) => c.code !== clean);
+  try {
+    localStorage.setItem(SAVED_CHANNELS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
 
 export interface WebPinConfig {
   enabled: boolean;
@@ -153,29 +215,40 @@ export async function signInWebsiteToStore(params: {
     return { ok: false, message: "Parol kamida 4 ta belgidan iborat bo'lsin" };
   }
 
+  const secretHash = await hashStoreSecret(password);
+
   if (params.mode === "create") {
     const res = await verifyOrCreateCloudNetwork({
       networkCode: code,
       password,
       mode: "create",
-      title: params.storeTitle?.trim() || `${cleanName} do'koni`,
+      title: params.storeTitle?.trim() || `${cleanName} kanali`,
       ownerName: cleanName,
     });
     if (!res.ok) {
-      return { ok: false, message: res.error || "Yangi do'kon yaratib bo'lmadi" };
+      return { ok: false, message: res.error || "Yangi kanal yaratib bo'lmadi" };
     }
+    const finalCode = res.code || code;
     await saveSyncNetworkConfig({
       enabled: true,
       mode: "supabase",
-      networkCode: res.code || code,
+      networkCode: finalCode,
+      channelPasswordHash: secretHash,
       workerName: cleanName,
       workerRole: "boss",
+    });
+    saveWalkieChannelPreset({
+      code: finalCode,
+      title: res.title || params.storeTitle?.trim() || finalCode,
+      workerName: cleanName,
+      workerRole: "boss",
+      passwordHash: secretHash,
     });
     sessionStorage.setItem(WEB_STORE_SESSION_KEY, "1");
     if (params.rememberDevice) localStorage.setItem(WEB_STORE_SAVED_KEY, "1");
     else localStorage.removeItem(WEB_STORE_SAVED_KEY);
     window.dispatchEvent(new CustomEvent("savdopro:web-pin-changed"));
-    return { ok: true, message: `Yangi shaxsiy do'kon (${code}) yaratildi!` };
+    return { ok: true, message: `Yangi ratsiya kanali (${finalCode}) ochildi!` };
   }
 
   // mode === "login"
@@ -188,10 +261,10 @@ export async function signInWebsiteToStore(params: {
     return { ok: false, message: check.error };
   }
   if (!check.exists) {
-    return { ok: false, message: `"${code}" nomli do'kon topilmadi. Agar yangi do'kon ochmoqchi bo'lsangiz "Yangi Do'kon" bo'limiga o'ting.` };
+    return { ok: false, message: `"${code}" kanali topilmadi. Yangi ochish uchun "Yangi Kanal" bo'limiga o'ting.` };
   }
   if (check.hasPassword === false) {
-    // Do'konda hali veb-parol qo'yilmagan -> birinchi kirgan boshliq kiritgan parolni darhol o'rnatamiz!
+    // Kanalga hali parol qo'yilmagan -> birinchi kirgan boshliq kiritgan parol bilan qulflaymiz!
     const setRes = await verifyOrCreateCloudNetwork({
       networkCode: code,
       password,
@@ -202,15 +275,24 @@ export async function signInWebsiteToStore(params: {
       return { ok: false, message: setRes.error || "Parol o'rnatib bo'lmadi" };
     }
   } else if (!check.ok) {
-    return { ok: false, message: "Do'kon paroli noto'g'ri!" };
+    return { ok: false, message: "Kanal paroli noto'g'ri!" };
   }
 
+  const finalCode = check.code || code;
   await saveSyncNetworkConfig({
     enabled: true,
     mode: "supabase",
-    networkCode: check.code || code,
+    networkCode: finalCode,
+    channelPasswordHash: secretHash,
     workerName: cleanName,
     workerRole: params.role || "boss",
+  });
+  saveWalkieChannelPreset({
+    code: finalCode,
+    title: check.title || finalCode,
+    workerName: cleanName,
+    workerRole: params.role || "boss",
+    passwordHash: secretHash,
   });
   sessionStorage.setItem(WEB_STORE_SESSION_KEY, "1");
   sessionStorage.setItem(WEB_PIN_SESSION_KEY, "1");
@@ -219,7 +301,7 @@ export async function signInWebsiteToStore(params: {
 
   await pullCatalogFromNetwork({ skipPush: true }).catch(() => null);
   window.dispatchEvent(new CustomEvent("savdopro:web-pin-changed"));
-  return { ok: true, message: `"${check.title || code}" do'koniga muvaffaqiyatli kirdingiz!` };
+  return { ok: true, message: `"${check.title || finalCode}" kanaliga muvaffaqiyatli kirdingiz!` };
 }
 
 export function lockWebPinSession(): void {

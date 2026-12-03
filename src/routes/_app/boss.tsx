@@ -94,6 +94,20 @@ export function BossMonitorPage() {
   const customers = data?.customers ?? [];
   const products = data?.products ?? [];
 
+  const duplicateWorkerNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of workers) {
+      const k = w.workerName.trim().toLowerCase();
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return new Set(Array.from(counts.entries()).filter(([, c]) => c > 1).map(([k]) => k));
+  }, [workers]);
+
+  const formatWorkerTag = (wId: string, wName: string) => {
+    const shortId = wId === "local-owner" ? "eski" : wId.slice(-4);
+    return duplicateWorkerNames.has(wName.trim().toLowerCase()) ? `${wName} (#${shortId})` : wName;
+  };
+
   const selectedWorker = useMemo(
     () => (selectedWorkerId === "all" ? null : workers.find((w) => w.workerId === selectedWorkerId) ?? null),
     [workers, selectedWorkerId]
@@ -424,15 +438,23 @@ export function BossMonitorPage() {
 
         {/* WORKER SELECTOR STRIP — HAR BIR ISHCHI ALOHIDA BO'LIM */}
         <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold tracking-tight flex items-center gap-2">
               <Users className="h-4 w-4 text-primary" />
               Ishchilar bo'limlari ({workers.length} ta qurilma/xodim)
             </h2>
             <Link to="/tarmoq" className="text-xs text-primary hover:underline flex items-center gap-1">
-              Yangi ishchi qo'shish <ArrowUpRight className="h-3 w-3" />
+              Ratsiya kanali va xodimlar <ArrowUpRight className="h-3 w-3" />
             </Link>
           </div>
+
+          {duplicateWorkerNames.size > 0 && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              Diqqat: Bir nechta qurilma bir xil ism bilan ulangan — chalkashmasligi uchun har bir qurilma oxirida{" "}
+              <code className="font-mono text-amber-300">#id</code> ko'rsatildi. Har bir xodim telefondagi{" "}
+              <strong>Tarmoq → Mening ismim</strong> bo'limida o'z ismini yozib saqlasa nomi darhol yangilanadi.
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* ALL WORKERS CARD */}
@@ -483,10 +505,10 @@ export function BossMonitorPage() {
                           online ? "bg-emerald-400" : "bg-zinc-500"
                         )}
                       />
-                      <span className="truncate font-semibold text-sm">{w.workerName}</span>
+                      <span className="truncate font-semibold text-sm">{formatWorkerTag(w.workerId, w.workerName)}</span>
                     </div>
-                    <Badge variant="outline" className="text-[10px] shrink-0">
-                      {w.branchLabel || "Asosiy"}
+                    <Badge variant="outline" className="text-[10px] shrink-0 font-mono">
+                      {w.branchLabel || "Asosiy"} · #{w.workerId === "local-owner" ? "eski" : w.workerId.slice(-4)}
                     </Badge>
                   </div>
                   <div className="mt-2 text-lg font-bold tabular-nums">{fmtMoney(w.totalSales)}</div>
@@ -578,7 +600,7 @@ export function BossMonitorPage() {
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge variant="outline" className="text-[11px] font-medium">
-                            {s.worker_name || s.cashier_name || "Ishchi"}
+                            {formatWorkerTag(s.worker_id, s.worker_name || s.cashier_name || "Ishchi")}
                           </Badge>
                           <span className="font-semibold text-sm">{s.customer_name || "Mijoz"}</span>
                           <span className="text-xs text-muted-foreground tabular-nums">

@@ -1,23 +1,30 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import QRCode from "qrcode";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Copy,
   Download,
+  Globe,
+  KeyRound,
   Loader2,
+  Lock,
+  LogOut,
+  Plus,
   QrCode,
+  Radio,
   RefreshCw,
   Server,
   Shield,
   Sparkles,
+  Trash2,
   UploadCloud,
   UserCheck,
-  Wifi,
-  Lock,
-  Globe,
-  LogOut,
+  WifiOff,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -31,12 +38,19 @@ import { isAndroidNativeApp } from "@/lib/native-bridge";
 import {
   disableWebPinLock,
   enableWebPinLock,
+  generateEasyChannelCode,
+  getSavedWalkieChannels,
   getWebPinConfig,
+  removeWalkieChannelPreset,
+  saveWalkieChannelPreset,
   signOutWebsiteStore,
+  type SavedWalkieChannel,
   type WebPinConfig,
 } from "@/lib/web-lock";
 import {
+  countOtherWorkersLocalSales,
   getSyncNetworkConfig,
+  purgeOtherWorkersLocalSales,
   saveSyncNetworkConfig,
   subscribeLocalDB,
   type SyncNetworkConfig,
@@ -45,6 +59,7 @@ import {
   checkCloudNetworkStatus,
   consumeNetworkJoinUrlParams,
   getNetworkSyncState,
+  hashStoreSecret,
   pullCatalogFromNetwork,
   pushLocalChangesToNetwork,
   refreshPendingStatus,
@@ -78,38 +93,46 @@ export function TarmoqAndUpdatesPage() {
   const [pulling, setPulling] = useState(false);
   const [lanSuggestions, setLanSuggestions] = useState<string[]>([]);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
-  const [pinCfg, setPinCfg] = useState<WebPinConfig>(getWebPinConfig);
-  const [newPinInput, setNewPinInput] = useState("");
-  const [pinOnApk, setPinOnApk] = useState<boolean>(() => getWebPinConfig().applyOnNativeApk);
-  const [newStoreCode, setNewStoreCode] = useState("");
-  const [newStoreTitle, setNewStoreTitle] = useState("");
-  const [storeAdminPass, setStoreAdminPass] = useState("");
-  const [oldStorePass, setOldStorePass] = useState("");
+
+  // Walkie-Talkie ("Ratsiya Kanali") state
+  const [savedChannels, setSavedChannels] = useState<SavedWalkieChannel[]>(() => getSavedWalkieChannels());
+  const [channelPanel, setChannelPanel] = useState<"active" | "join" | "create">("active");
+  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [joinPassInput, setJoinPassInput] = useState("");
+  const [newChannelCode, setNewChannelCode] = useState(() => generateEasyChannelCode());
+  const [newChannelTitle, setNewChannelTitle] = useState("");
+  const [newChannelPass, setNewChannelPass] = useState("");
+  const [showChangePass, setShowChangePass] = useState(false);
+  const [changePassNew, setChangePassNew] = useState("");
+  const [changePassOld, setChangePassOld] = useState("");
   const [storeBusy, setStoreBusy] = useState(false);
-  const [storeActionMode, setStoreActionMode] = useState<"protect" | "create">("protect");
-  const [cloudStoreStatus, setCloudStoreStatus] = useState<{
+  const [cloudStatus, setCloudStatus] = useState<{
     exists: boolean;
     hasPassword: boolean;
     code: string;
     title?: string;
   } | null>(null);
 
-  useEffect(() => {
-    if (!cfg || cfg.mode !== "supabase" || (cfg.networkCode || "").trim().length < 3) {
-      setCloudStoreStatus(null);
+  // Mixed local sales cleanup counter
+  const [otherSalesCount, setOtherSalesCount] = useState(0);
+  const [cleaningMixed, setCleaningMixed] = useState(false);
+
+  // Collapsible advanced settings (LAN server, Local quick PIN, SQL)
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [pinCfg, setPinCfg] = useState<WebPinConfig>(getWebPinConfig);
+  const [newPinInput, setNewPinInput] = useState("");
+  const [pinOnApk, setPinOnApk] = useState<boolean>(() => getWebPinConfig().applyOnNativeApk);
+
+  const refreshCloudBadge = useCallback((code: string) => {
+    const clean = code.trim().toLowerCase();
+    if (clean.length < 3) {
+      setCloudStatus(null);
       return;
     }
-    let alive = true;
-    const t = setTimeout(() => {
-      void checkCloudNetworkStatus(cfg.networkCode).then((st) => {
-        if (alive && !st.error) setCloudStoreStatus(st);
-      });
-    }, 250);
-    return () => {
-      alive = false;
-      clearTimeout(t);
-    };
-  }, [cfg?.mode, cfg?.networkCode]);
+    void checkCloudNetworkStatus(clean).then((st) => {
+      if (!st.error) setCloudStatus(st);
+    });
+  }, []);
 
   useEffect(() => {
     void consumeNetworkJoinUrlParams()
@@ -117,13 +140,29 @@ export function TarmoqAndUpdatesPage() {
       .then(() => getSyncNetworkConfig())
       .then((loaded) => {
         setCfg(loaded);
-        return refreshPendingStatus();
+        if (!loaded.enabled || !loaded.networkCode) {
+          setChannelPanel("join");
+        } else {
+          setChannelPanel("active");
+          setSavedChannels(
+            saveWalkieChannelPreset({
+              code: loaded.networkCode,
+              workerName: loaded.workerName,
+              workerRole: loaded.workerRole,
+              passwordHash: loaded.channelPasswordHash ?? undefined,
+            })
+          );
+        }
+        return Promise.all([refreshPendingStatus(), countOtherWorkersLocalSales().then(setOtherSalesCount)]);
       });
     const unsubDb = subscribeLocalDB((store) => {
       if (store === "meta") {
         void getSyncNetworkConfig().then((latest) =>
           setCfg((prev) => (prev && (prev.serverUrl || !latest.serverUrl) ? prev : latest))
         );
+      }
+      if (store === "sales" || !store) {
+        void countOtherWorkersLocalSales().then(setOtherSalesCount);
       }
     });
     const unsub = subscribeNetworkSyncState(() => setSyncState(getNetworkSyncState()));
@@ -137,27 +176,38 @@ export function TarmoqAndUpdatesPage() {
   }, []);
 
   useEffect(() => {
-    if (!cfg) return;
-    const base =
-      typeof window !== "undefined" && !window.location.protocol.startsWith("file")
-        ? window.location.origin + (window.location.pathname.startsWith("/savdopro") ? "/savdopro/tarmoq" : "/tarmoq")
-        : "https://muzaffarzed.github.io/savdopro/tarmoq";
+    if (!cfg || cfg.mode !== "supabase" || !cfg.networkCode) {
+      setCloudStatus(null);
+      return;
+    }
+    refreshCloudBadge(cfg.networkCode);
+  }, [cfg?.mode, cfg?.networkCode, refreshCloudBadge]);
+
+  useEffect(() => {
+    if (!cfg || !cfg.networkCode) {
+      setQrDataUrl("");
+      return;
+    }
     const srvParam = cfg.mode === "supabase" ? "supabase" : cfg.serverUrl || lanSuggestions[0] || "";
     if (!srvParam) {
       setQrDataUrl("");
       return;
     }
-    const joinLink = `${base}?joinServer=${encodeURIComponent(srvParam)}&joinCode=${encodeURIComponent(cfg.networkCode)}`;
-    void QRCode.toDataURL(joinLink, { width: 220, margin: 1 }).then(setQrDataUrl).catch(() => setQrDataUrl(""));
+    const shareLink =
+      cfg.mode === "supabase"
+        ? `https://muzaffarzed.github.io/savdopro/?store=${encodeURIComponent(cfg.networkCode)}`
+        : `${cfg.serverUrl}/?joinServer=${encodeURIComponent(srvParam)}&joinCode=${encodeURIComponent(cfg.networkCode)}`;
+    void QRCode.toDataURL(shareLink, { width: 220, margin: 1 }).then(setQrDataUrl).catch(() => setQrDataUrl(""));
   }, [cfg, lanSuggestions]);
 
   if (!cfg) return null;
 
-  const saveCfg = async (patch: Partial<SyncNetworkConfig>, message = "Saqlandi!") => {
+  const saveCfg = async (patch: Partial<SyncNetworkConfig>, message?: string) => {
     const next = await saveSyncNetworkConfig(patch);
     setCfg(next);
     await refreshPendingStatus();
-    toast.success(message);
+    if (message) toast.success(message);
+    return next;
   };
 
   const handleCheckUpdate = async () => {
@@ -180,9 +230,7 @@ export function TarmoqAndUpdatesPage() {
       const saved = await saveSyncNetworkConfig(cfg);
       setCfg(saved);
       const res = await testNetworkServerConnection(saved);
-      if (res.lanUrls?.length) {
-        setLanSuggestions(res.lanUrls);
-      }
+      if (res.lanUrls?.length) setLanSuggestions(res.lanUrls);
       if (res.ok) toast.success(res.message);
       else toast.error("Ulanishda muammo", { description: res.message });
     } catch (e) {
@@ -211,8 +259,8 @@ export function TarmoqAndUpdatesPage() {
       const saved = await saveSyncNetworkConfig({ ...cfg, enabled: true });
       setCfg(saved);
       const res = await pullCatalogFromNetwork();
-      toast.success("Katalog yuklandi!", {
-        description: `${res.productsMerged} ta yangi mahsulot, ${res.customersMerged} ta yangi mijoz qo'shildi`,
+      toast.success("Katalog yangilandi!", {
+        description: `${res.productsMerged} ta mahsulot, ${res.customersMerged} ta mijoz`,
       });
     } catch (e) {
       toast.error((e as Error).message);
@@ -230,666 +278,954 @@ export function TarmoqAndUpdatesPage() {
     }
   };
 
-  const srvParam = cfg.mode === "supabase" ? "supabase" : cfg.serverUrl || lanSuggestions[0] || "";
-  const joinUrl =
-    srvParam
-      ? `${typeof window !== "undefined" ? window.location.origin : "https://muzaffarzed.github.io"}${typeof window !== "undefined" && window.location.pathname.startsWith("/savdopro") ? "/savdopro" : ""}/tarmoq?joinServer=${encodeURIComponent(srvParam)}&joinCode=${encodeURIComponent(cfg.networkCode)}`
-      : "";
+  // Switch instantly between Walkie-Talkie channels (0 = Offline, or saved presets)
+  const handleSelectChannelPreset = async (channel: SavedWalkieChannel | "offline") => {
+    if (channel === "offline") {
+      await saveCfg({ enabled: false }, "0-Kanal (Oflayn): Hech kimga ulanmaydi");
+      setChannelPanel("join");
+      return;
+    }
+    const cleanCode = channel.code.trim().toLowerCase();
+    const st = await checkCloudNetworkStatus(cleanCode);
+    if (!st.error && st.exists && st.hasPassword) {
+      // Check if we already have the valid hash stored for this preset
+      if (channel.passwordHash) {
+        const next = await saveCfg({
+          enabled: true,
+          mode: "supabase",
+          networkCode: cleanCode,
+          channelPasswordHash: channel.passwordHash,
+          workerName: channel.workerName || cfg.workerName,
+          workerRole: channel.workerRole || cfg.workerRole,
+        });
+        setChannelPanel("active");
+        setSavedChannels(saveWalkieChannelPreset({ code: cleanCode, title: st.title, workerName: next.workerName, workerRole: next.workerRole, passwordHash: channel.passwordHash }));
+        toast.success(`📻 "${cleanCode}" kanaliga o'tildi!`);
+        void pullCatalogFromNetwork().catch(() => null);
+        return;
+      }
+      // Locked channel & no saved password -> open join form pre-filled to ask password
+      setJoinCodeInput(cleanCode);
+      setJoinPassInput("");
+      setChannelPanel("join");
+      toast.info(`"${cleanCode}" parol bilan himoyalangan — parolni kiriting`);
+      return;
+    }
+
+    const next = await saveCfg({
+      enabled: true,
+      mode: "supabase",
+      networkCode: cleanCode,
+      channelPasswordHash: channel.passwordHash ?? null,
+    });
+    setChannelPanel("active");
+    setSavedChannels(saveWalkieChannelPreset({ code: cleanCode, workerName: next.workerName, workerRole: next.workerRole }));
+    toast.success(`📻 "${cleanCode}" kanaliga ulandi!`);
+    void pushLocalChangesToNetwork({ silent: true }).then(() => pullCatalogFromNetwork().catch(() => null));
+  };
+
+  const handleJoinChannel = async () => {
+    const code = joinCodeInput.trim().toLowerCase().replace(/\s+/g, "-");
+    const pass = joinPassInput.trim();
+    if (code.length < 3) {
+      toast.error("Kanal kodi kamida 3 ta belgidan iborat bo'lsin");
+      return;
+    }
+    if (pass.length < 4) {
+      toast.error("Parol kamida 4 ta belgidan iborat bo'lsin");
+      return;
+    }
+    setStoreBusy(true);
+    try {
+      const check = await verifyOrCreateCloudNetwork({ networkCode: code, password: pass, mode: "verify" });
+      if (check.error) {
+        if (check.error.includes("Could not find the function")) {
+          toast.error("Supabase SQL hali o'rnatilmagan!", {
+            description: "Pastdagi Qo'shimcha sozlamalardan SQL kodini nusxalab Supabase da Run bosing.",
+          });
+        } else {
+          toast.error(check.error);
+        }
+        return;
+      }
+      if (!check.exists) {
+        toast.error(`"${code}" kanali topilmadi`, {
+          description: "Yangi ochish uchun «+ Yangi Kanal» tugmasini bosing.",
+        });
+        return;
+      }
+      if (check.hasPassword === false) {
+        const setRes = await verifyOrCreateCloudNetwork({
+          networkCode: code,
+          password: pass,
+          mode: "set_password",
+          ownerName: cfg.workerName,
+        });
+        if (!setRes.ok) {
+          toast.error(setRes.error || "Parol o'rnatib bo'lmadi");
+          return;
+        }
+      } else if (!check.ok) {
+        toast.error("Kanal paroli noto'g'ri!");
+        return;
+      }
+
+      const secretHash = await hashStoreSecret(pass);
+      const finalCode = check.code || code;
+      const next = await saveCfg({
+        enabled: true,
+        mode: "supabase",
+        networkCode: finalCode,
+        channelPasswordHash: secretHash,
+      });
+      setSavedChannels(
+        saveWalkieChannelPreset({
+          code: finalCode,
+          title: check.title || finalCode,
+          workerName: next.workerName,
+          workerRole: next.workerRole,
+          passwordHash: secretHash,
+        })
+      );
+      setCloudStatus({ exists: true, hasPassword: true, code: finalCode, title: check.title });
+      setJoinPassInput("");
+      setChannelPanel("active");
+      toast.success(`📻 "${finalCode}" kanaliga ulandi!`);
+      await pushLocalChangesToNetwork({ forceAll: true, silent: true }).catch(() => null);
+      await pullCatalogFromNetwork().catch(() => null);
+    } finally {
+      setStoreBusy(false);
+    }
+  };
+
+  const handleCreateChannel = async () => {
+    const code = newChannelCode.trim().toLowerCase().replace(/\s+/g, "-");
+    const pass = newChannelPass.trim();
+    if (code.length < 3) {
+      toast.error("Kanal kodi kamida 3 ta belgidan iborat bo'lsin");
+      return;
+    }
+    if (pass.length < 4) {
+      toast.error("Parol kamida 4 ta belgidan iborat bo'lsin");
+      return;
+    }
+    setStoreBusy(true);
+    try {
+      const res = await verifyOrCreateCloudNetwork({
+        networkCode: code,
+        password: pass,
+        mode: "create",
+        title: newChannelTitle.trim() || `${cfg.workerName} kanali`,
+        ownerName: cfg.workerName,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Kanal yaratib bo'lmadi");
+        return;
+      }
+      const secretHash = await hashStoreSecret(pass);
+      const finalCode = res.code || code;
+      await saveCfg({
+        enabled: true,
+        mode: "supabase",
+        networkCode: finalCode,
+        channelPasswordHash: secretHash,
+        workerRole: "boss",
+      });
+      setSavedChannels(
+        saveWalkieChannelPreset({
+          code: finalCode,
+          title: res.title || finalCode,
+          workerName: cfg.workerName,
+          workerRole: "boss",
+          passwordHash: secretHash,
+        })
+      );
+      setCloudStatus({ exists: true, hasPassword: true, code: finalCode, title: res.title });
+      setNewChannelPass("");
+      setNewChannelTitle("");
+      setNewChannelCode(generateEasyChannelCode());
+      setChannelPanel("active");
+      toast.success(`📻 Yangi "${finalCode}" kanali ochildi va himoyalandi!`);
+      const pushRes = await pushLocalChangesToNetwork({ forceAll: true, silent: true });
+      if (pushRes.ok) {
+        toast.success("Barcha mahsulot va sotuvlar yangi kanalga yuklandi!");
+      }
+    } finally {
+      setStoreBusy(false);
+    }
+  };
+
+  const handleUpdateActiveChannelPassword = async () => {
+    const code = cfg.networkCode.trim().toLowerCase();
+    const pass = changePassNew.trim();
+    if (!code || pass.length < 4) {
+      toast.error("Kamida 4 ta belgili parol kiriting");
+      return;
+    }
+    setStoreBusy(true);
+    try {
+      const mode = cloudStatus?.exists === false ? "create" : "set_password";
+      const res = await verifyOrCreateCloudNetwork({
+        networkCode: code,
+        password: pass,
+        mode,
+        ownerName: cfg.workerName,
+        oldPassword: changePassOld,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Parolni saqlab bo'lmadi");
+        return;
+      }
+      const secretHash = await hashStoreSecret(pass);
+      await saveCfg({
+        enabled: true,
+        mode: "supabase",
+        networkCode: code,
+        channelPasswordHash: secretHash,
+      });
+      setSavedChannels(
+        saveWalkieChannelPreset({
+          code,
+          workerName: cfg.workerName,
+          workerRole: cfg.workerRole,
+          passwordHash: secretHash,
+        })
+      );
+      setCloudStatus({ exists: true, hasPassword: true, code, title: res.title });
+      setChangePassNew("");
+      setChangePassOld("");
+      setShowChangePass(false);
+      toast.success(`🔒 "${code}" kanali parol bilan qulflandi!`);
+    } finally {
+      setStoreBusy(false);
+    }
+  };
+
+  const shareWebsiteLink = cfg.networkCode
+    ? `https://muzaffarzed.github.io/savdopro/?store=${encodeURIComponent(cfg.networkCode)}`
+    : "";
+
+  const isGenericName =
+    !cfg.workerName.trim() ||
+    cfg.workerName.trim().toLowerCase() === "foydalanuvchi" ||
+    cfg.workerName.trim().startsWith("Sotuvchi-");
 
   return (
     <div className="min-h-screen bg-background">
       <PageHeader
-        title="Tarmoq & Tez Yangilanish"
-        description="1–2 soniyali ichki yangilanish, ishchi shaxsiyati va yagona server sinxronizatsiyasi"
+        title="Ratsiya Kanali & Yangilanish"
+        description="1 bosishda kanal tanlash, oson parol va aralashmasdan ishlash"
       />
 
-      <div className="p-3 lg:p-6 pb-24 lg:pb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* CARD 1: FAST UPDATE CENTER */}
-        <div className="rounded-xl border bg-card p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-sky-400" />
-                Tez Yangilanish (Hot OTA + APK)
-              </h2>
-              <p className="text-xs text-muted-foreground mt-1">
-                Yangi funksiya chiqqanda APK qayta o'rnatmasdan ~1–2 soniyada yangilash
-              </p>
-            </div>
-            <Badge className="bg-sky-500/15 text-sky-400 border-sky-500/30 font-mono">
-              v{updateInfo.versionName}
-            </Badge>
-          </div>
-
-          <div className="rounded-lg border bg-muted/30 p-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
-            <div>
-              <span className="text-muted-foreground block">Ilova kodi:</span>
-              <span className="font-semibold">APK #{updateInfo.versionCode} ({updateInfo.isNative ? "Android" : "Brauzer"})</span>
+      <div className="p-3 lg:p-6 pb-24 lg:pb-8 space-y-4 max-w-5xl mx-auto">
+        {/* TOP COMPACT BAR: HOT OTA + APK UPDATE */}
+        <div className="rounded-xl border bg-card p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+              <Sparkles className="h-5 w-5" />
             </div>
             <div>
-              <span className="text-muted-foreground block">Faol OTA moduli:</span>
-              <span className="font-semibold font-mono">{updateInfo.otaVersion}</span>
-            </div>
-          </div>
-
-          {(updateInfo.pendingOtaVersion || webNewVersion) && (
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 flex items-center justify-between gap-2">
-              <div className="text-xs text-emerald-300 font-medium">
-                Yangi versiya ({updateInfo.pendingOtaVersion || webNewVersion}) tayyor!
+              <div className="text-sm font-semibold flex items-center gap-2">
+                SavdoPro Yangilanish
+                <Badge className="bg-sky-500/15 text-sky-400 border-sky-500/30 font-mono text-[11px]">
+                  v{updateInfo.versionName} · #{updateInfo.versionCode}
+                </Badge>
               </div>
-              <Button size="sm" onClick={() => void applyWebBrowserReload(webNewVersion || undefined)}>
-                Hoziroq qo'llash
-              </Button>
+              <div className="text-[11px] text-muted-foreground">
+                OTA modul: <span className="font-mono">{updateInfo.otaVersion}</span>
+              </div>
             </div>
-          )}
+          </div>
 
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={handleCheckUpdate} disabled={checkingUpdate} className="gap-2">
-              {checkingUpdate ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+          <div className="flex flex-wrap items-center gap-2">
+            {(updateInfo.pendingOtaVersion || webNewVersion) && (
+              <Button size="sm" onClick={() => void applyWebBrowserReload(webNewVersion || undefined)}>
+                Hoziroq qo'llash ({updateInfo.pendingOtaVersion || webNewVersion})
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={handleCheckUpdate} disabled={checkingUpdate} className="gap-1.5">
+              {checkingUpdate ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               Yangilanishni tekshirish
             </Button>
             <a
               href="https://muzaffarzed.github.io/savdopro/SavdoPro.apk"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-xs font-medium hover:bg-emerald-500/20 transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-xs font-medium hover:bg-emerald-500/20"
             >
-              <Download className="h-3.5 w-3.5" /> Yangi APK yuklash (v{updateInfo.versionName})
+              <Download className="h-3.5 w-3.5" /> APK yuklash
             </a>
           </div>
         </div>
 
-        {/* CARD 2: WORKER IDENTITY */}
-        <div className="rounded-xl border bg-card p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold flex items-center gap-2">
-                <UserCheck className="h-4 w-4 text-emerald-400" />
-                Bu qurilma kimniki? (Ishchi / Boshliq)
-              </h2>
-              <p className="text-xs text-muted-foreground mt-1">
-                Boshliq kompyuterida har bir ishchini alohida ajratib ko'rish uchun ismingizni kiriting
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* STEP 1: MY CALLSIGN / WORKER IDENTITY */}
+          <div className="lg:col-span-5 rounded-xl border bg-card p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <UserCheck className="h-4 w-4 text-emerald-400" />
+                  1. Mening Chaqiruvim (Ismim)
+                </h2>
+                <p className="text-xs text-muted-foreground mt-1">
+                  2 kishining savdosi aralashmasligi uchun har bir telefon egasi o'z ismini yozishi kerak
+                </p>
+              </div>
+              <Badge variant="outline" className="shrink-0">
+                {cfg.workerRole === "boss" ? "Boshliq" : "Ishchi"}
+              </Badge>
+            </div>
+
+            {isGenericName && (
+              <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                Iltimos, o'z ismingizni yozing (masalan: Sarvar, Dilshod yoki Muzaffar) — aks holda hisobotda kimniki ekani bilinmay qoladi.
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Ismingiz *</Label>
+                <Input
+                  value={cfg.workerName}
+                  onChange={(e) => setCfg({ ...cfg, workerName: e.target.value })}
+                  placeholder="Masalan: Sarvar aka"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Bo'lim / Mashina (ixtiyoriy)</Label>
+                <Input
+                  value={cfg.branchLabel}
+                  onChange={(e) => setCfg({ ...cfg, branchLabel: e.target.value })}
+                  placeholder="Masalan: 1-Mashina"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={cfg.workerRole === "worker" ? "default" : "outline"}
+                  onClick={() => setCfg({ ...cfg, workerRole: "worker" })}
+                  className="text-xs"
+                >
+                  Ishchi (O'z savdosi)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={cfg.workerRole === "boss" ? "default" : "outline"}
+                  onClick={() => setCfg({ ...cfg, workerRole: "boss" })}
+                  className="text-xs"
+                >
+                  Boshliq (Hammasi)
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {cfg.workerRole === "worker"
+                  ? "Ishchi rejimida telefoningizga faqat tovar/mijozlar tushadi, boshqa xodimlar sotuvlari aralashmaydi."
+                  : "Boshliq rejimida Boshliq nazorat panelida hamma xodimlar sotuvini alohida ko'rasiz."}
               </p>
             </div>
-            <Badge variant="outline">{cfg.workerRole === "boss" ? "Boshliq" : "Ishchi"}</Badge>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs">Ismingiz (masalan: Sarvar)</Label>
-              <Input
-                value={cfg.workerName}
-                onChange={(e) => setCfg({ ...cfg, workerName: e.target.value })}
-                placeholder="Sarvar aka"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Bo'lim / Mashina (masalan: 1-Mashina)</Label>
-              <Input
-                value={cfg.branchLabel}
-                onChange={(e) => setCfg({ ...cfg, branchLabel: e.target.value })}
-                placeholder="1-Mashina"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant={cfg.workerRole === "worker" ? "default" : "outline"}
-                onClick={() => setCfg({ ...cfg, workerRole: "worker" })}
-              >
-                Ishchi (Savdo)
-              </Button>
-              <Button
-                size="sm"
-                variant={cfg.workerRole === "boss" ? "default" : "outline"}
-                onClick={() => setCfg({ ...cfg, workerRole: "boss" })}
-              >
-                Boshliq (Nazorat)
-              </Button>
-            </div>
-            <Button size="sm" onClick={() => void saveCfg(cfg, "Ishchi profili saqlandi")}>
-              Profilni saqlash
+            <Button
+              className="w-full"
+              size="sm"
+              onClick={() =>
+                void saveCfg(
+                  {
+                    workerName: cfg.workerName,
+                    workerRole: cfg.workerRole,
+                    branchLabel: cfg.branchLabel,
+                  },
+                  "Ismingiz va rolingiz saqlandi!"
+                )
+              }
+            >
+              Chaqiruvni Saqlash
             </Button>
+
+            {otherSalesCount > 0 && (
+              <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 space-y-2">
+                <div className="text-xs font-medium text-rose-200">
+                  Bu telefonda boshqa xodimdan kelib qolgan <strong>{otherSalesCount} ta</strong> chek bor!
+                </div>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={cleaningMixed}
+                  className="w-full text-xs"
+                  onClick={() => {
+                    setCleaningMixed(true);
+                    void purgeOtherWorkersLocalSales()
+                      .then((r) => {
+                        setOtherSalesCount(0);
+                        toast.success(`Tozalandi: ${r.salesRemoved} ta chek va ${r.paymentsRemoved} ta to'lov bu telefondan ajratildi.`);
+                      })
+                      .finally(() => setCleaningMixed(false));
+                  }}
+                >
+                  {cleaningMixed ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Trash2 className="h-3.5 w-3.5 mr-1" />}
+                  Boshqa xodim cheklarini bu telefondan tozalash
+                </Button>
+              </div>
+            )}
+
+            <div className="text-[11px] text-muted-foreground font-mono">
+              Qurilma ID: #{cfg.workerId.slice(-4)} ({cfg.workerId})
+            </div>
           </div>
-          <div className="text-[11px] text-muted-foreground font-mono">
-            Qurilma ID: {cfg.workerId} · {cfg.deviceId}
+
+          {/* STEP 2: WALKIE-TALKIE CHANNELS ("RATSIYA KANALI") */}
+          <div className="lg:col-span-7 rounded-xl border bg-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <Radio className="h-4 w-4 text-sky-400" />
+                  2. Ratsiya Kanali (1 Bosishda Tanlash & Parol)
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Xuddi ratsiya kabi bitta parollangan kanalni tanlang — faqat shu kanaldagi jamoa ulanadi
+                </p>
+              </div>
+              <Badge
+                variant="outline"
+                className={
+                  cfg.enabled && cfg.networkCode
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : "border-zinc-600 text-muted-foreground"
+                }
+              >
+                {cfg.enabled && cfg.networkCode ? `EFIRDA: ${cfg.networkCode}` : "0-KANAL (OFLAYN)"}
+              </Badge>
+            </div>
+
+            {/* WALKIE-TALKIE CHANNEL PRESET CHIPS */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSelectChannelPreset("offline")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
+                  !cfg.enabled
+                    ? "border-sky-500 bg-sky-500/15 text-sky-300"
+                    : "border-border bg-muted/30 text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <WifiOff className="h-3.5 w-3.5" /> 0: Oflayn (Faqat men)
+              </button>
+
+              {savedChannels.map((ch) => {
+                const active = cfg.enabled && cfg.networkCode === ch.code;
+                return (
+                  <div
+                    key={ch.code}
+                    className={cn(
+                      "inline-flex items-center rounded-lg border text-xs font-mono transition-colors",
+                      active
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                        : "border-border bg-muted/30 text-foreground hover:bg-accent"
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectChannelPreset(ch)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium"
+                    >
+                      <Radio className="h-3.5 w-3.5" />
+                      <span>{ch.code}</span>
+                      {ch.passwordHash && <Lock className="h-3 w-3 opacity-80" />}
+                    </button>
+                    {!active && (
+                      <button
+                        type="button"
+                        aria-label={`${ch.code} kanalini o'chirish`}
+                        onClick={() => setSavedChannels(removeWalkieChannelPreset(ch.code))}
+                        className="pr-2 pl-0.5 py-1.5 text-muted-foreground hover:text-rose-400"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setChannelPanel("join")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  channelPanel === "join"
+                    ? "border-primary bg-primary/15 text-primary"
+                    : "border-dashed border-border text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <KeyRound className="h-3.5 w-3.5" /> Kod bilan kirish
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setNewChannelCode(generateEasyChannelCode());
+                  setChannelPanel("create");
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  channelPanel === "create"
+                    ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                    : "border-dashed border-border text-emerald-400 hover:bg-emerald-500/10"
+                )}
+              >
+                <Plus className="h-3.5 w-3.5" /> Yangi Kanal
+              </button>
+            </div>
+
+            {/* PANEL MODE A: JOIN EXISTING CHANNEL */}
+            {channelPanel === "join" && (
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-4 space-y-3">
+                <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5" /> Mavjud Ratsiya Kanaliga Kirish
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Kanal kodi *</Label>
+                    <Input
+                      value={joinCodeInput}
+                      onChange={(e) => setJoinCodeInput(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+                      placeholder="Masalan: savdopro-2026"
+                      className="h-9 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Kanal paroli * (4+ belgi)</Label>
+                    <Input
+                      type="password"
+                      value={joinPassInput}
+                      onChange={(e) => setJoinPassInput(e.target.value)}
+                      placeholder="Parolni kiriting"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setJoinCodeInput("savdopro-2026")}
+                    className="text-[11px] font-mono text-sky-300 hover:underline"
+                  >
+                    Asosiy kod: savdopro-2026
+                  </button>
+                  <div className="flex items-center gap-2">
+                    {cfg.enabled && cfg.networkCode && (
+                      <Button size="sm" variant="ghost" onClick={() => setChannelPanel("active")} className="text-xs">
+                        Orqaga
+                      </Button>
+                    )}
+                    <Button size="sm" disabled={storeBusy} onClick={() => void handleJoinChannel()} className="gap-1.5">
+                      {storeBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radio className="h-3.5 w-3.5" />}
+                      Ratsiyaga Ulanish
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* PANEL MODE B: CREATE BRAND NEW PRIVATE CHANNEL */}
+            {channelPanel === "create" && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                    <Plus className="h-3.5 w-3.5" /> Yangi Shaxsiy Kanal Ochish (0 dan himoyalangan)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNewChannelCode(generateEasyChannelCode())}
+                    className="text-[11px] text-emerald-300 hover:underline"
+                  >
+                    Boshqa kod berish
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Kanal kodi *</Label>
+                    <Input
+                      value={newChannelCode}
+                      onChange={(e) => setNewChannelCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+                      className="h-9 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Do'kon nomi (ixtiyoriy)</Label>
+                    <Input
+                      value={newChannelTitle}
+                      onChange={(e) => setNewChannelTitle(e.target.value)}
+                      placeholder="Baraka Savdo"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Oddiy Parol * (4+ belgi)</Label>
+                    <Input
+                      type="password"
+                      value={newChannelPass}
+                      onChange={(e) => setNewChannelPass(e.target.value)}
+                      placeholder="Masalan: 4455"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  {cfg.enabled && cfg.networkCode && (
+                    <Button size="sm" variant="ghost" onClick={() => setChannelPanel("active")} className="text-xs">
+                      Orqaga
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={storeBusy}
+                    onClick={() => void handleCreateChannel()}
+                    className="gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white"
+                  >
+                    {storeBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Lock className="h-3.5 w-3.5" />}
+                    Kanalni Ochish va Yoqish
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* PANEL MODE C: ACTIVE CHANNEL CONTROLS & EASY PASSWORD */}
+            {channelPanel === "active" && cfg.enabled && cfg.networkCode && (
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        "h-2.5 w-2.5 rounded-full",
+                        syncState.status === "synced"
+                          ? "bg-emerald-400"
+                          : syncState.status === "syncing"
+                            ? "bg-sky-400 animate-pulse"
+                            : syncState.status === "error"
+                              ? "bg-rose-400"
+                              : "bg-zinc-500"
+                      )}
+                    />
+                    <span className="text-sm font-bold font-mono">{cfg.networkCode}</span>
+                    {cloudStatus && (
+                      <Badge
+                        variant="outline"
+                        className={
+                          cloudStatus.hasPassword
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[10px]"
+                            : "border-amber-500/40 bg-amber-500/15 text-amber-300 text-[10px]"
+                        }
+                      >
+                        {cloudStatus.hasPassword ? "🔒 Parol bilan himoyalangan" : "⚠️ Parolsiz (Parol qo'ying!)"}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="text-xs text-muted-foreground tabular-nums">
+                    Navbat: <strong className="text-foreground">{syncState.pendingCount} ta</strong> ·{" "}
+                    {cfg.lastPushAt ? fmtDate(cfg.lastPushAt) : "Hali yuborilmagan"}
+                  </div>
+                </div>
+
+                {/* SYNC ACTIONS */}
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={handleTest} disabled={testing} className="gap-1.5">
+                    {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                    Tekshirish
+                  </Button>
+                  <Button size="sm" onClick={() => void handlePush(false)} disabled={pushing} className="gap-1.5">
+                    {pushing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UploadCloud className="h-3.5 w-3.5" />}
+                    Hozir yuborish
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={handlePull} disabled={pulling} className="gap-1.5">
+                    {pulling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    Katalogni tortish
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void handlePush(true)}>
+                    Hammasini yuklash
+                  </Button>
+                </div>
+
+                {/* SIMPLE PASSWORD SET / CHANGE */}
+                <div className="pt-2 border-t border-emerald-500/15 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={cloudStatus && !cloudStatus.hasPassword ? "default" : "outline"}
+                      onClick={() => setShowChangePass((v) => !v)}
+                      className="gap-1.5 text-xs"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      {cloudStatus?.hasPassword ? "Kanal parolini o'zgartirish" : "Kanalga Parol Qo'yish (Tavsiya!)"}
+                    </Button>
+                    {shareWebsiteLink && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5 text-xs border-sky-500/30 text-sky-300 hover:bg-sky-500/10"
+                        onClick={() => void copyText(shareWebsiteLink, "Saytga kirish havolasi")}
+                      >
+                        <Globe className="h-3.5 w-3.5" /> Sayt kirish havolasi
+                      </Button>
+                    )}
+                  </div>
+
+                  {(showChangePass || (cloudStatus && !cloudStatus.hasPassword)) && (
+                    <div className="rounded-lg border bg-card/80 p-3 space-y-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        {cloudStatus?.hasPassword
+                          ? "Yangi kanal parolini kiriting (eski parol talab qilinadi):"
+                          : `Hozircha "${cfg.networkCode}" kanali ochiq! Begonalar kirmasligi uchun 4+ belgili oddiy parol qo'ying (APK va Saytda shu bir xil parol ishlaydi):`}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <Input
+                          type="password"
+                          value={changePassNew}
+                          onChange={(e) => setChangePassNew(e.target.value)}
+                          placeholder="Yangi oddiy parol * (masalan: 4455)"
+                          className={cn("h-8 text-xs", !cloudStatus?.hasPassword && "sm:col-span-2")}
+                        />
+                        {cloudStatus?.hasPassword && (
+                          <Input
+                            type="password"
+                            value={changePassOld}
+                            onChange={(e) => setChangePassOld(e.target.value)}
+                            placeholder="Eski parol *"
+                            className="h-8 text-xs"
+                          />
+                        )}
+                      </div>
+                      <Button size="sm" disabled={storeBusy} onClick={() => void handleUpdateActiveChannelPassword()}>
+                        {storeBusy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Lock className="h-3.5 w-3.5 mr-1" />}
+                        Parolni Saqlash
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {/* QR SHARE */}
+                {qrDataUrl && (
+                  <div className="flex flex-col sm:flex-row items-center gap-3 rounded-lg border bg-background/50 p-3">
+                    <img src={qrDataUrl} alt="Kanal QR kodi" className="h-24 w-24 rounded-md bg-white p-1 shrink-0" />
+                    <div className="space-y-1.5 text-xs">
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <QrCode className="h-3.5 w-3.5 text-amber-400" /> Boshqa telefon yoki kompyuterni ulash
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Kanal kodi: <code className="font-mono text-foreground font-semibold">{cfg.networkCode}</code> — Saytda yoki APK da shu kanal kodi + parolni kiritsalar ulanadi.
+                      </p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] gap-1"
+                        onClick={() => void copyText(cfg.networkCode, "Kanal kodi")}
+                      >
+                        <Copy className="h-3 w-3" /> Kanal kodini nusxalash
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* LAST ERROR DISPLAY (INCLUDING MISSING SQL / WRONG PASSWORD) */}
+            {cfg.lastSyncError && (
+              <div className="text-xs text-rose-300 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 space-y-2">
+                <div>Oxirgi xatolik: {cfg.lastSyncError}</div>
+                {(cfg.lastSyncError.includes("parol") || cfg.lastSyncError.includes("Parol")) && (
+                  <div className="text-[11px] text-amber-200">
+                    Yuqoridan «Kod bilan kirish» orqali kanal parolini qayta kiriting.
+                  </div>
+                )}
+                {(cfg.lastSyncError.includes("Could not find the function") ||
+                  cfg.lastSyncError.includes("schema cache") ||
+                  cfg.lastSyncError.includes("sp_sync_")) && (
+                  <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200 space-y-2">
+                    <div className="font-semibold">Supabase SQL skriptini 1 marta ishga tushirish kerak!</div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] border-amber-400/40 text-amber-200"
+                        onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "To'liq SQL kodi")}
+                      >
+                        <Copy className="h-3 w-3 mr-1" /> SQL kodini nusxalash
+                      </Button>
+                      <a
+                        href={SUPABASE_SQL_EDITOR_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-amber-500 text-slate-950 font-semibold text-[11px]"
+                      >
+                        SQL Editor ochish
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 3: UNIFIED NETWORK CONNECTION */}
-        <div className="rounded-xl border bg-card p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold flex items-center gap-2">
-                <Wifi className="h-4 w-4 text-primary" />
-                Yagona Tarmoq Serveriga Ulanish
-              </h2>
-              <p className="text-xs text-muted-foreground mt-1">
-                Internet yaxshi bo'lganda sotuvlar va qarzlar avtomatik markazga yuboriladi
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Label htmlFor="sync-enable" className="text-xs">Yoqish</Label>
-              <Switch
-                id="sync-enable"
-                checked={cfg.enabled}
-                onCheckedChange={(v) => void saveCfg({ enabled: v }, v ? "Tarmoq yoqildi" : "Oflayn rejim")}
-              />
-            </div>
-          </div>
-
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant={cfg.mode === "server" ? "default" : "outline"}
-              className="flex-1 gap-1.5"
-              onClick={() => setCfg({ ...cfg, mode: "server" })}
-            >
-              <Server className="h-4 w-4" /> Kompyuter / URL Server
-            </Button>
-            <Button
-              size="sm"
-              variant={cfg.mode === "supabase" ? "default" : "outline"}
-              className="flex-1 gap-1.5"
-              onClick={() => setCfg({ ...cfg, mode: "supabase" })}
-            >
-              <Cloud className="h-4 w-4" /> Supabase 24/7 Bulut
-            </Button>
-          </div>
-
-          {cfg.mode === "server" && (
-            <div className="space-y-1.5">
-              <Label className="text-xs">Server manzili (URL)</Label>
-              <Input
-                value={cfg.serverUrl}
-                onChange={(e) => setCfg({ ...cfg, serverUrl: e.target.value })}
-                placeholder="http://192.168.1.50:8787 yoki https://....trycloudflare.com"
-              />
-              {lanSuggestions.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {lanSuggestions.map((u) => (
-                    <button
-                      key={u}
-                      type="button"
-                      onClick={() => setCfg({ ...cfg, serverUrl: u })}
-                      className="text-[11px] rounded border px-2 py-0.5 hover:bg-accent"
-                    >
-                      {u}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label className="text-xs">Do'kon kodi (Tarmoq & Website kirish kodi)</Label>
-                {cfg.networkCode && (
-                  <button
-                    type="button"
-                    onClick={() => void copyText(cfg.networkCode, "Do'kon kodi")}
-                    className="text-[11px] text-sky-400 hover:underline font-mono"
-                  >
-                    Nusxalash
-                  </button>
-                )}
-              </div>
-              <Input
-                value={cfg.networkCode}
-                onChange={(e) => setCfg({ ...cfg, networkCode: e.target.value.toLowerCase().replace(/\s+/g, "-") })}
-                placeholder="savdopro-2026"
-                className="font-mono"
-              />
-            </div>
-            <div className="flex items-end pb-1">
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="auto-sync"
-                  checked={cfg.autoSync}
-                  onCheckedChange={(v) => void saveCfg({ autoSync: v }, "Avto-sinxronlash yangilandi")}
-                />
-                <Label htmlFor="auto-sync" className="text-xs">Internet chiqqanda avtomatik yuborish</Label>
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-lg border bg-muted/30 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <span
-                className={cn(
-                  "h-2.5 w-2.5 rounded-full",
-                  syncState.status === "synced"
-                    ? "bg-emerald-400"
-                    : syncState.status === "syncing"
-                      ? "bg-sky-400 animate-pulse"
-                      : syncState.status === "error"
-                        ? "bg-rose-400"
-                        : "bg-zinc-500"
-                )}
-              />
-              <span>
-                Navbatda: <strong className="tabular-nums">{syncState.pendingCount} ta</strong> sotuv/to'lov
-              </span>
-            </div>
-            <span className="text-muted-foreground">
-              Oxirgi aloqa: {cfg.lastPushAt ? fmtDate(cfg.lastPushAt) : "Hali yo'q"}
+        {/* COLLAPSIBLE ADVANCED SETTINGS (LAN URL SERVER, LOCAL DEVICE QUICK PIN, SQL) */}
+        <div className="rounded-xl border bg-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted/20 transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Shield className="h-4 w-4 text-primary" />
+              Qo'shimcha sozlamalar (Lokal qurilma PIN-kodi, Kompyuter/LAN Server, SQL Editor)
             </span>
-          </div>
+            {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
 
-          {cfg.mode === "supabase" && (
-            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-emerald-300">
-                  Do'kon Veb-Paroli va Shaxsiy Do'kon (APK ↔ Website)
+          {showAdvanced && (
+            <div className="p-5 pt-2 border-t grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Server / Cloud Switch */}
+              <div className="rounded-lg border p-4 space-y-3">
+                <div className="text-xs font-semibold flex items-center gap-1.5">
+                  <Server className="h-4 w-4 text-primary" /> Server turi (Bulut vs Kompyuter LAN)
                 </div>
-                {cloudStoreStatus && (
-                  <Badge
-                    variant="outline"
-                    className={
-                      cloudStoreStatus.hasPassword
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[10px]"
-                        : "border-amber-500/40 bg-amber-500/15 text-amber-300 text-[10px]"
-                    }
-                  >
-                    {cloudStoreStatus.hasPassword
-                      ? `Himoyalangan (${cloudStoreStatus.code})`
-                      : cloudStoreStatus.exists
-                        ? `Parol qo'yilmagan (${cloudStoreStatus.code})`
-                        : `Yangi kod (${cloudStoreStatus.code})`}
-                  </Badge>
-                )}
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                Shu yerda qo'yilgan <strong>Do'kon kodi</strong> va <strong>Parol</strong> bilan to'g'ridan-to'g'ri{" "}
-                <span className="font-mono text-sky-300">muzaffarzed.github.io/savdopro/</span> saytiga kirasiz.
-              </p>
-
-              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted/40 p-1 border">
-                <button
-                  type="button"
-                  onClick={() => setStoreActionMode("protect")}
-                  className={cn(
-                    "py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors truncate",
-                    storeActionMode === "protect"
-                      ? "bg-emerald-600 text-white shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {cfg.networkCode ? `Joriy: ${cfg.networkCode}` : "Amaldagi do'kon paroli"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStoreActionMode("create")}
-                  className={cn(
-                    "py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors truncate",
-                    storeActionMode === "create"
-                      ? "bg-sky-600 text-white shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  + Yangi do'kon ochish
-                </button>
-              </div>
-
-              {storeActionMode === "create" ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <Input
-                    value={newStoreCode}
-                    onChange={(e) => setNewStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
-                    placeholder="Yangi do'kon kodi * (masalan: baraka-01)"
-                    className="h-8 text-xs font-mono"
-                  />
-                  <Input
-                    value={newStoreTitle}
-                    onChange={(e) => setNewStoreTitle(e.target.value)}
-                    placeholder="Do'kon nomi (masalan: Baraka Savdo)"
-                    className="h-8 text-xs"
-                  />
-                  <Input
-                    type="password"
-                    value={storeAdminPass}
-                    onChange={(e) => setStoreAdminPass(e.target.value)}
-                    placeholder="Yangi Shaxsiy / Admin parol * (4+ belgi)"
-                    className="h-8 text-xs sm:col-span-2"
-                  />
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <Input
-                    type="password"
-                    value={storeAdminPass}
-                    onChange={(e) => setStoreAdminPass(e.target.value)}
-                    placeholder="Yangi Veb / Admin parol * (4+ belgi)"
-                    className={cn("h-8 text-xs", !cloudStoreStatus?.hasPassword && "sm:col-span-2")}
-                  />
-                  {cloudStoreStatus?.hasPassword && (
-                    <Input
-                      type="password"
-                      value={oldStorePass}
-                      onChange={(e) => setOldStorePass(e.target.value)}
-                      placeholder="Eski parol (almashtirish uchun) *"
-                      className="h-8 text-xs"
-                    />
-                  )}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  disabled={storeBusy}
-                  onClick={() => {
-                    const isCreate = storeActionMode === "create";
-                    const targetCode = (isCreate ? newStoreCode : cfg.networkCode).trim().toLowerCase().replace(/\s+/g, "-");
-                    if (targetCode.length < 3) {
-                      toast.error("Do'kon kodi kamida 3 ta belgidan iborat bo'lsin");
-                      return;
-                    }
-                    if (storeAdminPass.trim().length < 4) {
-                      toast.error("Parol kamida 4 ta belgidan iborat bo'lsin");
-                      return;
-                    }
-                    const rpcMode: "create" | "set_password" = isCreate
-                      ? "create"
-                      : cloudStoreStatus?.exists === false
-                        ? "create"
-                        : "set_password";
-
-                    setStoreBusy(true);
-                    void verifyOrCreateCloudNetwork({
-                      networkCode: targetCode,
-                      password: storeAdminPass,
-                      mode: rpcMode,
-                      title: newStoreTitle,
-                      ownerName: cfg.workerName,
-                      oldPassword: oldStorePass,
-                    })
-                      .then(async (res) => {
-                        if (!res.ok) {
-                          if ((res.error || "").includes("Could not find the function")) {
-                            toast.error("Supabase SQL hali o'rnatilmagan!", {
-                              description: "Pastdagi 'To'liq SQL kodini nusxalash' tugmasini bosib Supabase SQL Editor da 1 marta Run qiling.",
-                            });
-                          } else {
-                            toast.error(res.error || "Saqlab bo'lmadi");
-                          }
-                          return;
-                        }
-                        const finalCode = res.code || targetCode;
-                        await saveCfg(
-                          { enabled: true, mode: "supabase", networkCode: finalCode, workerRole: "boss" },
-                          `Do'kon (${finalCode}) parol bilan himoyalandi!`
-                        );
-                        setCloudStoreStatus({
-                          exists: true,
-                          hasPassword: true,
-                          code: finalCode,
-                          title: res.title,
-                        });
-                        setStoreAdminPass("");
-                        setOldStorePass("");
-                        setNewStoreCode("");
-                        setNewStoreTitle("");
-                        setStoreActionMode("protect");
-                        if (isCreate || rpcMode === "create") {
-                          const pushRes = await pushLocalChangesToNetwork({ forceAll: true, silent: true });
-                          if (pushRes.ok) {
-                            toast.success("Yangi do'kon bazasi saytga yuklandi!");
-                          }
-                        }
-                      })
-                      .finally(() => setStoreBusy(false));
-                  }}
-                >
-                  {storeBusy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Lock className="h-3.5 w-3.5 mr-1" />}
-                  {storeActionMode === "create"
-                    ? "Yangi Do'kon Yaratish va Yuklash"
-                    : cloudStoreStatus?.hasPassword
-                      ? "Veb-Parolni Yangilash"
-                      : "Do'konga Veb-Parol Qo'yish"}
-                </Button>
-
-                {cfg.networkCode && (
+                <div className="flex gap-2">
                   <Button
-                    type="button"
+                    size="sm"
+                    variant={cfg.mode === "supabase" ? "default" : "outline"}
+                    className="flex-1 gap-1.5 text-xs"
+                    onClick={() => void saveCfg({ mode: "supabase" }, "Supabase 24/7 bulut tanlandi")}
+                  >
+                    <Cloud className="h-3.5 w-3.5" /> Supabase Bulut
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={cfg.mode === "server" ? "default" : "outline"}
+                    className="flex-1 gap-1.5 text-xs"
+                    onClick={() => void saveCfg({ mode: "server" }, "Lokal Kompyuter server tanlandi")}
+                  >
+                    <Server className="h-3.5 w-3.5" /> Kompyuter / URL
+                  </Button>
+                </div>
+                {cfg.mode === "server" && (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Server manzili (URL)</Label>
+                    <Input
+                      value={cfg.serverUrl}
+                      onChange={(e) => setCfg({ ...cfg, serverUrl: e.target.value })}
+                      placeholder="http://192.168.1.50:8787"
+                      className="text-xs"
+                    />
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-1">
+                  <Label htmlFor="auto-sync" className="text-xs">Internet chiqqanda avto-yuborish</Label>
+                  <Switch
+                    id="auto-sync"
+                    checked={cfg.autoSync}
+                    onCheckedChange={(v) => void saveCfg({ autoSync: v }, "Avto-sinxronlash yangilandi")}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
                     size="sm"
                     variant="outline"
-                    className="gap-1.5 text-xs border-sky-500/30 text-sky-300 hover:bg-sky-500/10"
-                    onClick={() =>
-                      void copyText(
-                        `https://muzaffarzed.github.io/savdopro/?store=${encodeURIComponent(cfg.networkCode)}`,
-                        "Saytga kirish havolasi"
-                      )
-                    }
+                    onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "To'liq SQL kodi")}
+                    className="text-xs gap-1"
                   >
-                    <Globe className="h-3.5 w-3.5" /> Sayt kirish havolasi
+                    <Copy className="h-3 w-3" /> SQL kodini nusxalash
                   </Button>
-                )}
+                  <a
+                    href={SUPABASE_SQL_EDITOR_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 h-8 px-3 rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-400 text-xs font-medium"
+                  >
+                    Supabase SQL Editor
+                  </a>
+                </div>
               </div>
-            </div>
-          )}
 
-          {cfg.lastSyncError && (
-            <div className="text-xs text-rose-300 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 space-y-2">
-              <div>Oxirgi xatolik: {cfg.lastSyncError}</div>
-              {(cfg.lastSyncError.includes("Could not find the function") ||
-                cfg.lastSyncError.includes("schema cache") ||
-                cfg.lastSyncError.includes("sp_sync_")) && (
-                <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200 space-y-2">
-                  <div className="font-semibold">
-                    Sabab: Supabase loyihangizga hali SQL jadvallar o'rnatilmagan!
+              {/* Local Device Quick PIN */}
+              <div className="rounded-lg border p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold flex items-center gap-1.5 text-sky-400">
+                    <Lock className="h-4 w-4" /> Tez Ekran PIN-kodi (Faqat shu qurilma)
                   </div>
-                  <div className="text-[11px] text-amber-200/85">
-                    Pastdagi 2 ta tugmadan SQL kodini nusxalab Supabase SQL Editor ga 1 marta joylab Run bosing — shundan keyin barcha navbatlar avtomatik saytga chiqadi:
+                  <Badge variant="outline" className="text-[10px]">
+                    {pinCfg.enabled ? "Yoqilgan" : "O'chiq"}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Saytga kirish paroli yuqoridagi «Ratsiya Kanali» da qo'yiladi. Bu esa faqat shu qurilmaga tezkor ekran qulfi qo'yadi.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                  <Input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="4–6 raqam (masalan: 2026)"
+                    value={newPinInput}
+                    onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    className="font-mono h-8 text-xs"
+                  />
+                  <div className="flex items-center justify-between rounded-md border px-2.5 py-1.5 text-[11px]">
+                    <span>APK da ham so'rasinmi?</span>
+                    <Switch checked={pinOnApk} onCheckedChange={setPinOnApk} />
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    className="text-xs gap-1"
+                    onClick={() => {
+                      void enableWebPinLock(newPinInput, pinOnApk)
+                        .then(() => {
+                          setPinCfg(getWebPinConfig());
+                          setNewPinInput("");
+                          toast.success("Tez PIN-kod saqlandi!");
+                        })
+                        .catch((e) => toast.error((e as Error).message));
+                    }}
+                  >
+                    <Lock className="h-3 w-3" /> PIN saqlash
+                  </Button>
+                  {pinCfg.enabled && (
                     <Button
                       size="sm"
                       variant="outline"
-                      className="h-7 text-[11px] border-amber-400/40 text-amber-200 hover:bg-amber-500/20"
-                      onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "To'liq SQL kodi")}
+                      className="text-xs text-rose-400 border-rose-500/40"
+                      onClick={() => {
+                        disableWebPinLock();
+                        setPinCfg(getWebPinConfig());
+                        toast.success("PIN o'chirildi");
+                      }}
                     >
-                      <Copy className="h-3 w-3 mr-1" /> SQL kodini nusxalash
+                      O'chirish
                     </Button>
-                    <a
-                      href={SUPABASE_SQL_EDITOR_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-amber-500 text-slate-950 font-semibold text-[11px] hover:bg-amber-400"
+                  )}
+                  {!isAndroidNativeApp() && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-xs gap-1"
+                      onClick={() => {
+                        signOutWebsiteStore();
+                        toast.info("Sayt hisobidan chiqildi");
+                      }}
                     >
-                      Supabase SQL Editor ochish
-                    </a>
-                  </div>
+                      <LogOut className="h-3 w-3" /> Saytdan chiqish
+                    </Button>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={handleTest} disabled={testing} className="gap-1.5">
-              {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              Tekshirish
-            </Button>
-            <Button size="sm" onClick={() => void handlePush(false)} disabled={pushing} className="gap-1.5">
-              {pushing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UploadCloud className="h-3.5 w-3.5" />}
-              Hozir yuborish
-            </Button>
-            <Button size="sm" variant="secondary" onClick={handlePull} disabled={pulling} className="gap-1.5">
-              {pulling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-              Katalogni tortish
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => void handlePush(true)}>
-              Hammasini qayta yuklash
-            </Button>
-          </div>
-        </div>
-
-        {/* CARD 4: QR SHARE & SERVER LAUNCH GUIDE */}
-        <div className="rounded-xl border bg-card p-5 space-y-4">
-          <h2 className="text-base font-semibold flex items-center gap-2">
-            <QrCode className="h-4 w-4 text-amber-400" />
-            Ishchilarni 1 Skan Bilan Tarmoqqa Qo'shish
-          </h2>
-
-          {qrDataUrl ? (
-            <div className="flex flex-col sm:flex-row items-center gap-4 rounded-lg border bg-muted/20 p-3">
-              <img src={qrDataUrl} alt="Tarmoq QR kodi" className="h-36 w-36 rounded-lg bg-white p-1.5" />
-              <div className="space-y-2 text-xs">
-                <div className="font-medium">Tezkor ulanish havolasi tayyor:</div>
-                <p className="text-muted-foreground">
-                  Ushbu havolani Telegramdan ishchilarga tashlasangiz yoki kameradan skan qilsalar,
-                  server manzili va maxfiy kod avtomatik o'rnashadi.
-                </p>
-                <Button size="sm" variant="outline" onClick={() => void copyText(joinUrl, "Ulanish havolasi")} className="gap-1.5">
-                  <Copy className="h-3.5 w-3.5" /> Havolani nusxalash
-                </Button>
               </div>
             </div>
-          ) : (
-            <div className="rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
-              Avval yuqoridan Server manzilini (yoki Supabase rejimini) kiriting — shu yerda ishchilar uchun tayyor QR-kod chiqadi.
-            </div>
           )}
-
-          <div className="rounded-lg border bg-muted/30 p-3.5 space-y-2 text-xs">
-            <div className="font-semibold flex items-center gap-1.5">
-              <Shield className="h-3.5 w-3.5 text-primary" /> Kompyuter yoki Bulut Serverini yoqish:
-            </div>
-            <p className="text-muted-foreground">
-              1) <strong>Boshliq Kompyuteri (bugun tayyor):</strong> <code className="text-foreground">sync-server/SavdoPro-Tarmoq-Server.bat</code> faylini ikki marta bosing — kompyuterda 8787-port va <code className="text-foreground">cloudflared</code> HTTPS tunnel ochiladi.
-            </p>
-            <p className="text-muted-foreground">
-              2) <strong>Supabase 24/7 Bulut:</strong> Agar kompyuter o'chib yursa ham ishlashi uchun Supabase SQL Editor ga{" "}
-              <code className="text-foreground">20261203030000_savdopro_complete_cloud_setup.sql</code> skriptini 1 marta joylang.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "To'liq SQL kodi")}
-                className="gap-1.5"
-              >
-                <Copy className="h-3.5 w-3.5" /> To'liq SQL kodini nusxalash
-              </Button>
-              <a
-                href={SUPABASE_SQL_EDITOR_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-400 text-xs font-medium hover:bg-sky-500/20 transition-colors"
-              >
-                Supabase SQL Editor ochish
-              </a>
-            </div>
-          </div>
-        </div>
-
-        {/* CARD 5: OFFICIAL WEBSITE & WEB PIN SECURITY */}
-        <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold flex items-center gap-2 text-sky-400">
-                <Globe className="h-4 w-4" />
-                Tez PIN-kod Qulfi (Ushbu Qurilma Uchun)
-              </h2>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Rasmiy{" "}
-                <a
-                  href="https://muzaffarzed.github.io/savdopro/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-sky-300 underline font-mono"
-                >
-                  muzaffarzed.github.io/savdopro/
-                </a>{" "}
-                saytiga boshqa kompyuter/telefondan kirish paroli yuqoridagi «Do'kon Veb-Paroli» bo'limida o'rnatiladi. Bu yerdagi PIN-kod esa aynan shu qurilmada tezkor qulf qo'yish uchun xizmat qiladi.
-              </p>
-            </div>
-            <Badge
-              variant="outline"
-              className={
-                pinCfg.enabled
-                  ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/15 text-[11px]"
-                  : "border-border text-muted-foreground text-[11px]"
-              }
-            >
-              {pinCfg.enabled ? "PIN Himoya Yoqilgan" : "PIN O'rnatilmagan"}
-            </Badge>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <div className="space-y-1">
-              <Label className="text-xs flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 text-amber-400" />
-                Yangi 4–6 xonali PIN-kod
-              </Label>
-              <Input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="Masalan: 2026"
-                value={newPinInput}
-                onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                className="font-mono"
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border bg-card/60 px-3 py-2">
-              <div className="text-xs">
-                <div className="font-medium">APK ilovada ham so'ralsinmi?</div>
-                <div className="text-[10px] text-muted-foreground">O'chiq bo'lsa faqat brauzer saytda so'raydi</div>
-              </div>
-              <Switch checked={pinOnApk} onCheckedChange={setPinOnApk} />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              className="gap-1.5 bg-sky-500 hover:bg-sky-600 text-white"
-              onClick={() => {
-                void enableWebPinLock(newPinInput, pinOnApk)
-                  .then(() => {
-                    setPinCfg(getWebPinConfig());
-                    setNewPinInput("");
-                    toast.success("PIN-kod himoyasi saqlandi!");
-                  })
-                  .catch((e) => toast.error((e as Error).message));
-              }}
-            >
-              <Lock className="h-3.5 w-3.5" /> PIN-kodni saqlash
-            </Button>
-            {pinCfg.enabled && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-rose-400 border-rose-500/40 hover:bg-rose-500/10"
-                onClick={() => {
-                  disableWebPinLock();
-                  setPinCfg(getWebPinConfig());
-                  toast.success("PIN-kod himoyasi o'chirildi");
-                }}
-              >
-                PIN himoyani o'chirish
-              </Button>
-            )}
-            {!isAndroidNativeApp() && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-1.5"
-                onClick={() => {
-                  signOutWebsiteStore();
-                  toast.info("Do'kon hisobidan chiqildi");
-                }}
-              >
-                <LogOut className="h-3.5 w-3.5" /> Chiqish / Boshqa do'konga kirish
-              </Button>
-            )}
-          </div>
         </div>
       </div>
     </div>

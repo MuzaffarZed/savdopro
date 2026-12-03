@@ -1,10 +1,10 @@
 {
-  "versionCode": 32,
-  "versionName": "2.6.28",
+  "versionCode": 33,
+  "versionName": "2.6.29",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.28 (APK #32) — APK ↔ Website Parol va Do'kon Integratsiyasi:\n- Do'kon Veb-Parolini APK da qo'yish va saytda (muzaffarzed.github.io/savdopro/) kirish to'liq birlashtirildi\n- HTTP/HTTPS/WebView hamma joyda bir xil SHA-256 parol xeshlash, saytga ?store= tezkor kirish havolasi\n- Do'kon almashtirilganda sinxron tarixni tozalash va yangi do'konni avtomatik bulutga yuklash",
+  "releaseNotes": "SavdoPro v2.6.29 (APK #33) — Ratsiya Kanallari, Oson Parol & 0 Aralashuv:\n- Xuddi ratsiya kabi 1-bosishda kanal tanlash (0-Kanal Oflayn, Shaxsiy parollangan kanallar, Yangi kanal ochish)\n- 2 kishining savdosi bir-biriga aralashishiga chek qo'yildi (yangi qurilmalar 0-kanalda ochiladi, ishchi telefoniga begona sotuv tushmaydi, Boshliq panelida #id bilan ajraladi)\n- Parollangan kanallarni Supabase RPC darajasida ham qulflash va aralashgan cheklarni 1-bosishda tozalash",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

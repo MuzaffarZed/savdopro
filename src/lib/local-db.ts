@@ -107,6 +107,7 @@ export interface SyncNetworkConfig {
   mode: "server" | "supabase";
   serverUrl: string;
   networkCode: string;
+  channelPasswordHash?: string | null;
   workerId: string;
   workerName: string;
   workerRole: "worker" | "boss";
@@ -535,8 +536,9 @@ function buildDefaultSyncConfig(preserveLegacyStore = false): SyncNetworkConfig 
     mode: "supabase",
     serverUrl: "",
     networkCode: preserveLegacyStore ? "savdopro-2026" : "",
+    channelPasswordHash: null,
     workerId: devId.replace("dev_", "w_"),
-    workerName: preserveLegacyStore ? "Muzaffar" : "Foydalanuvchi",
+    workerName: preserveLegacyStore ? "Muzaffar" : `Sotuvchi-${devId.slice(-4)}`,
     workerRole: "worker",
     branchLabel: "Asosiy",
     deviceId: devId,
@@ -550,23 +552,17 @@ function buildDefaultSyncConfig(preserveLegacyStore = false): SyncNetworkConfig 
 async function readSyncConfigInternal(db: IDBPDatabase): Promise<SyncNetworkConfig> {
   const row = await db.get(STORES.meta, "sync_config");
   if (!row?.value || typeof row.value !== "object") {
-    // Mavjud ilovadan yangilanganda eski bazani (savdopro-2026) yo'qotmay saqlab qolamiz,
-    // lekin mutlaqo yangi begona qurilmalar avtomatik Mustaqil (shaxsiy) rejimda ochiladi.
-    const [salesCnt, custCnt, prodCnt] = await Promise.all([
-      db.count(STORES.sales),
-      db.count(STORES.customers),
-      db.count(STORES.products),
-    ]);
-    const hasExistingData = salesCnt > 0 || custCnt > 0 || prodCnt > 0;
-    const defaults = buildDefaultSyncConfig(hasExistingData);
-    return defaults;
+    // Har qanday yangi qurilma sukut bo'yicha 0-kanalda (Mustaqil / Oflayn) ochiladi —
+    // 2 kishining savdosi tasodifan bitta umumiy kanalga aralashib ketmaydi.
+    return buildDefaultSyncConfig(false);
   }
-  const defaults = buildDefaultSyncConfig(true);
+  const defaults = buildDefaultSyncConfig(false);
   const saved = row.value as Partial<SyncNetworkConfig>;
   return {
     ...defaults,
     ...saved,
     networkCode: saved.networkCode !== undefined ? String(saved.networkCode).trim() : defaults.networkCode,
+    channelPasswordHash: saved.channelPasswordHash ?? null,
     workerId: saved.workerId?.trim() || defaults.workerId,
     workerName: saved.workerName?.trim() || defaults.workerName,
     deviceId: saved.deviceId?.trim() || defaults.deviceId,
@@ -585,12 +581,20 @@ export async function saveSyncNetworkConfig(
   const prev = await readSyncConfigInternal(db);
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : prev.enabled;
   const rawCode = (patch.networkCode !== undefined ? patch.networkCode : prev.networkCode).trim().toLowerCase();
+  const codeChanged = prev.networkCode !== rawCode;
+  const nextSecret =
+    patch.channelPasswordHash !== undefined
+      ? patch.channelPasswordHash
+      : codeChanged
+        ? null
+        : prev.channelPasswordHash ?? null;
   const next: SyncNetworkConfig = {
     ...prev,
     ...patch,
     enabled: nextEnabled,
     serverUrl: (patch.serverUrl !== undefined ? patch.serverUrl : prev.serverUrl).trim().replace(/\/+$/, ""),
     networkCode: rawCode,
+    channelPasswordHash: nextSecret,
     workerName: (patch.workerName !== undefined ? patch.workerName : prev.workerName).trim() || prev.workerName,
     workerId: (patch.workerId !== undefined ? patch.workerId : prev.workerId).trim() || prev.workerId,
     branchLabel: (patch.branchLabel !== undefined ? patch.branchLabel : prev.branchLabel).trim() || "Asosiy",
@@ -2762,6 +2766,8 @@ export async function applySyncedCatalogFromServer(payload: {
   deletedProductIds?: string[];
   deletedCustomerIds?: string[];
   syncCustomerBalances?: boolean;
+  onlyWorkerId?: string | null;
+  onlyDeviceId?: string | null;
 }): Promise<{ productsMerged: number; customersMerged: number; salesMerged: number; paymentsMerged: number }> {
   const db = await ensureLocalDB();
   const now = new Date().toISOString();
@@ -2994,6 +3000,13 @@ export async function applySyncedCatalogFromServer(payload: {
 
     if (Array.isArray(payload.sales)) {
       for (const rs of payload.sales) {
+        if (payload.onlyWorkerId) {
+          const rwId = rs.worker_id || rs.created_by || "";
+          const rdId = rs.device_id || "";
+          if (rwId !== payload.onlyWorkerId && (!payload.onlyDeviceId || rdId !== payload.onlyDeviceId)) {
+            continue;
+          }
+        }
         const sid = String(rs.id || "").trim();
         const idem = String(rs.idempotency_key || sid).trim();
         if (!sid && !idem) continue;
@@ -3040,6 +3053,13 @@ export async function applySyncedCatalogFromServer(payload: {
 
     if (Array.isArray(payload.payments)) {
       for (const rp of payload.payments) {
+        if (payload.onlyWorkerId) {
+          const rwId = rp.worker_id || rp.created_by || "";
+          const rdId = rp.device_id || "";
+          if (rwId !== payload.onlyWorkerId && (!payload.onlyDeviceId || rdId !== payload.onlyDeviceId)) {
+            continue;
+          }
+        }
         const pid = String(rp.id || "").trim();
         const idem = String(rp.idempotency_key || pid).trim();
         if (!pid && !idem) continue;
@@ -3109,4 +3129,56 @@ export async function applySyncedCatalogFromServer(payload: {
   if (salesMerged > 0) notifyChange(STORES.sales);
   if (paymentsMerged > 0) notifyChange(STORES.payments);
   return { productsMerged, customersMerged, salesMerged, paymentsMerged };
+}
+
+export async function countOtherWorkersLocalSales(): Promise<number> {
+  const db = await ensureLocalDB();
+  const [cfg, salesAll] = await Promise.all([
+    readSyncConfigInternal(db),
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+  ]);
+  return salesAll.filter(
+    (s) =>
+      !s.deleted_at &&
+      s.created_by === "sync-server" &&
+      Boolean(s.worker_id) &&
+      s.worker_id !== cfg.workerId &&
+      (!cfg.deviceId || s.device_id !== cfg.deviceId)
+  ).length;
+}
+
+export async function purgeOtherWorkersLocalSales(): Promise<{ salesRemoved: number; paymentsRemoved: number }> {
+  const db = await ensureLocalDB();
+  const [cfg, salesAll, paymentsAll] = await Promise.all([
+    readSyncConfigInternal(db),
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+  ]);
+  let salesRemoved = 0;
+  let paymentsRemoved = 0;
+  for (const s of salesAll) {
+    if (
+      s.created_by === "sync-server" &&
+      Boolean(s.worker_id) &&
+      s.worker_id !== cfg.workerId &&
+      (!cfg.deviceId || s.device_id !== cfg.deviceId)
+    ) {
+      await db.delete(STORES.sales, s.id);
+      salesRemoved += 1;
+    }
+  }
+  for (const p of paymentsAll) {
+    if (
+      p.created_by === "sync-server" &&
+      Boolean(p.worker_id) &&
+      p.worker_id !== cfg.workerId &&
+      (!cfg.deviceId || p.device_id !== cfg.deviceId)
+    ) {
+      await db.delete(STORES.payments, p.id);
+      paymentsRemoved += 1;
+    }
+  }
+  if (salesRemoved > 0) notifyChange(STORES.sales);
+  if (paymentsRemoved > 0) notifyChange(STORES.payments);
+  return { salesRemoved, paymentsRemoved };
 }
