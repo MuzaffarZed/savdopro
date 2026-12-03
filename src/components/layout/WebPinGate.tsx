@@ -9,6 +9,7 @@ import {
   generateEasyChannelCode,
   getSavedWalkieChannels,
   getWebPinConfig,
+  parseWalkieInviteInput,
   signInWebsiteToStore,
   signOutWebsiteStore,
   verifyAndUnlockWebPin,
@@ -30,15 +31,19 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
   const [busy, setBusy] = useState(false);
 
   const [savedChannels] = useState<SavedWalkieChannel[]>(() => getSavedWalkieChannels());
+  const [initialInvite] = useState(() =>
+    typeof window !== "undefined" ? parseWalkieInviteInput(window.location.href) : null
+  );
   const [storeCode, setStoreCode] = useState(() => {
+    if (initialInvite?.code) return initialInvite.code;
     if (typeof window === "undefined") return "";
     const qs = new URLSearchParams(window.location.search);
     return (qs.get("store") || qs.get("kanal") || qs.get("joinCode") || "").trim().toLowerCase().replace(/\s+/g, "-");
   });
-  const [password, setPassword] = useState("");
+  const [password, setPassword] = useState(() => initialInvite?.password || "");
   const [storeTitle, setStoreTitle] = useState("");
-  const [profileName, setProfileName] = useState("Muzaffar (Veb)");
-  const [role, setRole] = useState<"boss" | "worker">("boss");
+  const [profileName, setProfileName] = useState("");
+  const [role, setRole] = useState<"boss" | "worker">(() => initialInvite?.role || "boss");
   const [rememberDevice, setRememberDevice] = useState(true);
 
   useEffect(() => {
@@ -48,8 +53,12 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
         if (cfg.networkCode) {
           setStoreCode(cfg.networkCode);
         }
-        if (cfg.workerName && cfg.workerName !== "Foydalanuvchi") {
-          setProfileName(cfg.workerName);
+        if (
+          cfg.workerName &&
+          cfg.workerName !== "Foydalanuvchi" &&
+          !cfg.workerName.startsWith("Sotuvchi-")
+        ) {
+          setProfileName((prev) => prev || cfg.workerName);
         }
       })
       .catch(() => null);
@@ -247,23 +256,29 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
             void handleStoreSubmit(view === "create" ? "create" : "login");
           }}
         >
+          {initialInvite?.code && initialInvite?.password && view === "login" && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+              Tayyor taklif ochildi (Kanal: <strong className="font-mono">{initialInvite.code}</strong>) — faqat ismingizni yozib <strong>Kirish</strong> tugmasini bosing!
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label className="text-xs">Ratsiya kanal kodi *</Label>
+              <Label className="text-xs">Kanal raqami (yoki kodi) *</Label>
               {view === "create" && (
                 <button
                   type="button"
                   onClick={() => setStoreCode(generateEasyChannelCode())}
                   className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
                 >
-                  <Sparkles className="h-3 w-3" /> Tayyor kod berish
+                  <Sparkles className="h-3 w-3" /> Yangi raqam berish
                 </button>
               )}
             </div>
             <Input
               value={storeCode}
               onChange={(e) => setStoreCode(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
-              placeholder="Masalan: savdopro-2026 yoki kanal-4829"
+              placeholder="Masalan: 5024 yoki savdopro-2026"
               className="font-mono"
             />
             {view === "login" && (
@@ -304,7 +319,7 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
 
           {view === "create" && (
             <div className="space-y-1">
-              <Label className="text-xs">Do'kon nomi</Label>
+              <Label className="text-xs">Do'kon nomi (ixtiyoriy)</Label>
               <Input
                 value={storeTitle}
                 onChange={(e) => setStoreTitle(e.target.value)}
@@ -315,20 +330,20 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label className="text-xs">Sizning ismingiz (Profil)</Label>
+              <Label className="text-xs">Ismingiz *</Label>
               <Input
                 value={profileName}
                 onChange={(e) => setProfileName(e.target.value)}
-                placeholder="Muzaffar (Veb)"
+                placeholder="Masalan: Muzaffar"
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">Shaxsiy / Admin parol *</Label>
+              <Label className="text-xs">Parol * (4+ belgi)</Label>
               <Input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Kamida 4 belgi"
+                placeholder="Masalan: 4455"
               />
             </div>
           </div>

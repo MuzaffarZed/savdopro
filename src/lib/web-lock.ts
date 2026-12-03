@@ -25,8 +25,71 @@ export interface SavedWalkieChannel {
 }
 
 export function generateEasyChannelCode(): string {
-  const num = Math.floor(1000 + Math.random() * 9000);
-  return `kanal-${num}`;
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+export function buildWalkieInviteUrl(params: {
+  code: string;
+  password?: string;
+  role?: "worker" | "boss";
+}): string {
+  const cleanCode = params.code.trim().toLowerCase().replace(/\s+/g, "-");
+  const base = "https://muzaffarzed.github.io/savdopro/";
+  if (!cleanCode) return base;
+  if (params.password?.trim()) {
+    try {
+      const payload = JSON.stringify({
+        c: cleanCode,
+        p: params.password.trim(),
+        r: params.role || "worker",
+      });
+      const encoded = btoa(unescape(encodeURIComponent(payload)));
+      return `${base}#ulash=${encodeURIComponent(encoded)}`;
+    } catch {
+      // fallback
+    }
+  }
+  return `${base}?store=${encodeURIComponent(cleanCode)}`;
+}
+
+export function parseWalkieInviteInput(raw: string): {
+  code?: string;
+  password?: string;
+  role?: "worker" | "boss";
+} | null {
+  const txt = (raw || "").trim();
+  if (!txt) return null;
+  try {
+    const hashMatch = txt.match(/#ulash=([^&\s]+)/);
+    if (hashMatch?.[1]) {
+      const jsonStr = decodeURIComponent(escape(atob(decodeURIComponent(hashMatch[1]))));
+      const parsed = JSON.parse(jsonStr) as { c?: string; p?: string; r?: "worker" | "boss" };
+      if (parsed?.c) {
+        return {
+          code: String(parsed.c).trim().toLowerCase(),
+          password: parsed.p ? String(parsed.p).trim() : undefined,
+          role: parsed.r === "boss" ? "boss" : "worker",
+        };
+      }
+    }
+    if (txt.includes("store=") || txt.includes("joinCode=") || txt.includes("kanal=")) {
+      const fakeUrl = new URL(txt.startsWith("http") ? txt : `https://x.local/?${txt.split("?")[1] || txt}`);
+      const c = fakeUrl.searchParams.get("store") || fakeUrl.searchParams.get("kanal") || fakeUrl.searchParams.get("joinCode");
+      if (c) {
+        return { code: c.trim().toLowerCase() };
+      }
+    }
+    // Quick shorthand: "5024/4455" or "5024 4455" or "5024:4455" (never match http(s):// URLs!)
+    if (!/^https?:\/\//i.test(txt)) {
+      const pair = txt.match(/^([a-zA-Z0-9_-]{3,32})[\s/:]+([^\s]{4,32})$/);
+      if (pair) {
+        return { code: pair[1].toLowerCase(), password: pair[2] };
+      }
+    }
+  } catch {
+    // ignore malformed invite string
+  }
+  return null;
 }
 
 export function getSavedWalkieChannels(): SavedWalkieChannel[] {
@@ -190,7 +253,11 @@ export async function signInWebsiteToStore(params: {
   role?: "boss" | "worker";
   rememberDevice?: boolean;
 }): Promise<{ ok: boolean; needsPasswordSetup?: boolean; message: string }> {
-  const cleanName = (params.profileName || "").trim() || "Foydalanuvchi (Veb)";
+  const rawName = (params.profileName || "").trim();
+  if ((params.mode === "create" || params.mode === "login") && rawName.length < 2) {
+    return { ok: false, message: "Ismingizni kiriting (masalan: Sarvar yoki Muzaffar)" };
+  }
+  const cleanName = rawName || "Foydalanuvchi (Veb)";
 
   if (params.mode === "offline_local") {
     await saveSyncNetworkConfig({

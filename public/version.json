@@ -1,10 +1,10 @@
 {
-  "versionCode": 33,
-  "versionName": "2.6.29",
+  "versionCode": 34,
+  "versionName": "2.6.30",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.29 (APK #33) — Ratsiya Kanallari, Oson Parol & 0 Aralashuv:\n- Xuddi ratsiya kabi 1-bosishda kanal tanlash (0-Kanal Oflayn, Shaxsiy parollangan kanallar, Yangi kanal ochish)\n- 2 kishining savdosi bir-biriga aralashishiga chek qo'yildi (yangi qurilmalar 0-kanalda ochiladi, ishchi telefoniga begona sotuv tushmaydi, Boshliq panelida #id bilan ajraladi)\n- Parollangan kanallarni Supabase RPC darajasida ham qulflash va aralashgan cheklarni 1-bosishda tozalash",
+  "releaseNotes": "SavdoPro v2.6.30 (APK #34) — 3 Soniyali Eng Sodda Ulanish (Oddiy Odamlar Uchun):\n- 2 ta aniq tanlov: «Men Ishchiman (Boshliqqa ulanaman)» va «Men Boshliqman (4 xonali tayyor raqam)»\n- Bitta bosishda ulanish + ism saqlash, 1 ta umumiy «Sinxronlash» tugmasi va Telegramga tayyor taklif havolasi (#ulash=)\n- Saytga taklif havolasidan kirganda faqat ismingizni yozib Kirish tugmasini bosish kifoya",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }
