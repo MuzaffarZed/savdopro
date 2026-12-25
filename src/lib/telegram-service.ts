@@ -503,23 +503,21 @@ async function resolveCustomerByTelegramChatId(chatId: number): Promise<Customer
 export async function verifyAndBindCustomerTelegram(
   rawToken: string,
   chatId: number,
-  username?: string
-): Promise<{ ok: boolean; customerId?: string; error?: string }> {
+  username?: string,
+  opts?: { forceRelink?: boolean }
+): Promise<{
+  ok: boolean;
+  customerId?: string;
+  customerName?: string;
+  alreadyLinkedTo?: { customerId: string; name: string; phone?: string | null; username?: string | null };
+  targetCustomer?: { customerId: string; name: string; phone?: string | null };
+  error?: string;
+}> {
   const tokenHash = await computeSha256(rawToken);
   const now = new Date();
-
-  // 1. Bir Telegram hisobini boshqa mijozga noqonuniy ulanishidan himoya
   const local = loadLocalLinks();
-  for (const [, link] of Object.entries(local)) {
-    if (link.telegramChatId === chatId && link.linkStatus === "linked" && link.tokenHash !== tokenHash) {
-      return {
-        ok: false,
-        error: "Ushbu Telegram hisobi allaqachon boshqa do'kon mijoziga bog'langan.",
-      };
-    }
-  }
 
-  // 2. Token mosligini topish
+  // 1. Token mosligini avval topamiz (shunda eski va yangi mijoz ismini aniq ko'rsata olamiz)
   let targetCustomerId: string | null = null;
   for (const [cid, link] of Object.entries(local)) {
     if (link.tokenHash === tokenHash) {
@@ -535,7 +533,66 @@ export async function verifyAndBindCustomerTelegram(
     return { ok: false, error: "Ulanish kodi topilmadi yoki allaqachon ishlatilgan." };
   }
 
-  // 3. Bog'lashni yakunlash (Tokenni bir martalik qilib bekor qilish)
+  let localCustomers: LocalCustomer[] = [];
+  try {
+    localCustomers = await listLocalCustomers();
+  } catch {}
+  const targetCustObj = localCustomers.find((c) => c.id === targetCustomerId);
+
+  // 2. Shu Telegram chatId boshqa mijozga bog'langan bo'lsa tekshirish
+  const conflictingEntries = Object.entries(local).filter(
+    ([cid, link]) =>
+      cid !== targetCustomerId &&
+      link.telegramChatId === chatId &&
+      link.linkStatus === "linked"
+  );
+
+  if (conflictingEntries.length > 0 && !opts?.forceRelink) {
+    const [prevCid, prevLink] = conflictingEntries[0];
+    const prevCustObj = localCustomers.find((c) => c.id === prevCid);
+    const prevName = prevCustObj?.name || `Mijoz #${prevCid.slice(0, 6)}`;
+    return {
+      ok: false,
+      alreadyLinkedTo: {
+        customerId: prevCid,
+        name: prevName,
+        phone: prevCustObj?.phone ?? null,
+        username: prevLink.telegramUsername ?? null,
+      },
+      targetCustomer: {
+        customerId: targetCustomerId,
+        name: targetCustObj?.name || "Yangi mijoz",
+        phone: targetCustObj?.phone ?? null,
+      },
+      error: `Ushbu Telegram hisobi avval "${prevName}" profiliga bog'langan.`,
+    };
+  }
+
+  // 3. Agar "Almashtirish (relink)" tanlangan bo'lsa — eski bog'lanishni xavfsiz uzamiz
+  if (conflictingEntries.length > 0 && opts?.forceRelink) {
+    for (const [prevCid, prevLink] of conflictingEntries) {
+      local[prevCid] = {
+        ...prevLink,
+        telegramChatId: null,
+        telegramUsername: null,
+        linkStatus: "disconnected",
+        updatedAt: now.toISOString(),
+      };
+      try {
+        await supabase
+          .from("customer_telegram_links" as never)
+          .update({
+            telegram_chat_id: null,
+            telegram_username: null,
+            link_status: "disconnected",
+            updated_at: now.toISOString(),
+          } as never)
+          .eq("customer_id", prevCid);
+      } catch {}
+    }
+  }
+
+  // 4. Bog'lashni yakunlash (Tokenni bir martalik qilib bekor qilish)
   local[targetCustomerId] = {
     ...local[targetCustomerId],
     telegramChatId: chatId,
@@ -570,7 +627,11 @@ export async function verifyAndBindCustomerTelegram(
     );
   }
 
-  return { ok: true, customerId: targetCustomerId };
+  return {
+    ok: true,
+    customerId: targetCustomerId,
+    customerName: targetCustObj?.name || undefined,
+  };
 }
 
 // ======================= EXACT SHABLON FORMATTERLAR (UZBEK UZS) =======================
@@ -1683,6 +1744,12 @@ export async function pollTelegramBotUpdates(): Promise<{
 
     const updates = data.result as Array<{
       update_id: number;
+      callback_query?: {
+        id: string;
+        from: { id: number; username?: string; first_name?: string };
+        message?: { chat: { id: number } };
+        data?: string;
+      };
       message?: {
         message_id: number;
         chat: { id: number; username?: string; first_name?: string; last_name?: string };
@@ -1704,6 +1771,62 @@ export async function pollTelegramBotUpdates(): Promise<{
     for (const update of updates) {
       if (update.update_id > maxUpdateId) {
         maxUpdateId = update.update_id;
+      }
+
+      if (update.callback_query) {
+        const cb = update.callback_query;
+        const cbChatId = cb.message?.chat?.id ?? cb.from.id;
+        const cbData = cb.data || "";
+        const cbUsername = cb.from.username || "";
+        const cbSenderName = cb.from.first_name || "Mijoz";
+        try {
+          await fetchWithTimeout(
+            `https://api.telegram.org/bot${settings.botToken.trim()}/answerCallbackQuery`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callback_query_id: cb.id }),
+            },
+            4000
+          );
+        } catch {}
+
+        if (cbData.startsWith("relink:")) {
+          const rawToken = cbData.slice("relink:".length).trim();
+          if (rawToken) {
+            const bindRes = await verifyAndBindCustomerTelegram(rawToken, cbChatId, cbUsername, {
+              forceRelink: true,
+            });
+            if (bindRes.ok && bindRes.customerId) {
+              boundCustomerIds.push(bindRes.customerId);
+              const customerName = bindRes.customerName || cbSenderName;
+              const welcomeReply = [
+                `🔄 Profil muvaffaqiyatli almashtirildi!`,
+                `✅ Yangi bog'langan mijoz: ${customerName}`,
+                ``,
+                `Endi barcha cheklar va balans shu mijoz nomiga keladi.`,
+                `Dasturchi: MuzaffarZed`,
+              ].join("\n");
+              await sendTelegramDirectMessage(settings.botToken, cbChatId, welcomeReply, {
+                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              });
+              const balMsg = await buildCustomerBalanceMessage(bindRes.customerId, settings.businessName);
+              if (balMsg) {
+                await sendChunkedTelegramMessage(settings.botToken, cbChatId, balMsg, {
+                  replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                });
+              }
+            } else {
+              await sendTelegramDirectMessage(
+                settings.botToken,
+                cbChatId,
+                `⚠️ Almashtirib bo'lmadi: ${bindRes.error || "Kod muddati o'tgan. Yangi QR-kod oling."}`
+              );
+            }
+          }
+        }
+        setLastUpdateId(update.update_id);
+        continue;
       }
 
       const msg = update.message || update.edited_message;
@@ -1764,6 +1887,32 @@ export async function pollTelegramBotUpdates(): Promise<{
                   replyMarkup: CUSTOMER_BOT_KEYBOARD,
                 });
               }
+            } else if (bindRes.alreadyLinkedTo && bindRes.targetCustomer) {
+              const prev = bindRes.alreadyLinkedTo;
+              const nextC = bindRes.targetCustomer;
+              const conflictReply = [
+                `⚠️ Sizning Telegram hisobingiz avval boshqa mijozga bog'langan:`,
+                ``,
+                `👤 Avvalgi mijoz: ${prev.name}${prev.phone ? ` (${prev.phone})` : ""}`,
+                `➡️ Yangi mijoz: ${nextC.name}${nextC.phone ? ` (${nextC.phone})` : ""}`,
+                ``,
+                `Agar eski mijozdan uzib, "${nextC.name}" profiliga o'tkazmoqchi bo'lsangiz — pastdagi tugmani bosing 👇`,
+                ``,
+                `Dasturchi: MuzaffarZed`,
+              ].join("\n");
+
+              await sendTelegramDirectMessage(settings.botToken, chatId, conflictReply, {
+                replyMarkup: {
+                  inline_keyboard: [
+                    [
+                      {
+                        text: `🔄 Eskisidan uzib, "${nextC.name}" ga ulash`,
+                        callback_data: `relink:${rawToken}`,
+                      },
+                    ],
+                  ],
+                },
+              });
             } else {
               const failReply = [
                 `⚠️ Bog'lanish amalga oshmadi:`,
@@ -1785,7 +1934,11 @@ export async function pollTelegramBotUpdates(): Promise<{
           const link = await resolveCustomerByTelegramChatId(chatId);
 
           const isStartOrHelp =
-            norm === "/start" || norm === "/help" || norm === "/yordam" || norm.startsWith("/start ");
+            norm === "/start" ||
+            norm === "/help" ||
+            norm === "/yordam" ||
+            norm === "/kim" ||
+            norm.startsWith("/start ");
           const isBalanceCmd =
             norm === "/balans" ||
             norm === "/qarz" ||
@@ -1823,10 +1976,19 @@ export async function pollTelegramBotUpdates(): Promise<{
 
           if (isStartOrHelp) {
             if (link && link.linkStatus === "linked" && link.customerId) {
+              let boundName = senderName;
+              let boundPhone = "";
+              try {
+                const localCusts = await listLocalCustomers();
+                const found = localCusts.find((c) => c.id === link.customerId);
+                if (found?.name) boundName = found.name;
+                if (found?.phone) boundPhone = found.phone;
+              } catch {}
               const welcomeText = [
-                `👋 Assalomu alaykum, ${senderName}!`,
+                `👋 Assalomu alaykum, ${boundName}!`,
                 ``,
-                `${settings.businessName || "SavdoPro"} shaxsiy mijoz kabinetiga xush kelibsiz!`,
+                `👤 Bog'langan do'kon profili: ${boundName}${boundPhone ? ` (${boundPhone})` : ""}`,
+                `🏪 Do'kon: ${settings.businessName || "SavdoPro"}`,
                 ``,
                 `✅ Sizning hisobingiz ulangan. Pastdagi tugmalardan yoki buyruqlardan foydalaning:`,
                 `/balans — Joriy qarzingiz va umumiy hisob`,

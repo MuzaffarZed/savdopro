@@ -143,6 +143,12 @@ Deno.serve(async (req) => {
     }
 
     const update = (await req.json()) as {
+      callback_query?: {
+        id: string;
+        from: { id: number; username?: string; first_name?: string };
+        message?: { chat: { id: number } };
+        data?: string;
+      };
       message?: {
         chat: { id: number; username?: string; first_name?: string };
         from?: { first_name?: string; username?: string };
@@ -155,6 +161,89 @@ Deno.serve(async (req) => {
       };
     };
 
+    const botToken = String(botCfg.bot_token).trim();
+    const businessName = String(botCfg.business_name || "SavdoPro");
+
+    // 0. Inline tugma orqali profilni almashtirish (relink:<rawToken>)
+    if (update.callback_query) {
+      const cb = update.callback_query;
+      const cbChatId = cb.message?.chat?.id ?? cb.from.id;
+      const cbUsername = cb.from.username || null;
+      const cbSenderName = cb.from.first_name || "Mijoz";
+      const cbData = cb.data || "";
+
+      await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callback_query_id: cb.id }),
+      }).catch(() => {});
+
+      if (cbData.startsWith("relink:")) {
+        const rawToken = cbData.slice("relink:".length).trim();
+        const tokenHash = await sha256Hex(rawToken);
+        const { data: pending } = await admin
+          .from("sp_tg_cloud_customers")
+          .select("*")
+          .eq("network_code", networkCode)
+          .eq("token_hash", tokenHash)
+          .maybeSingle();
+
+        if (!pending || (pending.token_expires_at && new Date(pending.token_expires_at) < new Date())) {
+          await sendTelegramChunks(
+            botToken,
+            cbChatId,
+            "⚠️ Almashtirish kodi muddati tugagan yoki topilmadi. Kassirdan yangi QR-kod oling.\n\nDasturchi: MuzaffarZed",
+            false
+          );
+          return new Response(JSON.stringify({ ok: true }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        await admin
+          .from("sp_tg_cloud_customers")
+          .update({
+            telegram_chat_id: null,
+            telegram_username: null,
+            link_status: "disconnected",
+            updated_at: nowIso,
+          })
+          .eq("network_code", networkCode)
+          .eq("telegram_chat_id", cbChatId)
+          .neq("customer_id", pending.customer_id);
+
+        await admin
+          .from("sp_tg_cloud_customers")
+          .update({
+            telegram_chat_id: cbChatId,
+            telegram_username: cbUsername,
+            link_status: "linked",
+            token_hash: null,
+            token_expires_at: null,
+            linked_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("network_code", networkCode)
+          .eq("customer_id", pending.customer_id);
+
+        const custName = pending.customer_name || cbSenderName;
+        await sendTelegramChunks(
+          botToken,
+          cbChatId,
+          `🔄 Profil muvaffaqiyatli almashtirildi!\n✅ Yangi bog'langan mijoz: ${custName}\n\nEndi barcha cheklar va balans shu mijoz nomiga keladi.\nDasturchi: MuzaffarZed`,
+          true
+        );
+        if (pending.balance_msg) {
+          await sendTelegramChunks(botToken, cbChatId, pending.balance_msg, true);
+        }
+      }
+
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const msg = update.message || update.edited_message;
     if (!msg || !msg.text) {
       return new Response(JSON.stringify({ ok: true }), {
@@ -162,8 +251,6 @@ Deno.serve(async (req) => {
       });
     }
 
-    const botToken = String(botCfg.bot_token).trim();
-    const businessName = String(botCfg.business_name || "SavdoPro");
     const chatId = msg.chat.id;
     const text = msg.text.trim();
     const username = msg.from?.username || msg.chat.username || null;
@@ -205,10 +292,10 @@ Deno.serve(async (req) => {
           });
         }
 
-        // Shu chatId boshqa mijozga ulangan bo'lsa tekshirish
+        // Shu chatId boshqa mijozga ulangan bo'lsa — qaysi mijozga ulanganini ko'rsatish + 1 bosishda almashtirish tugmasi
         const { data: existingOwner } = await admin
           .from("sp_tg_cloud_customers")
-          .select("customer_id")
+          .select("customer_id, customer_name")
           .eq("network_code", networkCode)
           .eq("telegram_chat_id", chatId)
           .eq("link_status", "linked")
@@ -216,12 +303,46 @@ Deno.serve(async (req) => {
           .maybeSingle();
 
         if (existingOwner) {
-          await sendTelegramChunks(
-            botToken,
-            chatId,
-            "⚠️ Ushbu Telegram hisobi allaqachon boshqa do'kon mijoziga bog'langan.\n\nDasturchi: MuzaffarZed",
-            false
-          );
+          let prevName = existingOwner.customer_name || "";
+          let prevPhone = "";
+          if (!prevName) {
+            const { data: syncPrev } = await admin
+              .from("sp_sync_customers")
+              .select("name, phone")
+              .eq("network_code", networkCode)
+              .eq("id", existingOwner.customer_id)
+              .maybeSingle();
+            prevName = syncPrev?.name || `Mijoz #${String(existingOwner.customer_id).slice(0, 6)}`;
+            prevPhone = syncPrev?.phone || "";
+          }
+          const nextName = pending.customer_name || "Yangi mijoz";
+          await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text: [
+                `⚠️ Sizning Telegram hisobingiz avval boshqa mijozga bog'langan:`,
+                ``,
+                `👤 Avvalgi mijoz: ${prevName}${prevPhone ? ` (${prevPhone})` : ""}`,
+                `➡️ Yangi mijoz: ${nextName}`,
+                ``,
+                `Agar eski mijozdan uzib, "${nextName}" profiliga o'tkazmoqchi bo'lsangiz — pastdagi tugmani bosing 👇`,
+                ``,
+                `Dasturchi: MuzaffarZed`,
+              ].join("\n"),
+              reply_markup: {
+                inline_keyboard: [
+                  [
+                    {
+                      text: `🔄 Eskisidan uzib, "${nextName}" ga ulash`,
+                      callback_data: `relink:${rawToken}`,
+                    },
+                  ],
+                ],
+              },
+            }),
+          });
           return new Response(JSON.stringify({ ok: true }), {
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           });

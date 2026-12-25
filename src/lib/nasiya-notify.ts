@@ -511,7 +511,7 @@ export async function sendSmsMessage(
   phone: string,
   message: string,
   settings: NasiyaNotificationSettings
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; mode?: "sim_auto" | "sms_app"; error?: string }> {
   const formattedPhone = formatUzPhoneForSms(phone);
   const cleanPhone = formattedPhone.replace(/[^0-9]/g, "");
   if (!cleanPhone || cleanPhone.length < 9) {
@@ -521,7 +521,7 @@ export async function sendSmsMessage(
   // Agar telefon qurilmasidagi SIM karta orqali jo'natish bo'lsa
   if (settings.smsProvider === "device_sms") {
     const res = sendDeviceSms(formattedPhone, message, true);
-    return res.ok ? { ok: true } : { ok: false, error: res.error || "SIM-karta SMS xatosi" };
+    return res.ok ? { ok: true, mode: res.mode } : { ok: false, mode: res.mode, error: res.error || "SIM-karta SMS xatosi" };
   }
 
   // Eskiz.uz provayderi orqali HTTP API
@@ -560,7 +560,7 @@ export async function sendSmsMessage(
  */
 export async function dispatchNasiyaSaleNotification(
   data: NasiyaSaleData & { skipTelegram?: boolean }
-): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; errors?: string[] }> {
+): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; smsMode?: "sim_auto" | "sms_app"; errors?: string[] }> {
   const settings = loadNasiyaSettings();
 
   if (!settings.enabled || !settings.autoSendOnSale) {
@@ -570,6 +570,7 @@ export async function dispatchNasiyaSaleNotification(
   const errors: string[] = [];
   let tgSuccess = false;
   let smsSuccess = false;
+  let smsMode: "sim_auto" | "sms_app" | undefined;
   const tgText = buildNasiyaSaleReceiptText(data, { channel: "telegram", settings });
 
   // 1. Telegram Lichka yoki Kanal
@@ -595,8 +596,12 @@ export async function dispatchNasiyaSaleNotification(
   if (settings.smsEnabled && data.customerPhone) {
     const smsText = buildNasiyaSaleReceiptText(data, { channel: "sms", settings });
     const res = await sendSmsMessage(data.customerPhone, smsText, settings);
-    if (res.ok) smsSuccess = true;
-    else errors.push(`SMS: ${res.error}`);
+    if (res.ok) {
+      smsSuccess = true;
+      smsMode = res.mode;
+    } else {
+      errors.push(`SMS: ${res.error}`);
+    }
   }
 
   // Jurnalga kiritish
@@ -616,6 +621,7 @@ export async function dispatchNasiyaSaleNotification(
     sent: tgSuccess || smsSuccess,
     telegram: tgSuccess,
     sms: smsSuccess,
+    smsMode,
     errors: errors.length > 0 ? errors : undefined,
   };
 }

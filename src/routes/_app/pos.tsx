@@ -707,7 +707,11 @@ function POSPage() {
             }
             void dispatchNasiyaSaleNotification(saleData).then((res) => {
               if (res.sms) {
-                toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
+                if (res.smsMode === "sms_app") {
+                  toast.info("SMS ilovasi ochildi — Yuborish tugmasini bosing");
+                } else {
+                  toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
+                }
               } else if (autoSmsEnabled && selectedCustomer.phone && res.errors?.length) {
                 toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
               }

@@ -96,6 +96,9 @@ function TelegramNotificationsPage() {
 
   // Link dialog state
   const [linkCustomer, setLinkCustomer] = useState<{ id: string; name: string; phone?: string | null } | null>(null);
+  const [custSearch, setCustSearch] = useState("");
+  const [custLinkFilter, setCustLinkFilter] = useState<"all" | "linked" | "unlinked">("all");
+  const [linkVersion, setLinkVersion] = useState(0);
 
   // Test message state
   const [testChatId, setTestChatId] = useState("");
@@ -185,6 +188,36 @@ function TelegramNotificationsPage() {
       isConfigured: !!settings.botToken && settings.botToken.length > 10,
     };
   }, [outboxList, settings]);
+
+  const filteredCustomersTab = useMemo(() => {
+    const q = custSearch.trim().toLowerCase();
+    const enriched = customers.map((c) => {
+      const localLink = getLocalCustomerTelegramLink(c.id);
+      const isLinked = localLink?.linkStatus === "linked" && !!localLink.telegramChatId;
+      return { c, localLink, isLinked };
+    });
+    const filtered = enriched.filter(({ c, localLink, isLinked }) => {
+      if (custLinkFilter === "linked" && !isLinked) return false;
+      if (custLinkFilter === "unlinked" && isLinked) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.phone || "").toLowerCase().includes(q) ||
+        (localLink?.telegramUsername || "").toLowerCase().includes(q) ||
+        String(localLink?.telegramChatId || "").includes(q)
+      );
+    });
+    // Sort linked customers first so finding who is connected takes 1 second
+    return filtered.sort((a, b) => Number(b.isLinked) - Number(a.isLinked));
+  }, [customers, custSearch, custLinkFilter, linkVersion]);
+
+  const linkedCustomersCount = useMemo(
+    () => customers.filter((c) => {
+      const l = getLocalCustomerTelegramLink(c.id);
+      return l?.linkStatus === "linked" && !!l.telegramChatId;
+    }).length,
+    [customers, linkVersion]
+  );
 
   // Filtered messages
   const filteredMessages = useMemo(() => {
@@ -656,13 +689,43 @@ function TelegramNotificationsPage() {
       {/* TAB 2: MIJOZLARNI TELEGRAMGA ULASH */}
       {activeTab === "customers" && (
         <div className="space-y-3">
-          <div className="rounded-xl border border-border/70 bg-card p-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <div className="rounded-xl border border-border/70 bg-card p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
               <span>
-                Har bir mijoz uchun <b>bir martalik maxfiy QR-kod va havola</b> yaratiladi. Mijoz botga kirib /start bosgach, profilingizga bog'lanadi.
+                Ulangan mijozlar eng tepada ko'rinadi — kim ulanganini 1 soniyada topib <b>Uzish</b> yoki <b>Tarix</b> yuborishingiz mumkin.
               </span>
             </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all" as const, label: `Hammasi (${customers.length})` },
+                  { id: "linked" as const, label: `Ulangan (${linkedCustomersCount})` },
+                  { id: "unlinked" as const, label: `Ulanmagan (${Math.max(0, customers.length - linkedCustomersCount)})` },
+                ]
+              ).map((f) => (
+                <Button
+                  key={f.id}
+                  type="button"
+                  size="sm"
+                  variant={custLinkFilter === f.id ? "default" : "outline"}
+                  className="h-7 text-[11px]"
+                  onClick={() => setCustLinkFilter(f.id)}
+                >
+                  {f.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={custSearch}
+              onChange={(e) => setCustSearch(e.target.value)}
+              placeholder="Mijoz nomi, telefon yoki @telegram username bo'yicha qidirish..."
+              className="pl-8 h-9 text-xs"
+            />
           </div>
 
           <div className="rounded-xl border border-border/70 bg-card overflow-hidden shadow-sm">
@@ -670,61 +733,101 @@ function TelegramNotificationsPage() {
               <TableHeader>
                 <TableRow className="bg-muted/30">
                   <TableHead className="text-xs">Mijoz nomi</TableHead>
-                  <TableHead className="w-36 text-xs">Telefon</TableHead>
+                  <TableHead className="w-36 text-xs">Telefon / Telegram</TableHead>
                   <TableHead className="w-36 text-xs">Qarz balansi</TableHead>
-                  <TableHead className="w-44 text-xs text-right">Telegram holati</TableHead>
+                  <TableHead className="w-56 text-xs text-right">Telegram holati</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {customers.map((c) => {
-                  const localLink = getLocalCustomerTelegramLink(c.id);
-                  const isLinked = localLink?.linkStatus === "linked" && !!localLink.telegramChatId;
-                  return (
-                    <TableRow key={c.id} className="text-xs hover:bg-muted/20">
-                      <TableCell className="font-medium text-foreground">{c.name}</TableCell>
-                      <TableCell className="font-mono text-muted-foreground">{c.phone || "—"}</TableCell>
-                      <TableCell className="font-mono">
-                        <span className={Number(c.balance) > 0 ? "text-amber-400 font-semibold" : "text-emerald-400"}>
-                          {fmtMoney(c.balance)}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          {isLinked && (
+                {filteredCustomersTab.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={4} className="text-center py-8 text-xs text-muted-foreground">
+                      Bu filtr bo'yicha mijoz topilmadi
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filteredCustomersTab.map(({ c, localLink, isLinked }) => {
+                    return (
+                      <TableRow key={c.id} className="text-xs hover:bg-muted/20">
+                        <TableCell className="font-medium text-foreground">
+                          <div className="flex items-center gap-1.5">
+                            <span>{c.name}</span>
+                            {isLinked && (
+                              <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30 text-[10px]">
+                                Ulangan
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="font-mono text-muted-foreground">
+                          <div>{c.phone || "—"}</div>
+                          {isLinked && (localLink?.telegramUsername || localLink?.telegramChatId) && (
+                            <div className="text-[10px] text-sky-400">
+                              {localLink.telegramUsername ? `@${localLink.telegramUsername}` : `ID: ${localLink.telegramChatId}`}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono">
+                          <span className={Number(c.balance) > 0 ? "text-amber-400 font-semibold" : "text-emerald-400"}>
+                            {fmtMoney(c.balance)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            {isLinked && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10 gap-1"
+                                  onClick={() => {
+                                    void sendCustomerFullHistoryToTelegram(c.id).then((res) => {
+                                      if (res.ok) {
+                                        toast.success(`${c.name} tarixi Telegramga yuborildi`);
+                                        setOutboxList(loadLocalOutbox());
+                                      } else {
+                                        toast.error(res.error || "Xatolik");
+                                      }
+                                    });
+                                  }}
+                                  title="Butun xarid va to'lov tarixini yuborish"
+                                >
+                                  <History className="h-3 w-3" />
+                                  Tarix
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs border-rose-500/30 text-rose-400 hover:bg-rose-500/10 gap-1"
+                                  onClick={() => {
+                                    void disconnectCustomerTelegram(c.id).then(() => {
+                                      setLinkVersion((v) => v + 1);
+                                      void qc.invalidateQueries({ queryKey: ["customers-telegram-list"] });
+                                      toast.success(`${c.name} Telegramdan uzildi — endi boshqa mijozni ulash mumkin`);
+                                    });
+                                  }}
+                                  title="Telegram bog'lanishini uzish"
+                                >
+                                  <Unlink className="h-3 w-3" />
+                                  Uzish
+                                </Button>
+                              </>
+                            )}
                             <Button
                               size="sm"
                               variant="outline"
-                              className="h-7 text-xs border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10 gap-1"
-                              onClick={() => {
-                                void sendCustomerFullHistoryToTelegram(c.id).then((res) => {
-                                  if (res.ok) {
-                                    toast.success(`${c.name} tarixi Telegramga yuborildi`);
-                                    setOutboxList(loadLocalOutbox());
-                                  } else {
-                                    toast.error(res.error || "Xatolik");
-                                  }
-                                });
-                              }}
-                              title="Butun xarid va to'lov tarixini yuborish"
+                              className="h-7 text-xs border-sky-500/30 text-sky-400 hover:bg-sky-500/10 gap-1"
+                              onClick={() => setLinkCustomer({ id: c.id, name: c.name, phone: c.phone })}
                             >
-                              <History className="h-3 w-3" />
-                              Tarix
+                              <QrCode className="h-3 w-3" />
+                              {isLinked ? "Almashtirish" : "Telegramni ulash"}
                             </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 text-xs border-sky-500/30 text-sky-400 hover:bg-sky-500/10 gap-1"
-                            onClick={() => setLinkCustomer({ id: c.id, name: c.name, phone: c.phone })}
-                          >
-                            <QrCode className="h-3 w-3" />
-                            {isLinked ? "Ulangan" : "Telegramni ulash"}
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
               </TableBody>
             </Table>
           </div>

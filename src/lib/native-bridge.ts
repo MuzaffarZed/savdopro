@@ -15,7 +15,10 @@ export interface SavdoProNativeBridgeAPI {
   printHtml?: (html: string, jobName: string) => boolean;
   hasSmsPermission?: () => boolean;
   requestSmsPermission?: () => void;
+  openAppPermissionsSettings?: () => boolean;
+  getSmsDiagnosticsJson?: () => string;
   sendSms?: (phone: string, message: string) => boolean;
+  sendSmsDetailed?: (phone: string, message: string) => string;
   openSmsApp?: (phone: string, message: string) => boolean;
   syncTelegramBotCache?: (cacheJson: string) => boolean;
   getTelegramLastUpdateId?: () => number;
@@ -138,6 +141,35 @@ export function requestNativeSmsPermission(): void {
   bridge?.requestSmsPermission?.();
 }
 
+export interface NativeSmsDiagnostics {
+  hasSendSms: boolean;
+  hasPhoneState: boolean;
+  defaultSmsSubId: number;
+  activeSimCount: number;
+  manufacturer: string;
+  model: string;
+  sdkInt: number;
+}
+
+export function getNativeSmsDiagnostics(): NativeSmsDiagnostics | null {
+  const bridge = getNativeBridge();
+  if (!bridge?.getSmsDiagnosticsJson) return null;
+  try {
+    return JSON.parse(bridge.getSmsDiagnosticsJson()) as NativeSmsDiagnostics;
+  } catch {
+    return null;
+  }
+}
+
+export function openNativeAppPermissionsSettings(): boolean {
+  const bridge = getNativeBridge();
+  try {
+    return Boolean(bridge?.openAppPermissionsSettings?.());
+  } catch {
+    return false;
+  }
+}
+
 export function sanitizeSmsGsm7(text: string): string {
   return text
     .replace(/[\u00A0\u202F\u2007\u2009]/g, " ")
@@ -166,6 +198,28 @@ export function sendDeviceSms(
     return { ok: false, mode: "sms_app", error: "Telefon raqami noto'g'ri yoki kiritilmagan" };
   }
   const bridge = getNativeBridge();
+  if (autoSilent && bridge?.sendSmsDetailed) {
+    try {
+      const parsed = JSON.parse(bridge.sendSmsDetailed(clean, safeMsg)) as {
+        ok?: boolean;
+        mode?: "sim_auto" | "sms_app" | "permission_requested";
+        reason?: string;
+      };
+      if (parsed.ok) {
+        return {
+          ok: true,
+          mode: parsed.mode === "sms_app" ? "sms_app" : "sim_auto",
+          error: parsed.reason,
+        };
+      }
+      if (bridge.openSmsApp && bridge.openSmsApp(clean, safeMsg)) {
+        return { ok: true, mode: "sms_app", error: parsed.reason };
+      }
+      return { ok: false, mode: "sim_auto", error: parsed.reason || "SMS yuborib bo'lmadi" };
+    } catch {
+      // fallback below
+    }
+  }
   if (autoSilent && bridge?.sendSms) {
     try {
       if (bridge.sendSms(clean, safeMsg)) {

@@ -45,6 +45,14 @@ import {
   type NasiyaLogEntry,
 } from "@/lib/nasiya-notify";
 import { fmtDate, fmtMoney } from "@/lib/format";
+import {
+  getNativeSmsDiagnostics,
+  hasNativeSmsPermission,
+  isAndroidNativeApp,
+  openNativeAppPermissionsSettings,
+  requestNativeSmsPermission,
+  sendDeviceSms,
+} from "@/lib/native-bridge";
 
 interface Props {
   open: boolean;
@@ -59,6 +67,8 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
   const [testingMsg, setTestingMsg] = useState(false);
   const [previewType, setPreviewType] = useState<"sale" | "payment" | "regular">("sale");
   const [copiedIndex, setCopiedIndex] = useState<string | null>(null);
+  const [testSmsPhone, setTestSmsPhone] = useState("+998");
+  const [smsDiag, setSmsDiag] = useState(() => getNativeSmsDiagnostics());
 
   useEffect(() => {
     if (open) {
@@ -621,6 +631,82 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                       <p className="text-[10px] text-muted-foreground">
                         Eskiz.uz shaxsiy kabinetingizdan olingan API kalit
                       </p>
+                    </div>
+                  )}
+
+                  {isAndroidNativeApp() && (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-semibold text-amber-300">
+                          Telefon SIM-SMS Holati ({smsDiag?.manufacturer || "Android"} {smsDiag?.model || ""})
+                        </span>
+                        <span className={hasNativeSmsPermission() ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                          {hasNativeSmsPermission() ? "Ruxsat bor" : "Ruxsat yo'q"}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground leading-relaxed space-y-1">
+                        <div>
+                          • Faol SIM kartalar: <b>{smsDiag?.activeSimCount ?? "?"}</b> · Asosiy SMS SIM: <b>{smsDiag && smsDiag.defaultSmsSubId >= 0 ? `#${smsDiag.defaultSmsSubId}` : "Tanlanmagan (SIM 1 ishlatiladi)"}</b>
+                        </div>
+                        <div>
+                          • Xiaomi / Redmi / Poco / eski telefonlarda fonda SMS ketishi uchun: <b>Sozlamalar -&gt; Ruxsatlar -&gt; SMS yuborish (&quot;Doim ruxsat / Allow&quot;)</b> yoqilishi kerak; Dual-SIM da 1-SIM ni asosiy SMS qilib belgilang.
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs"
+                          onClick={() => {
+                            requestNativeSmsPermission();
+                            setTimeout(() => setSmsDiag(getNativeSmsDiagnostics()), 800);
+                          }}
+                        >
+                          SMS ruxsatini so'rash
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs border-amber-500/40 text-amber-300"
+                          onClick={() => {
+                            if (!openNativeAppPermissionsSettings()) {
+                              toast.error("Ilova sozlamalarini ochib bo'lmadi");
+                            }
+                          }}
+                        >
+                          Ilova ruxsatlarini ochish
+                        </Button>
+                      </div>
+                      <div className="flex gap-2 pt-1">
+                        <Input
+                          value={testSmsPhone}
+                          onChange={(e) => setTestSmsPhone(e.target.value)}
+                          placeholder="+998901234567"
+                          className="h-8 text-xs font-mono"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-8 text-xs shrink-0"
+                          onClick={() => {
+                            const res = sendDeviceSms(testSmsPhone, "SavdoPro SMS sinov xabari", true);
+                            if (res.ok) {
+                              toast.success(
+                                res.mode === "sms_app"
+                                  ? "SMS ilovasi ochildi (fonda ruxsat berilmagan)"
+                                  : "SIM-kartadan sinov SMS jo'natildi!"
+                              );
+                            } else {
+                              toast.error(res.error || "SMS yuborib bo'lmadi");
+                            }
+                            setSmsDiag(getNativeSmsDiagnostics());
+                          }}
+                        >
+                          Sinov SMS
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>
