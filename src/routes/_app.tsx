@@ -30,10 +30,9 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { subscribeLocalDB } from "@/lib/local-db";
-import { BackupAndImportDialog } from "@/components/layout/BackupAndImportDialog";
 import { NetworkSyncListener } from "@/components/layout/NetworkSyncListener";
 import { WebPinGate } from "@/components/layout/WebPinGate";
 import { getWebPinConfig, lockWebPinSession, shouldRequireWebPin } from "@/lib/web-lock";
@@ -47,8 +46,31 @@ import {
   applyWebBrowserReload,
   checkForFastUpdateNow,
 } from "@/lib/ota-client";
-import { startTelegramBotAutoPolling } from "@/lib/telegram-service";
 import { toast } from "sonner";
+
+const BackupAndImportDialog = lazy(() =>
+  import("@/components/layout/BackupAndImportDialog").then((m) => ({
+    default: m.BackupAndImportDialog,
+  }))
+);
+
+const STORE_TO_QUERY_PREFIXES: Record<string, string[]> = {
+  products: ["pos-catalog", "products", "products-all-for-filter", "inventory-catalog", "local-products-order", "local-db-stats"],
+  batches: ["pos-catalog", "inventory-catalog", "batches", "transfer-stock", "damage-stock", "local-db-stats"],
+  pricelist_overrides: ["pos-catalog", "local-pricelist", "pricelist-overrides", "inventory-catalog"],
+  customers: ["customers", "customer", "customer-sales", "customer-payments", "customers-last-sale-bundle", "pos-customer-last-order", "local-db-stats"],
+  customer_product_prices: ["pos-customer-last-prices"],
+  sales: ["sales", "sale", "dash-sales-today", "daily-report-sales", "customers-last-sale-bundle", "customers", "customer", "customer-sales", "active-shift", "open-shifts", "shifts", "boss-overview", "users-network-workers", "local-db-stats"],
+  payments: ["payments-history", "dash-payments-today", "daily-report-payments", "customers", "customer", "customer-payments", "active-shift", "open-shifts", "shifts", "boss-overview", "local-db-stats"],
+  shifts: ["active-shift", "open-shifts", "shifts"],
+  purchases: ["purchases", "pos-catalog", "inventory-catalog", "batches", "local-db-stats"],
+  transfers: ["transfers-raw", "transfer-audit", "transfer-stock", "inventory-catalog", "batches"],
+  damages: ["damages", "damage-stock", "pos-catalog", "inventory-catalog", "batches"],
+  branches: ["branches", "warehouses", "warehouses-all", "daily-report-sales"],
+  warehouses: ["warehouses", "warehouses-all", "branches"],
+  audit_logs: ["audit-logs", "transfer-audit"],
+  meta: ["sync-config", "local-pricelist", "local-db-stats"],
+};
 
 export const Route = createFileRoute("/_app")({
   component: AppLayout,
@@ -93,9 +115,37 @@ function AppLayout() {
   }, [pathname]);
 
   useEffect(() => {
+    const dirtyStores = new Set<string>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubDb = subscribeLocalDB((store) => {
       if (store === "sync_meta") return;
-      void qc.invalidateQueries();
+      dirtyStores.add(store || "__all__");
+      if (flushTimer) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        const batch = Array.from(dirtyStores);
+        dirtyStores.clear();
+        if (batch.includes("__all__")) {
+          void qc.invalidateQueries();
+          return;
+        }
+        const prefixes = new Set<string>();
+        for (const s of batch) {
+          const mapped = STORE_TO_QUERY_PREFIXES[s];
+          if (mapped) {
+            for (const p of mapped) prefixes.add(p);
+          } else {
+            prefixes.add("__all__");
+          }
+        }
+        if (prefixes.has("__all__")) {
+          void qc.invalidateQueries();
+          return;
+        }
+        for (const keyPrefix of prefixes) {
+          void qc.invalidateQueries({ queryKey: [keyPrefix] });
+        }
+      }, 60);
     });
     const unsubSync = subscribeNetworkSyncState(() => {
       setSyncState(getNetworkSyncState());
@@ -110,7 +160,6 @@ function AppLayout() {
     };
     window.addEventListener("savdopro:ota-ready", onOtaReady);
     window.addEventListener("savdopro:web-pin-changed", onPinChanged);
-    const stopTgPolling = startTelegramBotAutoPolling(4000);
     const webUpdateTimer = !isAndroidNativeApp()
       ? setTimeout(() => {
           void checkForFastUpdateNow().then((r) => {
@@ -123,7 +172,7 @@ function AppLayout() {
     return () => {
       unsubDb();
       unsubSync();
-      stopTgPolling();
+      if (flushTimer) clearTimeout(flushTimer);
       if (webUpdateTimer) clearTimeout(webUpdateTimer);
       window.removeEventListener("savdopro:ota-ready", onOtaReady);
       window.removeEventListener("savdopro:web-pin-changed", onPinChanged);
@@ -400,7 +449,11 @@ function AppLayout() {
       </div>
 
       <NetworkSyncListener />
-      <BackupAndImportDialog open={backupOpen} onOpenChange={setBackupOpen} />
+      {backupOpen && (
+        <Suspense fallback={null}>
+          <BackupAndImportDialog open={backupOpen} onOpenChange={setBackupOpen} />
+        </Suspense>
+      )}
     </div>
   );
 }

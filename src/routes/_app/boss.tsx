@@ -53,7 +53,6 @@ import {
 } from "@/lib/network-sync";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
 import { cn } from "@/lib/utils";
-import syncMigrationSql from "../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw";
 
 export const Route = createFileRoute("/_app/boss")({
   component: BossMonitorPage,
@@ -74,7 +73,7 @@ function isOnlineRecently(iso: string | null): boolean {
   return Date.now() - new Date(iso).getTime() < 15 * 60 * 1000;
 }
 
-export function BossMonitorPage() {
+function BossMonitorPage() {
   const [date, setDate] = useState<string>(() => localDateISO());
   const currentBusinessDay = useBusinessDayRollover(date, (next) => {
     setDate((prev) => (prev === "all" ? prev : next));
@@ -517,8 +516,14 @@ export function BossMonitorPage() {
                   size="sm"
                   variant="default"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(syncMigrationSql);
-                    toast.success("To'liq SQL kodi nusxalandi! Endi Supabase SQL Editor ga tashlab RUN bosing.");
+                    void import("../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw")
+                      .then((m) => navigator.clipboard?.writeText(m.default))
+                      .then(() => {
+                        toast.success("To'liq SQL kodi nusxalandi! Endi Supabase SQL Editor ga tashlab RUN bosing.");
+                      })
+                      .catch(() => {
+                        toast.error("SQL kodini nusxalab bo'lmadi");
+                      });
                   }}
                 >
                   1. SQL kodini nusxalash

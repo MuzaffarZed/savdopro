@@ -1,5 +1,4 @@
-import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
+import type jsPDF from "jspdf";
 import { fmtMoney } from "@/lib/format";
 import { isAndroidNativeApp, saveExportBlob } from "@/lib/native-bridge";
 import { cyrillicToLatinDisplay } from "@/lib/search-utils";
@@ -241,7 +240,11 @@ function buildLedgerColumnStyles(
   return { colStyles, fontSize, headFontSize, rotateProductHeaders, padH };
 }
 
-export function buildPdfDocument(opts: PdfReportOptions) {
+export async function buildPdfDocument(opts: PdfReportOptions) {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import("jspdf"),
+    import("jspdf-autotable"),
+  ]);
   const isLedger = opts.layout === "ledger";
   const isMobile = typeof window !== "undefined" && !!window.matchMedia?.("(max-width: 768px)").matches;
   const orientation =
@@ -514,7 +517,7 @@ export function buildPdfDocument(opts: PdfReportOptions) {
 }
 
 export async function exportPdfReport(opts: PdfReportOptions) {
-  const doc = buildPdfDocument(opts);
+  const doc = await buildPdfDocument(opts);
   const blob = doc.output("blob");
 
   if (opts.dryRun) {
@@ -548,8 +551,8 @@ export async function exportPdfReport(opts: PdfReportOptions) {
   return { doc, blob, pageCount: doc.getNumberOfPages() };
 }
 
-export function generatePdfReport(opts: PdfReportOptions) {
-  const doc = buildPdfDocument(opts);
+export async function generatePdfReport(opts: PdfReportOptions) {
+  const doc = await buildPdfDocument(opts);
   const blob = doc.output("blob");
 
   if (opts.dryRun) {

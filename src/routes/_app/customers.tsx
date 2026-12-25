@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, useRef } from "react";
+import { useState, useRef, useDeferredValue } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createLocalCustomer,
@@ -158,6 +158,8 @@ function CustomersPage() {
   const [openingBalance, setOpeningBalance] = useState("");
   const [creditLimit, setCreditLimit] = useState("");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [visibleLimit, setVisibleLimit] = useState(50);
   const [balanceFilter, setBalanceFilter] = useState<"all" | "debtors" | "credit" | "settled">("all");
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
 
@@ -516,26 +518,24 @@ function CustomersPage() {
     }
 
     (aktSales ?? []).forEach((s) => {
-      const saleDebt = Number(s.remaining_debt ?? 0);
-      if (saleDebt > 0) {
-        running += saleDebt;
-        list.push({
-          date: fmtDate(s.created_at),
-          rawDate: new Date(s.created_at).getTime(),
-          type: "sale",
-          title: `Nasiya xarid (№ ${s.id.slice(0, 6)})`,
-          docNo: s.id.slice(0, 6),
-          debit: saleDebt,
-          credit: 0,
-          balance: running,
-        });
-      }
+      if (s.status && s.status !== "completed") return;
+      const saleTotal = Number(s.total_sale ?? 0);
+      const salePaid = Number(s.amount_paid ?? 0);
+      list.push({
+        date: fmtDate(s.created_at),
+        rawDate: new Date(s.created_at).getTime(),
+        type: "sale",
+        title: `Xarid (№ ${s.id.slice(0, 6)})`,
+        docNo: s.id.slice(0, 6),
+        debit: saleTotal,
+        credit: salePaid,
+        balance: running,
+      });
     });
 
     (aktPayments ?? []).forEach((p) => {
       if (!p.sale_id) {
         const amt = Number(p.amount ?? 0);
-        running = Math.max(0, running - amt);
         list.push({
           date: fmtDate(p.created_at),
           rawDate: new Date(p.created_at).getTime(),
@@ -557,14 +557,9 @@ function CustomersPage() {
 
     list.forEach((item) => {
       if (item.rawDate !== 0) {
-        if (item.debit > 0) {
-          bal += item.debit;
-          totalDebit += item.debit;
-        }
-        if (item.credit > 0) {
-          bal = Math.max(0, bal - item.credit);
-          totalCredit += item.credit;
-        }
+        bal += item.debit - item.credit;
+        totalDebit += item.debit;
+        totalCredit += item.credit;
         item.balance = bal;
       }
     });
@@ -679,15 +674,23 @@ function CustomersPage() {
     setPayOpen(true);
   };
 
-  const filtered = (customers ?? []).filter((c) => {
-    const matchesSearch = smartSearchMatch(c.name, search) || matchPhone(c.phone, search);
-    if (!matchesSearch) return false;
-    const bal = Number(c.balance || 0);
-    if (balanceFilter === "debtors") return bal > 0;
-    if (balanceFilter === "credit") return bal < 0;
-    if (balanceFilter === "settled") return bal === 0;
-    return true;
-  });
+  const filtered = useMemo(() => {
+    const q = deferredSearch.trim();
+    return (customers ?? []).filter((c) => {
+      const matchesSearch = !q || smartSearchMatch(c.name, q) || matchPhone(c.phone, q);
+      if (!matchesSearch) return false;
+      const bal = Number(c.balance || 0);
+      if (balanceFilter === "debtors") return bal > 0;
+      if (balanceFilter === "credit") return bal < 0;
+      if (balanceFilter === "settled") return bal === 0;
+      return true;
+    });
+  }, [customers, deferredSearch, balanceFilter]);
+
+  const visibleCustomers = useMemo(
+    () => (deferredSearch.trim() ? filtered : filtered.slice(0, visibleLimit)),
+    [filtered, visibleLimit, deferredSearch]
+  );
 
   // Inactive customers: no purchase in the last N days
   const [inactiveDays, setInactiveDays] = useState(10);
@@ -695,19 +698,8 @@ function CustomersPage() {
   const [reminderOpen, setReminderOpen] = useState(false);
   const [reminderFilterDays, setReminderFilterDays] = useState<0 | 15>(0);
   const [sendingBatchReminder, setSendingBatchReminder] = useState(false);
-  const { data: lastSales } = useQuery({
-    queryKey: ["customers-last-sale"],
-    queryFn: async () => {
-      const data = await listLocalSales();
-      const map = new Map<string, string>();
-      data.forEach((s) => {
-        if (s.customer_id && !map.has(s.customer_id)) map.set(s.customer_id, s.created_at);
-      });
-      return map;
-    },
-  });
 
-  // Recent sale (with items) per customer for compact breakdown on cards
+  // Recent sale (with items) per customer — loaded once and reused cleanly across cards & inactive list
   type RecentSale = {
     id: string;
     customer_id: string | null;
@@ -719,17 +711,23 @@ function CustomersPage() {
       products: { name: string } | null;
     }> | null;
   };
-  const { data: lastSaleByCustomer } = useQuery({
-    queryKey: ["customers-last-sale-items"],
+  const { data: salesCustomerBundle } = useQuery({
+    queryKey: ["customers-last-sale-bundle"],
     queryFn: async () => {
       const data = await listLocalSales();
-      const map = new Map<string, RecentSale>();
+      const lastDates = new Map<string, string>();
+      const lastItems = new Map<string, RecentSale>();
       (data as unknown as RecentSale[]).forEach((s) => {
-        if (s.customer_id && !map.has(s.customer_id)) map.set(s.customer_id, s);
+        if (s.customer_id) {
+          if (!lastDates.has(s.customer_id)) lastDates.set(s.customer_id, s.created_at);
+          if (!lastItems.has(s.customer_id)) lastItems.set(s.customer_id, s);
+        }
       });
-      return map;
+      return { lastDates, lastItems };
     },
   });
+  const lastSales = salesCustomerBundle?.lastDates;
+  const lastSaleByCustomer = salesCustomerBundle?.lastItems;
 
   const inactiveList = (customers ?? [])
     .map((c) => {
@@ -1027,7 +1025,7 @@ function CustomersPage() {
 
         {/* Distinct 2-row mobile customer cards — full readable name, full debt strip, isolated card shell */}
         <div className="grid sm:hidden gap-3 pb-24">
-          {filtered.map((c, idx) => {
+          {visibleCustomers.map((c, idx) => {
             const bal = Number(c.balance);
             const limit = Number(c.credit_limit ?? 0);
             const isOverLimit = limit > 0 && bal > limit;
@@ -1081,6 +1079,8 @@ function CustomersPage() {
                       <img
                         src={c.image_url}
                         alt={c.name}
+                        loading="lazy"
+                        decoding="async"
                         className="shrink-0 h-10 w-10 rounded-xl object-cover border border-border/60"
                       />
                     ) : (
@@ -1280,6 +1280,13 @@ function CustomersPage() {
               {balanceFilter === "all" && !search ? "Mijozlar yo'q" : "Bu filtr bo'yicha mijoz topilmadi"}
             </div>
           )}
+          {!deferredSearch.trim() && filtered.length > visibleCustomers.length && (
+            <div className="flex justify-center pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setVisibleLimit((v) => v + 50)}>
+                Yana ko'rsatish ({filtered.length - visibleCustomers.length} ta qoldi)
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* Desktop table */}
@@ -1296,7 +1303,7 @@ function CustomersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/40">
-                {filtered.map((c) => {
+                {visibleCustomers.map((c) => {
                   const bal = Number(c.balance);
                   const limit = Number(c.credit_limit ?? 0);
                   const isOverLimit = limit > 0 && bal > limit;
@@ -1465,6 +1472,13 @@ function CustomersPage() {
               </tbody>
             </table>
           </div>
+          {!deferredSearch.trim() && filtered.length > visibleCustomers.length && (
+            <div className="border-t border-border/50 p-3 flex justify-center">
+              <Button type="button" variant="outline" size="sm" onClick={() => setVisibleLimit((v) => v + 50)}>
+                Yana ko'rsatish ({filtered.length - visibleCustomers.length} ta qoldi)
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Banknote,
@@ -426,26 +426,43 @@ function PaymentsHistoryPage() {
                       >
                         <Printer className="h-3.5 w-3.5" />
                       </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="outline"
-                        className="h-8 w-8"
-                        title="Tahrirlash"
-                        onClick={() => openEdit(p)}
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="outline"
-                        className="h-8 w-8 border-destructive/30 text-destructive hover:bg-destructive/10"
-                        title="O'chirish"
-                        onClick={() => setDeleteTarget(p)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      {isDebtPayment ? (
+                        <>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            title="Tahrirlash"
+                            onClick={() => openEdit(p)}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8 border-destructive/30 text-destructive hover:bg-destructive/10"
+                            title="O'chirish"
+                            onClick={() => setDeleteTarget(p)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-2 text-[11px]"
+                          title="Sotuv chekini ko'rish / bekor qilish"
+                          asChild
+                        >
+                          <Link to="/sales/$id" params={{ id: p.sale_id! }}>
+                            Chek
+                          </Link>
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </div>

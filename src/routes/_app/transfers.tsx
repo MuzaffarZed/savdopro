@@ -387,7 +387,7 @@ function TransfersPage() {
                 }));
                 const totalQty = rows.reduce((a, r) => a + r.qty, 0);
                 const totalCost = rows.reduce((a, r) => a + r.cost, 0);
-                generatePdfReport({
+                void generatePdfReport({
                   title: "Ichki transferlar",
                   subtitle: `Jami ${rows.length} ta transfer`,
                   columns: cols,
@@ -398,7 +398,7 @@ function TransfersPage() {
                     { label: "Jami soni", value: fmtNum(totalQty) },
                     ...(isSuperAdmin ? [{ label: "Jami qiymati", value: fmtMoney(totalCost) }] : []),
                   ],
-                });
+                }).catch((e) => toast.error("PDF yaratishda xato", { description: e instanceof Error ? e.message : String(e) }));
               }}>
                 <FileText className="h-3.5 w-3.5" /> PDF
               </Button>
@@ -534,13 +534,13 @@ function TransfersPage() {
                         total: Number(it.quantity) * Number(it.cost_price),
                       };
                     });
-                    generatePdfReport({
+                    void generatePdfReport({
                       title: "Transfer tafsilotlari",
                       subtitle: `${wmap.get(detail.t!.from_warehouse_id) ?? "—"} → ${wmap.get(detail.t!.to_warehouse_id) ?? "—"} · ${fmtDate(detail.t!.created_at)}`,
                       columns: cols,
                       rows,
                       filename: `transfer-${detailId?.slice(0,8)}.pdf`,
-                    });
+                    }).catch((e) => toast.error("PDF yaratishda xato", { description: e instanceof Error ? e.message : String(e) }));
                   }}>
                     <FileText className="h-3.5 w-3.5" /> PDF
                   </Button>

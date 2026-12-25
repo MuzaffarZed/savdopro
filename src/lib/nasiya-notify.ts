@@ -436,7 +436,8 @@ export async function verifyTelegramBotToken(token: string): Promise<{ ok: boole
 export async function sendTelegramMessage(
   text: string,
   botToken: string,
-  chatId: string
+  chatId: string,
+  parseMode: "Markdown" | "HTML" | null = "Markdown"
 ): Promise<{ ok: boolean; error?: string }> {
   if (!botToken || !chatId) {
     return { ok: false, error: "Telegram bot token yoki Chat ID kiritilmagan" };
@@ -446,16 +447,32 @@ export async function sendTelegramMessage(
   }
   try {
     const url = `https://api.telegram.org/bot${botToken.trim()}/sendMessage`;
+    const bodyObj: Record<string, string> = {
+      chat_id: chatId.trim(),
+      text,
+    };
+    if (parseMode) bodyObj.parse_mode = parseMode;
+
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId.trim(),
-        text: text,
-        parse_mode: "Markdown",
-      }),
+      body: JSON.stringify(bodyObj),
     });
     const result = await res.json();
+    if ((!res.ok || !result.ok) && parseMode && String(result.description || "").toLowerCase().includes("parse entities")) {
+      // Fallback gracefully to plain text when customer/product names contain unescaped _, *, [
+      const plainRes = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId.trim(),
+          text: text.replace(/<\/?(?:b|i|code|pre)>/gi, ""),
+        }),
+      });
+      const plainJson = await plainRes.json();
+      if (plainRes.ok && plainJson.ok) return { ok: true };
+      return { ok: false, error: plainJson.description || result.description || "Telegram API xatolik berdi" };
+    }
     if (!res.ok || !result.ok) {
       return { ok: false, error: result.description || "Telegram API xatolik berdi" };
     }
@@ -542,7 +559,7 @@ export async function sendSmsMessage(
  * - Natija audit jurnaliga yoziladi
  */
 export async function dispatchNasiyaSaleNotification(
-  data: NasiyaSaleData
+  data: NasiyaSaleData & { skipTelegram?: boolean }
 ): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; errors?: string[] }> {
   const settings = loadNasiyaSettings();
 
@@ -556,7 +573,7 @@ export async function dispatchNasiyaSaleNotification(
   const tgText = buildNasiyaSaleReceiptText(data, { channel: "telegram", settings });
 
   // 1. Telegram Lichka yoki Kanal
-  if (settings.telegramEnabled && settings.telegramBotToken) {
+  if (!data.skipTelegram && settings.telegramEnabled && settings.telegramBotToken) {
     const customerChatId = data.customerTelegramChatId || getCustomerTelegramChatId(data.customerPhone);
     const targetChatId = settings.directCustomerBotEnabled && customerChatId
       ? customerChatId

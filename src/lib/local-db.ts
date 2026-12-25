@@ -10,7 +10,7 @@ import { getProductUnit, newIdempotencyKey } from "./format";
  */
 
 const DB_NAME = "savdopro-local-sovereign-v1";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   meta: "meta",
@@ -277,7 +277,7 @@ let initPromise: Promise<void> | null = null;
 function openLocalDB() {
   if (!dbPromise) {
     dbPromise = openDB(DB_NAME, DB_VERSION, {
-      upgrade(db) {
+      upgrade(db, _oldVersion, _newVersion, transaction) {
         Object.values(STORES).forEach((storeName) => {
           if (!db.objectStoreNames.contains(storeName)) {
             const keyPath =
@@ -289,6 +289,21 @@ function openLocalDB() {
             db.createObjectStore(storeName, { keyPath });
           }
         });
+        const ensureIdx = (storeName: string, idxName: string, keyPath: string) => {
+          const st = transaction.objectStore(storeName);
+          if (!st.indexNames.contains(idxName)) st.createIndex(idxName, keyPath);
+        };
+        ensureIdx(STORES.sales, "customer_id", "customer_id");
+        ensureIdx(STORES.sales, "shift_id", "shift_id");
+        ensureIdx(STORES.sales, "created_at", "created_at");
+        ensureIdx(STORES.sales, "idempotency_key", "idempotency_key");
+        ensureIdx(STORES.payments, "customer_id", "customer_id");
+        ensureIdx(STORES.payments, "sale_id", "sale_id");
+        ensureIdx(STORES.payments, "shift_id", "shift_id");
+        ensureIdx(STORES.payments, "created_at", "created_at");
+        ensureIdx(STORES.batches, "product_id", "product_id");
+        ensureIdx(STORES.batches, "warehouse_id", "warehouse_id");
+        ensureIdx(STORES.audit_logs, "changed_at", "changed_at");
       },
     });
   }
@@ -624,6 +639,15 @@ export async function saveSyncNetworkConfig(
 
 // ==================== AUDIT HELPER ====================
 
+function sanitizeAuditSnapshot(data: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!data) return null;
+  const copy: Record<string, unknown> = { ...data };
+  if (typeof copy.image_url === "string" && copy.image_url.length > 200) {
+    copy.image_url = "[image-omitted]";
+  }
+  return copy;
+}
+
 async function logAudit(
   db: IDBPDatabase,
   table_name: string,
@@ -634,11 +658,13 @@ async function logAudit(
   actor_id = "local-owner",
   actor_name = "Muzaffar"
 ) {
+  const cleanOld = sanitizeAuditSnapshot(old_data);
+  const cleanNew = sanitizeAuditSnapshot(new_data);
   const changed_fields =
-    old_data && new_data
-      ? Object.keys(new_data).filter((k) => JSON.stringify(old_data[k]) !== JSON.stringify(new_data[k]))
-      : new_data
-        ? Object.keys(new_data)
+    cleanOld && cleanNew
+      ? Object.keys(cleanNew).filter((k) => JSON.stringify(cleanOld[k]) !== JSON.stringify(cleanNew[k]))
+      : cleanNew
+        ? Object.keys(cleanNew)
         : null;
   await db.put(STORES.audit_logs, {
     id: newIdempotencyKey(),
@@ -648,10 +674,29 @@ async function logAudit(
     actor_id,
     actor_name,
     changed_at: new Date().toISOString(),
-    old_data,
-    new_data,
+    old_data: cleanOld,
+    new_data: cleanNew,
     changed_fields,
   } satisfies LocalAuditLog);
+
+  // Keep audit log bounded so long-running APKs never bloat IndexedDB
+  try {
+    const count = await db.count(STORES.audit_logs);
+    if (count > 750) {
+      const tx = db.transaction(STORES.audit_logs, "readwrite");
+      const idx = tx.store.indexNames.contains("changed_at") ? tx.store.index("changed_at") : tx.store;
+      let toDelete = count - 600;
+      let cursor = await idx.openCursor();
+      while (cursor && toDelete > 0) {
+        await cursor.delete();
+        toDelete -= 1;
+        cursor = await cursor.continue();
+      }
+      await tx.done;
+    }
+  } catch {
+    // non-fatal pruning failure
+  }
 }
 
 // ==================== BRANCHES & WAREHOUSES ====================
@@ -702,10 +747,22 @@ export async function deleteLocalBranch(id: string): Promise<void> {
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.branches, id)) as LocalBranch | undefined;
   if (!prev) return;
-  const next = { ...prev, deleted_at: new Date().toISOString() };
+  const now = new Date().toISOString();
+  const next = { ...prev, deleted_at: now };
   await db.put(STORES.branches, next);
+
+  // Soft-delete warehouses belonging to this branch so no orphaned warehouses linger
+  const allWhs = (await db.getAll(STORES.warehouses)) as LocalWarehouse[];
+  let whDeleted = false;
+  for (const w of allWhs) {
+    if (w.branch_id === id && !w.deleted_at) {
+      await db.put(STORES.warehouses, { ...w, deleted_at: now });
+      whDeleted = true;
+    }
+  }
   await logAudit(db, "branches", id, "DELETE", prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
   notifyChange(STORES.branches);
+  if (whDeleted) notifyChange(STORES.warehouses);
 }
 
 export async function listLocalWarehouses(): Promise<LocalWarehouse[]> {
@@ -896,11 +953,17 @@ export async function createLocalProduct(input: {
   return prod;
 }
 
-async function zeroProductRemainingBatches(db: IDBPDatabase, productId: string): Promise<void> {
-  const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+async function zeroProductRemainingBatches(
+  db: IDBPDatabase,
+  productId: string,
+  warehouseId?: string,
+  preloadedBatches?: LocalBatch[]
+): Promise<void> {
+  const allBatches = preloadedBatches ?? ((await db.getAllFromIndex(STORES.batches, "product_id", productId).catch(() => db.getAll(STORES.batches))) as LocalBatch[]);
   for (const b of allBatches) {
-    if (b.product_id === productId && b.remaining > 0) {
-      await db.put(STORES.batches, { ...b, remaining: 0 });
+    if (b.product_id === productId && (!warehouseId || b.warehouse_id === warehouseId) && b.remaining > 0) {
+      b.remaining = 0;
+      await db.put(STORES.batches, b);
     }
   }
 }
@@ -1004,6 +1067,8 @@ export async function batchUpdateLocalPrices(
   const now = new Date().toISOString();
   let updatedCount = 0;
   let stockChanged = false;
+  const needsBatchScan = updates.some((u) => u.stock_qty !== undefined);
+  const cachedBatches = needsBatchScan ? ((await db.getAll(STORES.batches)) as LocalBatch[]) : undefined;
 
   for (const u of updates) {
     const prev = (await db.get(STORES.products, u.id)) as LocalProduct | undefined;
@@ -1031,7 +1096,7 @@ export async function batchUpdateLocalPrices(
       } satisfies LocalPricelistOverride);
     }
     if (u.stock_qty !== undefined && prev.stock_qty !== nextStock) {
-      await zeroProductRemainingBatches(db, prev.id);
+      await zeroProductRemainingBatches(db, prev.id, undefined, cachedBatches);
       stockChanged = true;
     }
     updatedCount += 1;
@@ -1052,27 +1117,52 @@ export async function batchUpdateLocalPrices(
  * Qo'lda kiritilgan mahsulot qoldiqlarini (Astatka) tezkor saqlash.
  */
 export async function batchUpdateLocalStock(
-  updates: Array<{ id: string; stock_qty: number }>
+  updates: Array<{ id: string; stock_qty: number }>,
+  warehouseId?: string
 ): Promise<number> {
   if (!updates.length) return 0;
   const db = await ensureLocalDB();
+  const cachedBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
   let updatedCount = 0;
 
   for (const u of updates) {
     const prev = (await db.get(STORES.products, u.id)) as LocalProduct | undefined;
     if (!prev || prev.deleted_at) continue;
     const nextStock = roundQty(Math.max(0, safeNumber(u.stock_qty, 0)));
-    await db.put(STORES.products, {
-      ...prev,
-      stock_qty: nextStock,
-    });
-    await zeroProductRemainingBatches(db, prev.id);
+    await zeroProductRemainingBatches(db, prev.id, warehouseId, cachedBatches);
+    if (warehouseId) {
+      if (nextStock > 0) {
+        await db.put(STORES.batches, {
+          id: newIdempotencyKey(),
+          product_id: prev.id,
+          warehouse_id: warehouseId,
+          quantity: nextStock,
+          remaining: nextStock,
+          cost_price: prev.cost_price,
+          created_at: new Date().toISOString(),
+        } satisfies LocalBatch);
+      }
+      // Keep global stock_qty coherent across warehouses
+      const totalAllWh = cachedBatches
+        .filter((b) => b.product_id === prev.id)
+        .reduce((s, b) => s + Math.max(0, b.remaining), 0) + nextStock;
+      await db.put(STORES.products, {
+        ...prev,
+        stock_qty: roundQty(totalAllWh),
+      });
+    } else {
+      await db.put(STORES.products, {
+        ...prev,
+        stock_qty: nextStock,
+      });
+    }
     updatedCount += 1;
   }
 
   if (updatedCount > 0) {
     await logAudit(db, "products", null, "UPDATE", null, {
       batch_stock_updates: updatedCount,
+      warehouse_id: warehouseId ?? "all",
     });
     notifyChange(STORES.products);
     notifyChange(STORES.batches);
@@ -1510,11 +1600,12 @@ async function consumeFifoOrFallback(
   db: IDBPDatabase,
   productId: string,
   warehouseId: string,
-  quantity: number
+  quantity: number,
+  preloadedBatches?: LocalBatch[]
 ): Promise<{ costPricePerUnit: number; totalCost: number }> {
   const prod = (await db.get(STORES.products, productId)) as LocalProduct | undefined;
   const fallbackCost = safeNumber(prod?.cost_price, 0);
-  const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+  const allBatches = preloadedBatches ?? ((await db.getAll(STORES.batches)) as LocalBatch[]);
   const matching = allBatches
     .filter((b) => b.product_id === productId && b.warehouse_id === warehouseId && b.remaining > 0)
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -1553,9 +1644,14 @@ async function consumeFifoOrFallback(
 export async function processLocalSale(input: ProcessLocalSaleInput): Promise<LocalSale> {
   const db = await ensureLocalDB();
 
-  // Idempotency protection — never double charge!
-  const existingSales = (await db.getAll(STORES.sales)) as LocalSale[];
-  const dup = existingSales.find((s) => s.idempotency_key === input.idempotency_key);
+  // Idempotency protection — O(1) indexed lookup first, never double charge!
+  let dup: LocalSale | undefined;
+  try {
+    dup = (await db.getFromIndex(STORES.sales, "idempotency_key", input.idempotency_key)) as LocalSale | undefined;
+  } catch {
+    const existingSales = (await db.getAll(STORES.sales)) as LocalSale[];
+    dup = existingSales.find((s) => s.idempotency_key === input.idempotency_key);
+  }
   if (dup) return dup;
 
   if (!input.items.length) throw new Error("Savat bo'sh");
@@ -1563,12 +1659,13 @@ export async function processLocalSale(input: ProcessLocalSaleInput): Promise<Lo
     throw new Error("Mijoz tanlanishi shart! Mijozsiz sotuv mumkin emas.");
   }
 
-  const [whs, brs, cust, activeShift, syncCfg] = await Promise.all([
+  const [whs, brs, cust, activeShift, syncCfg, cachedBatches] = await Promise.all([
     listLocalWarehouses(),
     listLocalBranches(),
     getLocalCustomer(input.customer_id),
     getLocalActiveShift(input.warehouse_id),
     readSyncConfigInternal(db),
+    db.getAll(STORES.batches) as Promise<LocalBatch[]>,
   ]);
   if (!cust) {
     throw new Error("Tanlangan mijoz topilmadi");
@@ -1586,7 +1683,7 @@ export async function processLocalSale(input: ProcessLocalSaleInput): Promise<Lo
     const qty = roundQty(item.quantity);
     if (qty <= 0) continue;
     const prod = (await db.get(STORES.products, item.product_id)) as LocalProduct | undefined;
-    const fifo = await consumeFifoOrFallback(db, item.product_id, wh?.id ?? input.warehouse_id, qty);
+    const fifo = await consumeFifoOrFallback(db, item.product_id, wh?.id ?? input.warehouse_id, qty, cachedBatches);
     totalCost += fifo.totalCost;
 
     saleItems.push({
@@ -2330,6 +2427,7 @@ export async function processLocalTransfer(input: {
     created_at: now,
   };
   await db.put(STORES.transfers, tr);
+  await logAudit(db, "transfers", tr.id, "INSERT", null, tr as unknown as Record<string, unknown>);
   notifyChange(STORES.transfers);
   notifyChange(STORES.batches);
   return tr;
@@ -2339,7 +2437,9 @@ export async function updateLocalTransferNote(id: string, note: string | null): 
   const db = await ensureLocalDB();
   const tr = (await db.get(STORES.transfers, id)) as LocalTransfer | undefined;
   if (!tr) throw new Error("Transfer topilmadi");
-  await db.put(STORES.transfers, { ...tr, note: note?.trim() || null });
+  const next = { ...tr, note: note?.trim() || null };
+  await db.put(STORES.transfers, next);
+  await logAudit(db, "transfers", id, "UPDATE", tr as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
   notifyChange(STORES.transfers);
 }
 
@@ -2347,7 +2447,21 @@ export async function deleteLocalTransfer(id: string): Promise<void> {
   const db = await ensureLocalDB();
   const tr = (await db.get(STORES.transfers, id)) as LocalTransfer | undefined;
   if (!tr) return;
+  const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
   for (const it of tr.items) {
+    // Deduct destination batches created by this transfer before restoring to source warehouse
+    let toRemove = roundQty(it.quantity);
+    for (const b of allBatches) {
+      if (toRemove <= 0) break;
+      if (b.warehouse_id === tr.to_warehouse_id && b.product_id === it.product_id && b.remaining > 0) {
+        if (b.created_at === tr.created_at || b.remaining >= toRemove) {
+          const cut = Math.min(b.remaining, toRemove);
+          b.remaining = roundQty(b.remaining - cut);
+          await db.put(STORES.batches, b);
+          toRemove = roundQty(toRemove - cut);
+        }
+      }
+    }
     await db.put(STORES.batches, {
       id: newIdempotencyKey(),
       product_id: it.product_id,
@@ -2359,6 +2473,7 @@ export async function deleteLocalTransfer(id: string): Promise<void> {
     } satisfies LocalBatch);
   }
   await db.delete(STORES.transfers, id);
+  await logAudit(db, "transfers", id, "DELETE", tr as unknown as Record<string, unknown>, null);
   notifyChange(STORES.transfers);
   notifyChange(STORES.batches);
 }
@@ -2389,6 +2504,19 @@ export async function processLocalDamage(input: {
   const qty = roundQty(input.quantity);
   const cost = safeNumber(prod?.cost_price, 0);
 
+  // Deduct FIFO batches in the selected warehouse as well as global stock_qty
+  const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+  let rem = qty;
+  for (const b of allBatches
+    .filter((x) => x.product_id === input.product_id && x.warehouse_id === input.warehouse_id && x.remaining > 0)
+    .sort((a, b2) => a.created_at.localeCompare(b2.created_at))) {
+    if (rem <= 0) break;
+    const used = Math.min(b.remaining, rem);
+    b.remaining = roundQty(b.remaining - used);
+    await db.put(STORES.batches, b);
+    rem = roundQty(rem - used);
+  }
+
   if (prod) {
     await db.put(STORES.products, {
       ...prod,
@@ -2413,6 +2541,7 @@ export async function processLocalDamage(input: {
   await db.put(STORES.damages, dmg);
   notifyChange(STORES.damages);
   notifyChange(STORES.products);
+  notifyChange(STORES.batches);
   return dmg;
 }
 
@@ -2424,9 +2553,19 @@ export async function deleteLocalDamage(id: string): Promise<void> {
   if (prod) {
     await db.put(STORES.products, { ...prod, stock_qty: roundQty(prod.stock_qty + prev.quantity) });
   }
+  await db.put(STORES.batches, {
+    id: newIdempotencyKey(),
+    product_id: prev.product_id,
+    warehouse_id: prev.warehouse_id,
+    quantity: prev.quantity,
+    remaining: prev.quantity,
+    cost_price: prev.cost_price,
+    created_at: new Date().toISOString(),
+  } satisfies LocalBatch);
   await db.delete(STORES.damages, id);
   notifyChange(STORES.damages);
   notifyChange(STORES.products);
+  notifyChange(STORES.batches);
 }
 
 export async function updateLocalDamage(
@@ -2441,6 +2580,30 @@ export async function updateLocalDamage(
   const nextQty = roundQty(quantity);
   const diff = roundQty(nextQty - prev.quantity);
   const prod = (await db.get(STORES.products, prev.product_id)) as LocalProduct | undefined;
+  if (diff > 0) {
+    const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+    let rem = diff;
+    for (const b of allBatches
+      .filter((x) => x.product_id === prev.product_id && x.warehouse_id === prev.warehouse_id && x.remaining > 0)
+      .sort((a, b2) => a.created_at.localeCompare(b2.created_at))) {
+      if (rem <= 0) break;
+      const used = Math.min(b.remaining, rem);
+      b.remaining = roundQty(b.remaining - used);
+      await db.put(STORES.batches, b);
+      rem = roundQty(rem - used);
+    }
+  } else if (diff < 0) {
+    const restoreQty = roundQty(-diff);
+    await db.put(STORES.batches, {
+      id: newIdempotencyKey(),
+      product_id: prev.product_id,
+      warehouse_id: prev.warehouse_id,
+      quantity: restoreQty,
+      remaining: restoreQty,
+      cost_price: prev.cost_price,
+      created_at: new Date().toISOString(),
+    } satisfies LocalBatch);
+  }
   if (prod && diff !== 0) {
     await db.put(STORES.products, { ...prod, stock_qty: roundQty(prod.stock_qty - diff) });
   }
@@ -2453,6 +2616,7 @@ export async function updateLocalDamage(
   });
   notifyChange(STORES.damages);
   notifyChange(STORES.products);
+  notifyChange(STORES.batches);
 }
 
 export async function listLocalAuditLogs(): Promise<LocalAuditLog[]> {

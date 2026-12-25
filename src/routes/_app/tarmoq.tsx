@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import QRCode from "qrcode";
 import {
   CheckCircle2,
   ChevronDown,
@@ -81,16 +80,14 @@ import {
   getInstalledUpdateState,
 } from "@/lib/ota-client";
 import { cn } from "@/lib/utils";
-import completeCloudSql from "../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw";
 
 export const Route = createFileRoute("/_app/tarmoq")({
   component: TarmoqAndUpdatesPage,
 });
 
-const SUPABASE_SQL_SNIPPET = completeCloudSql;
 const SUPABASE_SQL_EDITOR_URL = "https://supabase.com/dashboard/project/sfxmpcdoqhqewjxprjxb/sql/new";
 
-export function TarmoqAndUpdatesPage() {
+function TarmoqAndUpdatesPage() {
   const [cfg, setCfg] = useState<SyncNetworkConfig | null>(null);
   const [syncState, setSyncState] = useState(getNetworkSyncState);
   const [updateInfo, setUpdateInfo] = useState(getInstalledUpdateState);
@@ -240,7 +237,10 @@ export function TarmoqAndUpdatesPage() {
       cfg.mode === "supabase"
         ? buildWalkieInviteUrl({ code: cfg.networkCode, password: sessionInvitePass || undefined, role: "worker" })
         : `${cfg.serverUrl}/?joinServer=${encodeURIComponent(cfg.serverUrl)}&joinCode=${encodeURIComponent(cfg.networkCode)}`;
-    void QRCode.toDataURL(shareLink, { width: 220, margin: 1 }).then(setQrDataUrl).catch(() => setQrDataUrl(""));
+    void import("qrcode")
+      .then(({ default: QRCode }) => QRCode.toDataURL(shareLink, { width: 220, margin: 1 }))
+      .then(setQrDataUrl)
+      .catch(() => setQrDataUrl(""));
   }, [cfg, sessionInvitePass, showQr]);
 
   if (!cfg) return null;
@@ -1175,7 +1175,16 @@ export function TarmoqAndUpdatesPage() {
                   />
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => void copyText(SUPABASE_SQL_SNIPPET, "SQL kodi")} className="text-xs gap-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      void import("../../../supabase/migrations/20261203030000_savdopro_complete_cloud_setup.sql?raw")
+                        .then((m) => copyText(m.default, "SQL kodi"))
+                        .catch(() => toast.error("SQL kodini olishda xato"));
+                    }}
+                    className="text-xs gap-1"
+                  >
                     <Copy className="h-3 w-3" /> SQL nusxalash
                   </Button>
                   <a

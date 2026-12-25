@@ -1,10 +1,10 @@
 {
-  "versionCode": 35,
-  "versionName": "2.6.31",
+  "versionCode": 36,
+  "versionName": "2.6.32",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.31 (APK #35) — Rasmli Yo'riqnoma, 3 Qadamda Ulanish & Glavni Admin Parollar Nazorati:\n- Birinchi marta kirganlar uchun 3 ta rasmli/sxemali aniq qo'llanma (ham APK da, ham Sayt kirish oynasida)\n- Boshliq o'z kanali parolini ko'zcha tugmasi bilan ko'ra oladi va kirish tarixini kuzatadi\n- Boshliq Nazorati -> Glavni Admin paneli orqali barcha kanallar, kiritilgan parollar va kirish urinishlarini to'liq nazorat qilish",
+  "releaseNotes": "SavdoPro v2.6.32 (APK #36) — Katta Tezlik Optimizatsiyasi, Bag/Laglarni Tuzatish & Barqarorlik:\n- Asosiy yuklanuvchi kod qisqartirildi (PDF, QR, grafiklar va xaritalar endi kerak bo'lganda yuklanadi -> ilova bir necha barobar tez ochiladi)\n- IndexedDB indekslari, partiyaviy kesh yangilash va Telegram bot navbat xatosi tuzatildi\n- Transfer, brak, to'lovlar va Akt-sverka hisob-kitoblari to'liq to'g'rilandi\n- Android R8 siqish, tezkor OTA SHA-256 tekshiruv va GPS ruxsat oqimi yaxshilandi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

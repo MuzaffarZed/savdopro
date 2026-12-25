@@ -81,7 +81,10 @@ function InventoryPage() {
     }
     setSaving(true);
     try {
-      const count = await batchUpdateLocalStock(pendingChanges);
+      const count = await batchUpdateLocalStock(
+        pendingChanges,
+        warehouseId === "all" ? undefined : warehouseId
+      );
       setDraftStock({});
       await qc.invalidateQueries();
       toast.success(`${count} ta mahsulot astatkasi saqlandi!`);

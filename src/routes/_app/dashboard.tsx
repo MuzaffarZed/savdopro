@@ -48,7 +48,7 @@ export const Route = createFileRoute("/_app/dashboard")({
   component: DashboardPage,
 });
 
-export function DashboardPage() {
+function DashboardPage() {
   const [prodTab, setProdTab] = useState<"sold" | "pinned" | "chart">("sold");
 
   const today = useBusinessDayRollover();

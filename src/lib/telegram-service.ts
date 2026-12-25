@@ -6,7 +6,6 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import { fmtMoney, fmtDate } from "./format";
-import QRCode from "qrcode";
 import {
   getSyncNetworkConfig,
   listLocalCustomers,
@@ -342,6 +341,7 @@ export async function createCustomerDeepLink(
   })();
 
   const deepLink = `https://t.me/${rawBotUser}?start=link_${rawToken}`;
+  const { default: QRCode } = await import("qrcode");
   const qrDataUrl = await QRCode.toDataURL(deepLink, {
     width: 280,
     margin: 1.5,
@@ -724,6 +724,64 @@ export interface CustomerLedgerSnapshot {
   lastActivityAt: string | null;
 }
 
+export function buildLedgerSnapshotFromData(
+  customer: LocalCustomer,
+  rawSales: LocalSale[],
+  rawPayments: LocalPayment[]
+): CustomerLedgerSnapshot {
+  const sales = [...rawSales].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+  const payments = [...rawPayments].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+
+  let cashSalesCount = 0;
+  let debtSalesCount = 0;
+  let totalPurchased = 0;
+  let totalPaidAtSale = 0;
+  let totalDebtFromSales = 0;
+
+  for (const s of sales) {
+    const t = Number(s.total_sale || 0);
+    const p = Number(s.amount_paid || 0);
+    const d = Number(s.remaining_debt || 0);
+    totalPurchased += t;
+    totalPaidAtSale += p;
+    totalDebtFromSales += d;
+    if (d > 0) debtSalesCount += 1;
+    else cashSalesCount += 1;
+  }
+
+  const totalDebtPayments = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const openingBalance = Number(customer.opening_balance || 0);
+  const currentBalance = Number(customer.balance || 0);
+
+  const timestamps = [
+    ...sales.map((s) => new Date(s.created_at).getTime()),
+    ...payments.map((p) => new Date(p.created_at).getTime()),
+  ].filter((t) => Number.isFinite(t) && t > 0);
+
+  const lastActivityAt = timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null;
+
+  return {
+    customer,
+    sales,
+    payments,
+    openingBalance,
+    totalSalesCount: sales.length,
+    cashSalesCount,
+    debtSalesCount,
+    totalPurchased,
+    totalPaidAtSale,
+    totalDebtFromSales,
+    totalDebtPayments,
+    totalPaidOverall: totalPaidAtSale + totalDebtPayments,
+    currentBalance,
+    lastActivityAt,
+  };
+}
+
 export async function loadCustomerLedgerSnapshot(customerId: string): Promise<CustomerLedgerSnapshot | null> {
   let customer: LocalCustomer | undefined;
   try {
@@ -886,9 +944,10 @@ function getSaleItemsNormalized(
 
 export async function buildCustomerBalanceMessage(
   customerId: string,
-  businessNameOverride?: string
+  businessNameOverride?: string,
+  snapshotOverride?: CustomerLedgerSnapshot
 ): Promise<string | null> {
-  const snap = await loadCustomerLedgerSnapshot(customerId);
+  const snap = snapshotOverride ?? (await loadCustomerLedgerSnapshot(customerId));
   if (!snap) return null;
 
   const settings = loadTelegramSettings();
@@ -930,9 +989,10 @@ export async function buildCustomerBalanceMessage(
 
 export async function buildCustomerSalesText(
   customerId: string,
-  businessNameOverride?: string
+  businessNameOverride?: string,
+  snapshotOverride?: CustomerLedgerSnapshot
 ): Promise<string | null> {
-  const snap = await loadCustomerLedgerSnapshot(customerId);
+  const snap = snapshotOverride ?? (await loadCustomerLedgerSnapshot(customerId));
   if (!snap) return null;
 
   const settings = loadTelegramSettings();
@@ -994,9 +1054,10 @@ export async function buildCustomerSalesText(
 
 export async function buildCustomerPaymentsText(
   customerId: string,
-  businessNameOverride?: string
+  businessNameOverride?: string,
+  snapshotOverride?: CustomerLedgerSnapshot
 ): Promise<string | null> {
-  const snap = await loadCustomerLedgerSnapshot(customerId);
+  const snap = snapshotOverride ?? (await loadCustomerLedgerSnapshot(customerId));
   if (!snap) return null;
 
   const settings = loadTelegramSettings();
@@ -1043,9 +1104,10 @@ export async function buildCustomerPaymentsText(
 
 export async function buildCustomerFullHistoryText(
   customerId: string,
-  businessNameOverride?: string
+  businessNameOverride?: string,
+  snapshotOverride?: CustomerLedgerSnapshot
 ): Promise<string | null> {
-  const snap = await loadCustomerLedgerSnapshot(customerId);
+  const snap = snapshotOverride ?? (await loadCustomerLedgerSnapshot(customerId));
   if (!snap) return null;
 
   const settings = loadTelegramSettings();
@@ -1970,23 +2032,54 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       }
     > = {};
 
-    for (const l of linkedEntries) {
-      const chatKey = String(l.telegramChatId);
-      try {
-        const [balanceMsg, salesMsg, paymentsMsg, historyMsg] = await Promise.all([
-          buildCustomerBalanceMessage(l.customerId, settings.businessName),
-          buildCustomerSalesText(l.customerId, settings.businessName),
-          buildCustomerPaymentsText(l.customerId, settings.businessName),
-          buildCustomerFullHistoryText(l.customerId, settings.businessName),
-        ]);
-        customersByChatId[chatKey] = {
-          customerId: l.customerId,
-          balanceMsg: balanceMsg || "Balans ma'lumotlari topilmadi.",
-          salesMsg: salesMsg || "Xaridlar tarixi topilmadi.",
-          paymentsMsg: paymentsMsg || "To'lovlar tarixi topilmadi.",
-          historyMsg: historyMsg || "To'liq tarix topilmadi.",
-        };
-      } catch {}
+    if (linkedEntries.length > 0) {
+      // Load IndexedDB tables ONCE instead of O(N * 12) scans per customer!
+      const [allCustomers, allSales, allPayments] = await Promise.all([
+        listLocalCustomers(),
+        listLocalSales({ includeRolledBack: false }),
+        listLocalPayments(),
+      ]);
+      const custById = new Map(allCustomers.map((c) => [c.id, c]));
+      const salesByCust = new Map<string, LocalSale[]>();
+      for (const s of allSales) {
+        if (!s.customer_id) continue;
+        const arr = salesByCust.get(s.customer_id) ?? [];
+        arr.push(s);
+        salesByCust.set(s.customer_id, arr);
+      }
+      const paysByCust = new Map<string, LocalPayment[]>();
+      for (const p of allPayments) {
+        if (!p.customer_id || p.sale_id) continue;
+        const arr = paysByCust.get(p.customer_id) ?? [];
+        arr.push(p);
+        paysByCust.set(p.customer_id, arr);
+      }
+
+      for (const l of linkedEntries) {
+        const chatKey = String(l.telegramChatId);
+        const cust = custById.get(l.customerId);
+        if (!cust) continue;
+        try {
+          const snap = buildLedgerSnapshotFromData(
+            cust,
+            salesByCust.get(l.customerId) ?? [],
+            paysByCust.get(l.customerId) ?? []
+          );
+          const [balanceMsg, salesMsg, paymentsMsg, historyMsg] = await Promise.all([
+            buildCustomerBalanceMessage(l.customerId, settings.businessName, snap),
+            buildCustomerSalesText(l.customerId, settings.businessName, snap),
+            buildCustomerPaymentsText(l.customerId, settings.businessName, snap),
+            buildCustomerFullHistoryText(l.customerId, settings.businessName, snap),
+          ]);
+          customersByChatId[chatKey] = {
+            customerId: l.customerId,
+            balanceMsg: balanceMsg || "Balans ma'lumotlari topilmadi.",
+            salesMsg: salesMsg || "Xaridlar tarixi topilmadi.",
+            paymentsMsg: paymentsMsg || "To'lovlar tarixi topilmadi.",
+            historyMsg: historyMsg || "To'liq tarix topilmadi.",
+          };
+        } catch {}
+      }
     }
 
     const payload = JSON.stringify({

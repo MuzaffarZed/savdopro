@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from "react";
+import { useState, useMemo, useRef, useEffect, useDeferredValue } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -189,13 +189,15 @@ function saveHolds(list: HoldCart[]) {
 
 type CatalogProduct = Awaited<ReturnType<typeof getPOSCatalog>>[number];
 
-export function POSPage() {
+function POSPage() {
   const qc = useQueryClient();
   const { user, profile } = useAuth();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const [scope, setScope] = useState<CatalogScope>("all");
   const [category, setCategory] = useState<string>("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">(() => {
@@ -244,16 +246,19 @@ export function POSPage() {
   const handleSaveWorkerProfile = async () => {
     const cleanName = workerNameInput.trim() || "Muzaffar";
     const cleanBranch = branchLabelInput.trim() || "Asosiy";
+    const prevCfg = await getSyncNetworkConfig();
     const updated = await saveSyncNetworkConfig({
       workerName: cleanName,
       branchLabel: cleanBranch,
-      enabled: true,
-      mode: "supabase",
+      enabled: prevCfg.enabled,
+      mode: prevCfg.mode,
     });
     setActiveWorkerName(updated.workerName);
     setWorkerModalOpen(false);
     toast.success(`Sotuvchi saqlandi: ${updated.workerName}`);
-    void pushLocalChangesToNetwork({ silent: true });
+    if (updated.enabled) {
+      void pushLocalChangesToNetwork({ silent: true });
+    }
   };
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
 
@@ -350,22 +355,33 @@ export function POSPage() {
   );
 
   const filtered = useMemo(() => {
-    const matcher = createSearchMatcher(search);
+    const q = deferredSearch.trim();
+    const qLower = q.toLowerCase();
+    const matcher = createSearchMatcher(q);
     return catalog
       .filter((s) => {
         if (scope === "pinned" && !s.pinned) return false;
         if (scope === "sold" && (s.sold_qty ?? 0) <= 0) return false;
         if (scope === "chart" && !s.in_chart) return false;
         if (category !== "all" && s.category !== category) return false;
-        if (!search.trim()) return true;
+        if (!q) return true;
         return (
           matcher(s.name) ||
           matcher(s.category) ||
-          (s.barcode && s.barcode.toLowerCase().includes(search.trim().toLowerCase()))
+          (s.barcode && s.barcode.toLowerCase().includes(qLower))
         );
       })
       .sort(compareProductsOrder);
-  }, [catalog, scope, category, search]);
+  }, [catalog, scope, category, deferredSearch]);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [scope, category, deferredSearch, warehouseId]);
+
+  const visibleProducts = useMemo(
+    () => (deferredSearch.trim() ? filtered : filtered.slice(0, visibleLimit)),
+    [filtered, visibleLimit, deferredSearch]
+  );
 
   const quickProducts = useMemo(() => {
     const sorted = [...catalog].sort(compareProductsOrder);
@@ -410,6 +426,11 @@ export function POSPage() {
     });
   };
 
+  const catalogRef = useRef(catalog);
+  const addToCartRef = useRef(addToCart);
+  catalogRef.current = catalog;
+  addToCartRef.current = addToCart;
+
   // Sync barcode scanner input (USB/Bluetooth HID)
   useEffect(() => {
     let buffer = "";
@@ -425,14 +446,14 @@ export function POSPage() {
       if (e.key === "Enter" && buffer.length >= 2) {
         const code = buffer.trim().toLowerCase();
         buffer = "";
-        const match = catalog.find(
+        const match = catalogRef.current.find(
           (p) =>
             (p.barcode && p.barcode.toLowerCase() === code) ||
             p.name.toLowerCase() === code ||
             p.product_id === code
         );
         if (match) {
-          addToCart(match);
+          addToCartRef.current(match);
           toast.success(`+1 ${match.name}`);
         }
         return;
@@ -441,7 +462,7 @@ export function POSPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [catalog, customerId, customerLastPrices]);
+  }, []);
 
   const updateCartItem = (productId: string, patch: Partial<CartItem>) => {
     setCart((prev) =>
@@ -614,12 +635,14 @@ export function POSPage() {
         }));
 
         // 1. Telegram Botga ulangan mijozga har doim (naqd ham, nasiya ham) shaxsiy chek yuborish
+        let personalBotLinked = false;
         void (async () => {
           try {
             const tgCfg = loadTelegramSettings();
             if (tgCfg.autoSendSale === false) return;
             const tgLink = await getCustomerTelegramLink(selectedCustomer.id);
             if (tgLink.linkStatus === "linked" && tgLink.telegramChatId) {
+              personalBotLinked = true;
               const tgMsg = formatSaleReceiptMessage({
                 saleNumber: sale.id.slice(0, 8),
                 date: new Date(),
@@ -657,55 +680,56 @@ export function POSPage() {
           } catch (tgErr) {
             console.warn("POS Telegram send error:", tgErr);
           }
-        })();
 
-        // 2. Qarz bo'lganda: SIM-karta orqali Avto SMS + legacy kanal
-        if (financials.remaining_debt > 0) {
-          const saleData = {
-            shopName: "SavdoPro",
-            branchName: activeBranchName,
-            cashierName: profile?.name ?? "Kassir",
-            customerName: selectedCustomer.name,
-            customerPhone: selectedCustomer.phone ?? undefined,
-            customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
-            receiptNo: sale.id.slice(0, 8),
-            items: notifyItems,
-            totalSale: financials.total_sale,
-            amountPaid: financials.amount_paid,
-            previousDebt,
-            newDebtAdded: financials.remaining_debt,
-            finalDebt,
-            paymentMethod: methodLabel,
-            date: new Date(),
-          };
-          manualSmsUrlText = buildNasiyaSaleReceiptText(saleData, { channel: "sms" });
-          if (autoSmsEnabled && !selectedCustomer.phone) {
-            toast.warning("Mijozning telefon raqami kiritilmagani uchun SMS yuborilmadi");
-          }
-          void dispatchNasiyaSaleNotification(saleData).then((res) => {
-            if (res.sms) {
-              toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
-            } else if (autoSmsEnabled && selectedCustomer.phone && res.errors?.length) {
-              toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
+          // 2. Qarz bo'lganda: SIM-karta orqali Avto SMS + legacy kanal (agar shaxsiy botga allaqachon ketmagan bo'lsa)
+          if (financials.remaining_debt > 0) {
+            const saleData = {
+              shopName: "SavdoPro",
+              branchName: activeBranchName,
+              cashierName: profile?.name ?? "Kassir",
+              customerName: selectedCustomer.name,
+              customerPhone: selectedCustomer.phone ?? undefined,
+              customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
+              receiptNo: sale.id.slice(0, 8),
+              items: notifyItems,
+              totalSale: financials.total_sale,
+              amountPaid: financials.amount_paid,
+              previousDebt,
+              newDebtAdded: financials.remaining_debt,
+              finalDebt,
+              paymentMethod: methodLabel,
+              date: new Date(),
+              skipTelegram: personalBotLinked,
+            };
+            manualSmsUrlText = buildNasiyaSaleReceiptText(saleData, { channel: "sms" });
+            if (autoSmsEnabled && !selectedCustomer.phone) {
+              toast.warning("Mijozning telefon raqami kiritilmagani uchun SMS yuborilmadi");
             }
-          });
-        } else if (typeof navigator !== "undefined" && navigator.onLine) {
-          void dispatchRegularSaleNotification({
-            shopName: "SavdoPro",
-            branchName: activeBranchName,
-            cashierName: profile?.name ?? "Kassir",
-            customerName: selectedCustomer.name,
-            customerPhone: selectedCustomer.phone ?? undefined,
-            customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
-            receiptNo: sale.id.slice(0, 8),
-            items: notifyItems,
-            totalSale: financials.total_sale,
-            amountPaid: financials.amount_paid,
-            paymentMethod: methodLabel,
-            currentDebtBalance: Math.max(0, finalDebt),
-            date: new Date(),
-          });
-        }
+            void dispatchNasiyaSaleNotification(saleData).then((res) => {
+              if (res.sms) {
+                toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
+              } else if (autoSmsEnabled && selectedCustomer.phone && res.errors?.length) {
+                toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
+              }
+            });
+          } else if (!personalBotLinked && typeof navigator !== "undefined" && navigator.onLine) {
+            void dispatchRegularSaleNotification({
+              shopName: "SavdoPro",
+              branchName: activeBranchName,
+              cashierName: profile?.name ?? "Kassir",
+              customerName: selectedCustomer.name,
+              customerPhone: selectedCustomer.phone ?? undefined,
+              customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
+              receiptNo: sale.id.slice(0, 8),
+              items: notifyItems,
+              totalSale: financials.total_sale,
+              amountPaid: financials.amount_paid,
+              paymentMethod: methodLabel,
+              currentDebtBalance: Math.max(0, finalDebt),
+              date: new Date(),
+            });
+          }
+        })();
       }
 
       const smsTargetPhone = selectedCustomer?.phone;
@@ -1176,8 +1200,9 @@ export function POSPage() {
                 </Button>
               </div>
             ) : viewMode === "grid" ? (
+              <div className="space-y-3">
               <div className="pos-products-grid">
-                {filtered.map((item) => {
+                {visibleProducts.map((item) => {
                   const inCart = cart.find((c) => c.product_id === item.product_id);
                   const unit = getProductUnit(item.name, item.category, item.unit);
                   const priceToShow =
@@ -1278,9 +1303,23 @@ export function POSPage() {
                   );
                 })}
               </div>
+              {!deferredSearch.trim() && filtered.length > visibleProducts.length && (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setVisibleLimit((v) => v + 60)}
+                  >
+                    Yana ko'rsatish ({filtered.length - visibleProducts.length} ta qoldi)
+                  </Button>
+                </div>
+              )}
+              </div>
             ) : (
+              <div className="space-y-3">
               <div className="pos-products-list">
-                {filtered.map((item) => {
+                {visibleProducts.map((item) => {
                   const inCart = cart.find((c) => c.product_id === item.product_id);
                   const unit = getProductUnit(item.name, item.category, item.unit);
                   const priceToShow =
@@ -1356,6 +1395,19 @@ export function POSPage() {
                     </div>
                   );
                 })}
+              </div>
+              {!deferredSearch.trim() && filtered.length > visibleProducts.length && (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setVisibleLimit((v) => v + 60)}
+                  >
+                    Yana ko'rsatish ({filtered.length - visibleProducts.length} ta qoldi)
+                  </Button>
+                </div>
+              )}
               </div>
             )}
           </div>
@@ -1867,12 +1919,14 @@ function CustomerSearch({
 
   const visibleCustomers = useMemo(() => {
     const q = query.trim();
-    const list = !q
-      ? customers
-      : customers.filter((c) => {
-          const matcher = createSearchMatcher(q);
-          return matcher(c.name) || matchPhone(c.phone, q);
-        });
+    if (!q) {
+      return {
+        items: customers.slice(0, 150),
+        totalMatched: customers.length,
+      };
+    }
+    const matcher = createSearchMatcher(q);
+    const list = customers.filter((c) => matcher(c.name) || matchPhone(c.phone, q));
     return {
       items: list.slice(0, 150),
       totalMatched: list.length,

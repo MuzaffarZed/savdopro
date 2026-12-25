@@ -1,5 +1,3 @@
-import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
 import { fmtMoney, fmtDate, localDateISO } from "@/lib/format";
 import { isAndroidNativeApp, saveExportBlob } from "@/lib/native-bridge";
 import { normalizePdfText } from "@/lib/pdf-report";
@@ -13,7 +11,7 @@ export interface AktRow {
   balance: number;
 }
 
-export function generateAkt(opts: {
+export async function generateAkt(opts: {
   shopName: string;
   customerName: string;
   customerPhone?: string | null;
@@ -22,6 +20,10 @@ export function generateAkt(opts: {
   rows: AktRow[];
   finalBalance: number;
 }) {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import("jspdf"),
+    import("jspdf-autotable"),
+  ]);
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -114,7 +116,8 @@ export function generateAkt(opts: {
 
   const fname = `akt-sverka-${normalizePdfText(opts.customerName).replace(/[^a-z0-9]/gi, "_")}-${localDateISO()}.pdf`;
   if (isAndroidNativeApp()) {
-    void saveExportBlob(doc.output("blob"), fname, "application/pdf");
+    const ok = await saveExportBlob(doc.output("blob"), fname, "application/pdf");
+    if (!ok) throw new Error("Akt PDF saqlanmadi");
     return;
   }
   doc.save(fname);

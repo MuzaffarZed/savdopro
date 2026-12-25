@@ -190,7 +190,8 @@ export function DailyEggPriceDialog({
           const res = await sendTelegramMessage(
             msg,
             settings.telegramBotToken,
-            settings.telegramChatId
+            settings.telegramChatId,
+            "HTML"
           );
           if (res.ok) {
             toast.success("Telegram kanal/guruhga e'lon yuborildi!");

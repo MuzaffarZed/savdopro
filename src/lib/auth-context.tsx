@@ -99,34 +99,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, s) => {
-      setCloudSession(s);
-      setCloudUser(s?.user ?? null);
-      if (s?.user) {
-        setTimeout(() => void loadCloudProfile(s.user.id), 0);
-      } else {
-        setCloudProfile(null);
-      }
-    });
-
-    supabase.auth
-      .getSession()
-      .then(({ data: { session: s } }) => {
-        if (!mounted) return;
+    let subscription: { unsubscribe: () => void } | null = null;
+    try {
+      const authSub = supabase.auth.onAuthStateChange((_event, s) => {
         setCloudSession(s);
         setCloudUser(s?.user ?? null);
-        if (s?.user) void loadCloudProfile(s.user.id);
-      })
-      .catch(() => {
-        // Offline safe
+        if (s?.user) {
+          setTimeout(() => void loadCloudProfile(s.user.id), 0);
+        } else {
+          setCloudProfile(null);
+        }
       });
+      subscription = authSub.data.subscription;
+
+      supabase.auth
+        .getSession()
+        .then(({ data: { session: s } }) => {
+          if (!mounted) return;
+          setCloudSession(s);
+          setCloudUser(s?.user ?? null);
+          if (s?.user) void loadCloudProfile(s.user.id);
+        })
+        .catch(() => {
+          // Offline safe
+        });
+    } catch {
+      // Missing/unavailable Supabase configuration -> remain in local sovereign mode cleanly
+    }
 
     return () => {
       mounted = false;
       unsubLocal();
-      subscription.unsubscribe();
+      subscription?.unsubscribe();
     };
   }, []);
 

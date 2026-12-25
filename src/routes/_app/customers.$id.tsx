@@ -216,7 +216,7 @@ function CustomerDetail() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const exportAkt = () => {
+  const exportAkt = async () => {
     if (!customer) return;
     const events: { date: string; type: "sale" | "payment"; description: string; debit: number; credit: number }[] = [];
     (sales ?? []).filter((s) => s.status === "completed").forEach((s) => {
@@ -231,13 +231,19 @@ function CustomerDetail() {
       bal += e.debit - e.credit;
       return { date: e.date, type: e.type, description: e.description, debit: e.debit, credit: e.credit, balance: bal };
     });
-    generateAkt({
-      shopName: loadTelegramSettings().businessName || "SavdoPro",
-      customerName: customer.name,
-      customerPhone: customer.phone,
-      rows,
-      finalBalance: Number(customer.balance),
-    });
+    try {
+      await generateAkt({
+        shopName: loadTelegramSettings().businessName || "SavdoPro",
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        rows,
+        finalBalance: Number(customer.balance),
+      });
+    } catch (err) {
+      toast.error("PDF yaratishda xato", {
+        description: err instanceof Error ? err.message : "Qayta urinib ko'ring",
+      });
+    }
   };
 
   if (!customer) return <div className="p-4 lg:p-6 text-muted-foreground">Yuklanmoqda...</div>;
