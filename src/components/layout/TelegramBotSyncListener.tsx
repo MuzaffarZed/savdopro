@@ -9,7 +9,7 @@ import { startTelegramBotAutoPolling } from "@/lib/telegram-service";
 export function TelegramBotSyncListener() {
   useEffect(() => {
     if (typeof window === "undefined") return;
-    return startTelegramBotAutoPolling(3500);
+    return startTelegramBotAutoPolling(200);
   }, []);
 
   return null;

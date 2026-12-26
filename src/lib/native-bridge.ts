@@ -23,6 +23,7 @@ export interface SavdoProNativeBridgeAPI {
   syncTelegramBotCache?: (cacheJson: string) => boolean;
   getTelegramLastUpdateId?: () => number;
   setTelegramLastUpdateId?: (updateId: number) => void;
+  consumePendingTelegramUpdates?: () => string;
   isBatteryOptimizationIgnored?: () => boolean;
   requestBatteryOptimizationExemption?: () => boolean;
   completeOriginMigration?: (bundleJson: string) => boolean;

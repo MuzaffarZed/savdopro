@@ -21,7 +21,7 @@ import {
   type LocalSale,
   type LocalTelegramOrderItem,
 } from "./local-db";
-import { getNativeBridge } from "./native-bridge";
+import { getNativeBridge, isAndroidNativeApp } from "./native-bridge";
 import { getFeatureFlags } from "./feature-settings";
 
 // ======================= MODELLAR VA TURLAR =======================
@@ -1906,6 +1906,42 @@ let isPollingActive = false;
 let pollingStartedAt = 0;
 let activePollerConsumers = 0;
 let singletonStopFn: (() => void) | null = null;
+let activePollAbort: AbortController | null = null;
+let intentionalPollAbort = false;
+let consecutivePollErrors = 0;
+let bufferedDeferredUpdates: Array<{
+  update_id: number;
+  callback_query?: {
+    id: string;
+    from: { id: number; username?: string; first_name?: string };
+    message?: { chat: { id: number } };
+    data?: string;
+  };
+  message?: {
+    message_id: number;
+    chat: { id: number; username?: string; first_name?: string; last_name?: string };
+    from?: { id: number; username?: string; first_name?: string };
+    text?: string;
+    date: number;
+  };
+  edited_message?: {
+    message_id: number;
+    chat: { id: number; username?: string; first_name?: string; last_name?: string };
+    from?: { id: number; username?: string; first_name?: string };
+    text?: string;
+    date: number;
+  };
+}> = [];
+
+function abortActiveTelegramPoll(): void {
+  if (activePollAbort) {
+    intentionalPollAbort = true;
+    try {
+      activePollAbort.abort();
+    } catch {}
+    activePollAbort = null;
+  }
+}
 
 function normalizeBotCommandText(raw: string): string {
   return raw
@@ -1956,7 +1992,7 @@ export async function verifyTelegramBotToken(botToken: string): Promise<{
   }
 }
 
-export async function pollTelegramBotUpdates(): Promise<{
+export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): Promise<{
   processed: number;
   boundCustomerIds: string[];
 }> {
@@ -1975,6 +2011,7 @@ export async function pollTelegramBotUpdates(): Promise<{
     if (bound.length > 0) {
       void syncTelegramBotStateToCloud();
     }
+    consecutivePollErrors = 0;
     updateTelegramPollHealth({
       lastPollAt: new Date().toISOString(),
       lastOkAt: new Date().toISOString(),
@@ -1983,8 +2020,10 @@ export async function pollTelegramBotUpdates(): Promise<{
     return { processed: bound.length, boundCustomerIds: bound };
   }
 
+  const useLongPoll = Boolean(options?.longPoll);
+  const lockWindowMs = useLongPoll ? 20000 : 10000;
   const nowMs = Date.now();
-  if (isPollingActive && nowMs - pollingStartedAt < 12000) {
+  if (isPollingActive && nowMs - pollingStartedAt < lockWindowMs) {
     return { processed: 0, boundCustomerIds: [] };
   }
 
@@ -1993,58 +2032,112 @@ export async function pollTelegramBotUpdates(): Promise<{
   const boundCustomerIds: string[] = [];
   let processedCount = 0;
 
+  type TgUpdateItem = {
+    update_id: number;
+    callback_query?: {
+      id: string;
+      from: { id: number; username?: string; first_name?: string };
+      message?: { chat: { id: number } };
+      data?: string;
+    };
+    message?: {
+      message_id: number;
+      chat: { id: number; username?: string; first_name?: string; last_name?: string };
+      from?: { id: number; username?: string; first_name?: string };
+      text?: string;
+      date: number;
+    };
+    edited_message?: {
+      message_id: number;
+      chat: { id: number; username?: string; first_name?: string; last_name?: string };
+      from?: { id: number; username?: string; first_name?: string };
+      text?: string;
+      date: number;
+    };
+  };
+
   try {
+    // Fon Android xizmatidan JSga uzatilgan buyruqlar/linklarni xavfsiz buferga yig'amiz (409 bo'lsa ham yo'qolmaydi)
+    try {
+      const pendingRaw = getNativeBridge()?.consumePendingTelegramUpdates?.();
+      if (pendingRaw && pendingRaw !== "[]") {
+        const parsedPending = JSON.parse(pendingRaw);
+        if (Array.isArray(parsedPending)) {
+          for (const item of parsedPending) {
+            if (item && typeof item.update_id === "number" && !bufferedDeferredUpdates.some((b) => b.update_id === item.update_id)) {
+              bufferedDeferredUpdates.push(item as TgUpdateItem);
+            }
+          }
+        }
+      }
+    } catch {}
+
     const lastUpdateId = getLastUpdateId();
     const offset = lastUpdateId > 0 ? lastUpdateId + 1 : 0;
-    const url = `https://api.telegram.org/bot${settings.botToken.trim()}/getUpdates?offset=${offset}&limit=20&timeout=1`;
+    const tgTimeout = useLongPoll ? 12 : 1;
+    const fetchTimeoutMs = useLongPoll ? 16000 : 7500;
+    const url = `https://api.telegram.org/bot${settings.botToken.trim()}/getUpdates?offset=${offset}&limit=20&timeout=${tgTimeout}`;
     updateTelegramPollHealth({ lastPollAt: new Date().toISOString() });
 
-    let res = await fetchWithTimeout(url, {}, 8000);
+    intentionalPollAbort = false;
+    const pollCtrl = new AbortController();
+    activePollAbort = pollCtrl;
+    const timer = setTimeout(() => pollCtrl.abort(), fetchTimeoutMs);
+    let liveUpdates: TgUpdateItem[] = [];
+    let res: Response | null = null;
+    try {
+      res = await fetch(url, { signal: pollCtrl.signal });
+    } finally {
+      clearTimeout(timer);
+      if (activePollAbort === pollCtrl) activePollAbort = null;
+    }
+
     if (res.status === 409) {
-      // Webhook faol bo'lsa uni o'chirib qayta urinib ko'ramiz
-      await fetchWithTimeout(
-        `https://api.telegram.org/bot${settings.botToken.trim()}/deleteWebhook?drop_pending_updates=false`,
-        {},
-        5000
-      );
-      res = await fetchWithTimeout(url, {}, 8000);
+      // Boshqa qurilma yoki fon xizmati bilan qisqa to'qnashuv: webhookni tekshiramiz, darhol xato chiqarmaymiz
+      try {
+        await fetchWithTimeout(
+          `https://api.telegram.org/bot${settings.botToken.trim()}/deleteWebhook?drop_pending_updates=false`,
+          {},
+          4000
+        );
+      } catch {}
+      consecutivePollErrors += 1;
+      if (consecutivePollErrors >= 3) {
+        updateTelegramPollHealth({
+          lastError: "Bot bir vaqtda 2 ta joyda (masalan, PC va telefon) ulangan (409)",
+        });
+      }
+    } else if (!res.ok) {
+      consecutivePollErrors += 1;
+      if (consecutivePollErrors >= 2) {
+        updateTelegramPollHealth({ lastError: `Telegram API HTTP ${res.status}` });
+      }
+    } else {
+      const data = await res.json();
+      if (!data.ok || !Array.isArray(data.result)) {
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 2) {
+          updateTelegramPollHealth({ lastError: data.description || "Noto'g'ri API javob" });
+        }
+      } else {
+        consecutivePollErrors = 0;
+        updateTelegramPollHealth({ lastOkAt: new Date().toISOString(), lastError: null });
+        liveUpdates = data.result as TgUpdateItem[];
+      }
     }
-    if (!res.ok) {
-      updateTelegramPollHealth({ lastError: `Telegram API HTTP ${res.status}` });
+
+    const seenIds = new Set<number>();
+    const updates: TgUpdateItem[] = [];
+    for (const u of [...bufferedDeferredUpdates, ...liveUpdates]) {
+      if (u && typeof u.update_id === "number" && !seenIds.has(u.update_id)) {
+        seenIds.add(u.update_id);
+        updates.push(u);
+      }
+    }
+    bufferedDeferredUpdates = [];
+    if (updates.length === 0) {
       return { processed: 0, boundCustomerIds: [] };
     }
-
-    const data = await res.json();
-    if (!data.ok || !Array.isArray(data.result)) {
-      updateTelegramPollHealth({ lastError: data.description || "Noto'g'ri API javob" });
-      return { processed: 0, boundCustomerIds: [] };
-    }
-
-    updateTelegramPollHealth({ lastOkAt: new Date().toISOString(), lastError: null });
-
-    const updates = data.result as Array<{
-      update_id: number;
-      callback_query?: {
-        id: string;
-        from: { id: number; username?: string; first_name?: string };
-        message?: { chat: { id: number } };
-        data?: string;
-      };
-      message?: {
-        message_id: number;
-        chat: { id: number; username?: string; first_name?: string; last_name?: string };
-        from?: { id: number; username?: string; first_name?: string };
-        text?: string;
-        date: number;
-      };
-      edited_message?: {
-        message_id: number;
-        chat: { id: number; username?: string; first_name?: string; last_name?: string };
-        from?: { id: number; username?: string; first_name?: string };
-        text?: string;
-        date: number;
-      };
-    }>;
 
     let maxUpdateId = lastUpdateId;
 
@@ -2515,10 +2608,27 @@ export async function pollTelegramBotUpdates(): Promise<{
       setLastUpdateId(maxUpdateId);
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    updateTelegramPollHealth({ lastError: msg });
-    console.warn("Telegram poll updates error:", err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isAbort =
+      (err instanceof Error && err.name === "AbortError") ||
+      rawMsg.toLowerCase().includes("abort");
+    const hidden = typeof document !== "undefined" && document.visibilityState !== "visible";
+    if (isAbort && (intentionalPollAbort || hidden)) {
+      return { processed: processedCount, boundCustomerIds };
+    }
+    consecutivePollErrors += 1;
+    if (consecutivePollErrors >= 2) {
+      const friendly =
+        rawMsg.toLowerCase().includes("failed to fetch") ||
+        rawMsg.toLowerCase().includes("load failed") ||
+        rawMsg.toLowerCase().includes("networkerror") ||
+        isAbort
+          ? "Telegram bilan aloqa vaqtincha sekin/uzildi (internetni tekshiring)"
+          : rawMsg;
+      updateTelegramPollHealth({ lastError: friendly });
+    }
   } finally {
+    intentionalPollAbort = false;
     isPollingActive = false;
     pollingStartedAt = 0;
   }
@@ -2529,7 +2639,7 @@ export async function pollTelegramBotUpdates(): Promise<{
 /**
  * Yagona (Singleton) avtomatik fon pollingi + foreground uyg'onish dvigateli
  */
-export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => void {
+export function startTelegramBotAutoPolling(intervalMs: number = 200): () => void {
   activePollerConsumers += 1;
 
   if (!singletonStopFn && typeof window !== "undefined") {
@@ -2538,9 +2648,25 @@ export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => vo
 
     const runLoop = async (delayNext = intervalMs) => {
       if (stopped) return;
-      try {
-        await pollTelegramBotUpdates();
-      } catch {}
+      const isVisible =
+        typeof document === "undefined" || document.visibilityState === "visible";
+
+      // Android APK ichida ekran yopilganda/boshqa ilovaga o'tilganda JavaScript poll qilmaydi —
+      // TelegramBotForegroundService 100% fon javobini boshqaradi (HTTP 409 to'qnashuvi bo'lmaydi!)
+      if (!isVisible && isAndroidNativeApp()) {
+        return;
+      }
+
+      const settings = loadTelegramSettings();
+      const hasToken = Boolean(settings.botToken);
+      const isCloud = Boolean(settings.cloudWebhookEnabled);
+
+      if (hasToken) {
+        try {
+          await pollTelegramBotUpdates({ longPoll: isVisible && !isCloud });
+        } catch {}
+      }
+
       if (!stopped) {
         try {
           const s = loadTelegramSettings();
@@ -2560,10 +2686,19 @@ export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => vo
             void sendBossTelegramSummary(undefined, todayIso);
           }
         } catch {}
-        const nextDelay =
-          typeof document !== "undefined" && document.visibilityState === "visible"
-            ? delayNext
-            : Math.max(delayNext, 12000);
+
+        const stillVisible =
+          typeof document === "undefined" || document.visibilityState === "visible";
+        if (!stillVisible && isAndroidNativeApp()) {
+          return;
+        }
+        const nextDelay = isCloud
+          ? 8000
+          : consecutivePollErrors > 0
+            ? Math.min(6000, 1200 * consecutivePollErrors)
+            : stillVisible
+              ? Math.max(120, delayNext)
+              : 2500;
         timer = setTimeout(() => void runLoop(intervalMs), nextDelay);
       }
     };
@@ -2576,10 +2711,18 @@ export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => vo
     };
 
     const onVisibility = () => {
-      if (document.visibilityState === "visible") triggerImmediate();
+      if (document.visibilityState === "visible") {
+        triggerImmediate();
+      } else if (isAndroidNativeApp()) {
+        if (timer) clearTimeout(timer);
+        abortActiveTelegramPoll();
+      }
     };
     const onFocus = () => triggerImmediate();
-    const onOnline = () => triggerImmediate();
+    const onOnline = () => {
+      consecutivePollErrors = 0;
+      triggerImmediate();
+    };
 
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
@@ -2712,11 +2855,20 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       }
     }
 
+    const bossIds = parseBossChatIds(settings.bossChatIds);
+    const bossSummaryText =
+      getFeatureFlags().bossTelegramReports && bossIds.length > 0
+        ? await buildBossDailySummaryText().catch(() => "")
+        : "";
+
     const payload = JSON.stringify({
       botToken: settings.botToken.trim(),
       businessName: settings.businessName || "SavdoPro",
       lastUpdateId: getLastUpdateId(),
       cloudWebhookEnabled: Boolean(settings.cloudWebhookEnabled),
+      telegramCustomerOrdering: getFeatureFlags().telegramCustomerOrdering,
+      bossChatIds: settings.bossChatIds || "",
+      bossSummaryText,
       customersByChatId,
     });
 
