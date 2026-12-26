@@ -1,10 +1,10 @@
 {
-  "versionCode": 45,
-  "versionName": "2.7.7",
+  "versionCode": 46,
+  "versionName": "2.7.8",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.7 (APK #45) — Zakaz Kelganda Musiqali Sof O'zbekcha Ovoz + Vibratsiya + POS dan 1-Bosishda Bot Ulash:\n- Mijoz botdan buyurtma yuborganda ilovadan tashqarida yoki telefon qulflangan bo'lsa ham: yoqimli musiqa + sof o'zbekcha ovoz ('Diqqat! SavdoPro ga yangi zakaz tushdi!'), 3 bosqichli vibratsiya va bildirishnoma keladi\n- POS savdo oynasida mahsulot va mijoz tanlangandan so'ng darhol yonida 'Bot / Bot ✓' tugmasi chiqadi — Mijozlar bo'limiga o'tmasdan 1 bosishda Telegram botga ulash mumkin",
+  "releaseNotes": "SavdoPro v2.7.8 (APK #46) — Dublikatsiz Aniq SMS Drayver + Rasmli Telegram Bot Vitrina:\n- Dual-SIM va Android 13-16 (Samsung One UI / HyperOS / MIUI) uchun maxsus manifest SmsSentReceiver + 10 soniyalik dublikat himoyasi: SMS 1 marta fonda yuborilganda ilovani qayta ochib 2-marta yuborib yuborish xatosi butunlay bartaraf etildi\n- Mahsulotlarga rasm yuklash va kameradan rasmga olish qo'shildi (Mahsulotlar va POS oynasida)\n- Telegram botda 'Buyurtma berish' bosilganda mahsulotlar rasmi albom ko'rinishida (sahifalab 6 tadan) chiqadi — mijoz rasmiga qarab tanlaydi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

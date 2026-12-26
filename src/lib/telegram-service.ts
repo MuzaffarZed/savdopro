@@ -837,7 +837,106 @@ export function notifyBossTelegramEvent(title: string, details: string[]): void 
   }
 }
 
-async function sendTelegramOrderCatalog(botToken: string, chatId: number): Promise<void> {
+function dataUrlToJpegBlob(dataUrl: string): Blob | null {
+  try {
+    const trimmed = (dataUrl || "").trim();
+    if (!trimmed.startsWith("data:image/")) return null;
+    const commaIdx = trimmed.indexOf(",");
+    if (commaIdx <= 0) return null;
+    const header = trimmed.slice(5, commaIdx);
+    const mime = header.split(";")[0] || "image/jpeg";
+    const binStr = atob(trimmed.slice(commaIdx + 1));
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+async function sendTelegramProductPhoto(
+  botToken: string,
+  chatId: number,
+  dataUrl: string,
+  caption: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<boolean> {
+  const blob = dataUrlToJpegBlob(dataUrl);
+  if (!blob) return false;
+  try {
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    fd.append("caption", caption.slice(0, 1020));
+    fd.append("photo", blob, "product.jpg");
+    if (replyMarkup) {
+      fd.append("reply_markup", JSON.stringify(replyMarkup));
+    }
+    const res = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken.trim()}/sendPhoto`,
+      { method: "POST", body: fd },
+      10000
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function sendTelegramPhotoAlbum(
+  botToken: string,
+  chatId: number,
+  photoItems: Array<{ num: number; name: string; price: number; image_url: string }>
+): Promise<void> {
+  if (photoItems.length === 0) return;
+  if (photoItems.length === 1) {
+    const one = photoItems[0];
+    await sendTelegramProductPhoto(
+      botToken,
+      chatId,
+      one.image_url,
+      `${one.num}. ${one.name} — ${fmtMoney(one.price)}`
+    );
+    return;
+  }
+  try {
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    const mediaArr: Array<{ type: string; media: string; caption: string }> = [];
+    let attached = 0;
+    for (const item of photoItems.slice(0, 10)) {
+      const blob = dataUrlToJpegBlob(item.image_url);
+      if (!blob) continue;
+      const field = `photo${attached}`;
+      fd.append(field, blob, `${field}.jpg`);
+      mediaArr.push({
+        type: "photo",
+        media: `attach://${field}`,
+        caption: `${item.num}. ${item.name} — ${fmtMoney(item.price)}`,
+      });
+      attached += 1;
+    }
+    if (attached === 0) return;
+    if (attached === 1) {
+      const one = photoItems.find((x) => dataUrlToJpegBlob(x.image_url));
+      if (one) {
+        await sendTelegramProductPhoto(botToken, chatId, one.image_url, `${one.num}. ${one.name} — ${fmtMoney(one.price)}`);
+      }
+      return;
+    }
+    fd.append("media", JSON.stringify(mediaArr));
+    await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken.trim()}/sendMediaGroup`,
+      { method: "POST", body: fd },
+      12000
+    );
+  } catch {
+    // Fallback gracefully to text catalog below
+  }
+}
+
+async function sendTelegramOrderCatalog(botToken: string, chatId: number, page: number = 0): Promise<void> {
   const catalog = (await getPOSCatalog()).slice(0, 30);
   if (catalog.length === 0) {
     await sendTelegramDirectMessage(botToken, chatId, "Hozircha buyurtma uchun mahsulotlar ro'yxati bo'sh.", {
@@ -845,18 +944,52 @@ async function sendTelegramOrderCatalog(botToken: string, chatId: number): Promi
     });
     return;
   }
+  const PAGE_SIZE = 6;
+  const totalPages = Math.max(1, Math.ceil(catalog.length / PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const startIdx = safePage * PAGE_SIZE;
+  const pageItems = catalog.slice(startIdx, startIdx + PAGE_SIZE);
+
+  // 1) Rasmi bor mahsulotlarni vizual albom qilib yuboramiz (rasmiga qarab tanlash uchun!)
+  const photoEntries = pageItems
+    .map((p, idx) => ({
+      num: startIdx + idx + 1,
+      name: p.name,
+      price: p.sell_price,
+      image_url: p.image_url || "",
+    }))
+    .filter((x) => x.image_url.startsWith("data:image/"));
+
+  if (photoEntries.length > 0) {
+    await sendTelegramPhotoAlbum(botToken, chatId, photoEntries);
+  }
+
+  // 2) Pastidan raqamlangan tanlash tugmalarini chiqaramiz
   const inlineRows: Array<Array<{ text: string; callback_data: string }>> = [];
-  for (let i = 0; i < catalog.length; i += 2) {
+  for (let i = 0; i < pageItems.length; i += 2) {
     const row: Array<{ text: string; callback_data: string }> = [];
-    for (let j = i; j < Math.min(i + 2, catalog.length); j++) {
-      const p = catalog[j];
+    for (let j = i; j < Math.min(i + 2, pageItems.length); j++) {
+      const p = pageItems[j];
+      const num = startIdx + j + 1;
       row.push({
-        text: `${p.name.slice(0, 18)} (${fmtMoney(p.sell_price).replace(" so'm", "")})`,
+        text: `${num}. ${p.name.slice(0, 15)} (${fmtMoney(p.sell_price).replace(" so'm", "")})`,
         callback_data: `ord_p:${p.product_id.slice(0, 36)}`,
       });
     }
     inlineRows.push(row);
   }
+
+  if (totalPages > 1) {
+    const navRow: Array<{ text: string; callback_data: string }> = [];
+    if (safePage > 0) {
+      navRow.push({ text: "⬅️ Oldingi", callback_data: `ord_page:${safePage - 1}` });
+    }
+    if (safePage < totalPages - 1) {
+      navRow.push({ text: `Keyingi ➡️`, callback_data: `ord_page:${safePage + 1}` });
+    }
+    if (navRow.length > 0) inlineRows.push(navRow);
+  }
+
   const drafts = loadOrderDrafts();
   const draft = drafts[String(chatId)];
   if (draft && draft.items.length > 0) {
@@ -865,10 +998,15 @@ async function sendTelegramOrderCatalog(botToken: string, chatId: number): Promi
       { text: "🗑 Tozalash", callback_data: "ord_clr" },
     ]);
   }
+  const listLines = pageItems.map((p, idx) => {
+    const num = startIdx + idx + 1;
+    const icon = p.image_url ? "🖼" : "📦";
+    return `${num}. ${icon} ${p.name} — ${fmtMoney(p.sell_price)}`;
+  });
   await sendTelegramDirectMessage(
     botToken,
     chatId,
-    `🛒 BUYURTMA BERISH\n\nKerakli mahsulotni tanlang 👇`,
+    `🛒 VITRINA (${safePage + 1}/${totalPages}-sahifa)\nRasmiga qarab raqamli tugmani bosing 👇\n\n${listLines.join("\n")}`,
     { replyMarkup: { inline_keyboard: inlineRows } }
   );
 }
@@ -2219,31 +2357,50 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
             drafts[key] = draft;
             saveOrderDrafts(drafts);
             const shortId = prod.product_id.slice(0, 24);
-            await sendTelegramDirectMessage(
-              settings.botToken,
-              cbChatId,
-              `📦 Tanlandi: ${prod.name}\n💰 Narx: ${fmtMoney(prod.sell_price)}\n\nNechta (${prod.unit || "dona"}) kerak? 1 dan 100 gacha tanlang yoki istalgan sonni yozib yuboring:`,
-              {
-                replyMarkup: {
-                  inline_keyboard: [
-                    [
-                      { text: "1", callback_data: `ord_q:${shortId}:1` },
-                      { text: "2", callback_data: `ord_q:${shortId}:2` },
-                      { text: "3", callback_data: `ord_q:${shortId}:3` },
-                      { text: "4", callback_data: `ord_q:${shortId}:4` },
-                      { text: "5", callback_data: `ord_q:${shortId}:5` },
-                    ],
-                    [
-                      { text: "10", callback_data: `ord_q:${shortId}:10` },
-                      { text: "20", callback_data: `ord_q:${shortId}:20` },
-                      { text: "50", callback_data: `ord_q:${shortId}:50` },
-                      { text: "100", callback_data: `ord_q:${shortId}:100` },
-                    ],
-                  ],
-                },
-              }
-            );
+            const qtyMarkup = {
+              inline_keyboard: [
+                [
+                  { text: "1", callback_data: `ord_q:${shortId}:1` },
+                  { text: "2", callback_data: `ord_q:${shortId}:2` },
+                  { text: "3", callback_data: `ord_q:${shortId}:3` },
+                  { text: "4", callback_data: `ord_q:${shortId}:4` },
+                  { text: "5", callback_data: `ord_q:${shortId}:5` },
+                ],
+                [
+                  { text: "10", callback_data: `ord_q:${shortId}:10` },
+                  { text: "20", callback_data: `ord_q:${shortId}:20` },
+                  { text: "50", callback_data: `ord_q:${shortId}:50` },
+                  { text: "100", callback_data: `ord_q:${shortId}:100` },
+                ],
+              ],
+            };
+            const captionText = `📦 Tanlandi: ${prod.name}\n💰 Narx: ${fmtMoney(prod.sell_price)}\n\nNechta (${prod.unit || "dona"}) kerak? 1 dan 100 gacha tanlang yoki istalgan sonni yozib yuboring:`;
+            let sentWithPhoto = false;
+            if (prod.image_url && prod.image_url.startsWith("data:image/")) {
+              sentWithPhoto = await sendTelegramProductPhoto(
+                settings.botToken,
+                cbChatId,
+                prod.image_url,
+                captionText,
+                qtyMarkup
+              );
+            }
+            if (!sentWithPhoto) {
+              await sendTelegramDirectMessage(
+                settings.botToken,
+                cbChatId,
+                captionText,
+                { replyMarkup: qtyMarkup }
+              );
+            }
           }
+          setLastUpdateId(update.update_id);
+          continue;
+        }
+
+        if (cbData.startsWith("ord_page:")) {
+          const pg = Number(cbData.slice("ord_page:".length) || 0);
+          await sendTelegramOrderCatalog(settings.botToken, cbChatId, Number.isFinite(pg) ? pg : 0);
           setLastUpdateId(update.update_id);
           continue;
         }
@@ -2854,6 +3011,7 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       name: p.name,
       price: p.sell_price,
       unit: p.unit || "dona",
+      image_url: p.image_url || undefined,
     }));
 
     if (linkedEntries.length > 0) {

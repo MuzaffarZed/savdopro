@@ -55,6 +55,7 @@ export interface LocalProduct {
   category: string | null;
   barcode: string | null;
   unit: string | null;
+  image_url?: string | null;
   sell_price: number;
   cost_price: number;
   stock_qty: number;
@@ -929,6 +930,7 @@ export async function createLocalProduct(input: {
   category?: string | null;
   barcode?: string | null;
   unit?: string | null;
+  image_url?: string | null;
   sell_price?: number;
   cost_price?: number;
   pinned?: boolean;
@@ -958,6 +960,7 @@ export async function createLocalProduct(input: {
     category: input.category?.trim() || null,
     barcode: input.barcode?.trim() || null,
     unit: input.unit?.trim() || getProductUnit(name, input.category),
+    image_url: input.image_url ?? null,
     sell_price: sellPrice,
     cost_price: costPrice,
     stock_qty: initialStock,
@@ -1236,6 +1239,7 @@ export async function getPOSCatalog(warehouseId?: string): Promise<
     category: string | null;
     barcode: string | null;
     unit: string | null;
+    image_url?: string | null;
     total: number;
     sold_qty: number;
     minCost: number;
@@ -1290,6 +1294,7 @@ export async function getPOSCatalog(warehouseId?: string): Promise<
       category: p.category,
       barcode: p.barcode,
       unit: p.unit,
+      image_url: p.image_url ?? null,
       total,
       sold_qty: p.sold_qty ?? 0,
       minCost,

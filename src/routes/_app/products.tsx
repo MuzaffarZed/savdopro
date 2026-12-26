@@ -13,6 +13,7 @@ import { Plus, Trash2, Package, Pencil, Star, BarChart3, Infinity as InfinityIco
 import { toast } from "sonner";
 import { fmtMoney, fmtNum } from "@/lib/format";
 import { ProductOrderDialog } from "@/components/pos/ProductOrderDialog";
+import { ProductImagePicker } from "@/components/products/ProductImagePicker";
 import {
   listLocalProducts,
   createLocalProduct,
@@ -35,6 +36,7 @@ function ProductsPage() {
   const [sellPrice, setSellPrice] = useState("");
   const [costPrice, setCostPrice] = useState("");
   const [initialStock, setInitialStock] = useState("0");
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [pinned, setPinned] = useState(true);
   const [inChart, setInChart] = useState(true);
 
@@ -50,6 +52,7 @@ function ProductsPage() {
     sell_price: string;
     cost_price: string;
     stock_qty: string;
+    image_url: string | null;
     pinned: boolean;
     in_chart: boolean;
   } | null>(null);
@@ -70,6 +73,7 @@ function ProductsPage() {
         sell_price: Number(sellPrice || 0),
         cost_price: Number(costPrice || 0),
         initial_stock: Number(initialStock || 0),
+        image_url: imageUrl,
         pinned,
         in_chart: inChart,
       });
@@ -84,6 +88,7 @@ function ProductsPage() {
       setSellPrice("");
       setCostPrice("");
       setInitialStock("0");
+      setImageUrl(null);
       setPinned(true);
       setInChart(true);
       void qc.invalidateQueries();
@@ -113,6 +118,7 @@ function ProductsPage() {
         sell_price: Number(editing.sell_price || 0),
         cost_price: Number(editing.cost_price || 0),
         stock_qty: Number(editing.stock_qty || 0),
+        image_url: editing.image_url,
         pinned: editing.pinned,
         in_chart: editing.in_chart,
       });
@@ -153,6 +159,7 @@ function ProductsPage() {
       sell_price: String(p.sell_price ?? 0),
       cost_price: String(p.cost_price ?? 0),
       stock_qty: String(p.stock_qty ?? 0),
+      image_url: p.image_url ?? null,
       pinned: !!p.pinned,
       in_chart: p.in_chart ?? true,
     });
@@ -231,6 +238,7 @@ function ProductsPage() {
                   <Label>Shtrix-kod (ixtiyoriy)</Label>
                   <Input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="Skaner kodi..." />
                 </div>
+                <ProductImagePicker value={imageUrl} onChange={setImageUrl} />
                 <div className="flex items-center justify-between rounded-lg border p-2.5">
                   <div className="text-xs">
                     <div className="font-medium">⭐ Belgilangan mahsulot</div>
@@ -284,6 +292,9 @@ function ProductsPage() {
           <div className="sm:hidden divide-y">
             {filtered.map((p, idx) => (
               <div key={p.id} className="px-3 py-2.5 flex items-center justify-between gap-2">
+                {p.image_url && (
+                  <img src={p.image_url} alt={p.name} className="h-10 w-10 rounded-lg object-cover border border-border/60 shrink-0" />
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="font-medium text-sm truncate flex items-center gap-1.5">
                     <span className="font-mono text-[11px] text-muted-foreground shrink-0">#{idx + 1}</span>
@@ -349,7 +360,11 @@ function ProductsPage() {
                     <td className="px-3 py-2.5 font-mono text-xs text-muted-foreground">{idx + 1}</td>
                     <td className="px-4 py-2.5 font-medium">
                       <div className="flex items-center gap-2">
-                        <Package className="h-4 w-4 text-muted-foreground shrink-0" />
+                        {p.image_url ? (
+                          <img src={p.image_url} alt={p.name} className="h-8 w-8 rounded-md object-cover border border-border/60 shrink-0" />
+                        ) : (
+                          <Package className="h-4 w-4 text-muted-foreground shrink-0" />
+                        )}
                         <span className="truncate">{p.name}</span>
                       </div>
                     </td>
@@ -454,6 +469,7 @@ function ProductsPage() {
                 <Label>Shtrix-kod</Label>
                 <Input value={editing.barcode} onChange={(e) => setEditing({ ...editing, barcode: e.target.value })} />
               </div>
+              <ProductImagePicker value={editing.image_url} onChange={(v) => setEditing({ ...editing, image_url: v })} />
               <div className="flex items-center justify-between rounded-lg border p-2.5">
                 <span className="text-xs font-medium">⭐ Belgilangan mahsulot</span>
                 <Switch checked={editing.pinned} onCheckedChange={(v) => setEditing({ ...editing, pinned: v })} />

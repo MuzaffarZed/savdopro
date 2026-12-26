@@ -86,6 +86,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { NasiyaSettingsDialog } from "@/components/nasiya/NasiyaSettingsDialog";
 import { DailyEggPriceDialog } from "@/components/pos/DailyEggPriceDialog";
 import { ProductOrderDialog } from "@/components/pos/ProductOrderDialog";
+import { ProductImagePicker } from "@/components/products/ProductImagePicker";
 import { NewCustomerDialog } from "@/components/customers/NewCustomerDialog";
 import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
 import {
@@ -1539,6 +1540,13 @@ function POSPage() {
                         onClick={() => addToCart(item)}
                         className="text-left flex-1 flex flex-col justify-between gap-1.5 min-w-0 active:scale-[0.98]"
                       >
+                        {item.image_url && (
+                          <img
+                            src={item.image_url}
+                            alt={item.name}
+                            className="h-20 w-full rounded-lg object-cover border border-border/50"
+                          />
+                        )}
                         <div className="font-semibold text-[13px] leading-snug line-clamp-2 break-words">
                           {item.name}
                         </div>
@@ -1628,16 +1636,25 @@ function POSPage() {
                       <button
                         type="button"
                         onClick={() => addToCart(item)}
-                        className="flex-1 min-w-0 text-left"
+                        className="flex-1 min-w-0 text-left flex items-center gap-2.5"
                       >
-                        <div className="font-semibold text-sm truncate">{item.name}</div>
-                        <div className="text-[11px] text-muted-foreground flex items-center gap-2 font-mono">
-                          <span>{item.category || unit}</span>
-                          <span>·</span>
-                          <span>{item.total > 0 ? `${fmtNum(item.total)} ${unit}` : "Cheksiz"}</span>
-                          {(item.sold_qty ?? 0) > 0 && (
-                            <span className="text-emerald-400">· Sotildi: {fmtNum(item.sold_qty)}</span>
-                          )}
+                        {item.image_url && (
+                          <img
+                            src={item.image_url}
+                            alt={item.name}
+                            className="h-10 w-10 rounded-lg object-cover border border-border/60 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-sm truncate">{item.name}</div>
+                          <div className="text-[11px] text-muted-foreground flex items-center gap-2 font-mono">
+                            <span>{item.category || unit}</span>
+                            <span>·</span>
+                            <span>{item.total > 0 ? `${fmtNum(item.total)} ${unit}` : "Cheksiz"}</span>
+                            {(item.sold_qty ?? 0) > 0 && (
+                              <span className="text-emerald-400">· Sotildi: {fmtNum(item.sold_qty)}</span>
+                            )}
+                          </div>
                         </div>
                       </button>
 
@@ -2901,6 +2918,7 @@ function QuickAddProductDialog({
   const [unitLocked, setUnitLocked] = useState(false);
   const [barcode, setBarcode] = useState("");
   const [initialStock, setInitialStock] = useState("0");
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [pinned, setPinned] = useState(true);
   const [inChart, setInChart] = useState(true);
   const [addImmediately, setAddImmediately] = useState(true);
@@ -2916,6 +2934,7 @@ function QuickAddProductDialog({
       setUnitLocked(false);
       setBarcode("");
       setInitialStock("0");
+      setImageUrl(null);
       setPinned(true);
       setInChart(true);
       setAddImmediately(true);
@@ -2946,6 +2965,7 @@ function QuickAddProductDialog({
         barcode: barcode.trim() || null,
         initial_stock: safeNumber(initialStock, 0),
         warehouse_id: warehouseId || undefined,
+        image_url: imageUrl,
         pinned,
         in_chart: inChart,
       });
@@ -3041,6 +3061,7 @@ function QuickAddProductDialog({
             <Label className="text-xs">Shtrix-kod (ixtiyoriy)</Label>
             <Input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="47800..." />
           </div>
+          <ProductImagePicker value={imageUrl} onChange={setImageUrl} />
           <div className="flex flex-wrap gap-3 text-xs pt-1">
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
@@ -3092,6 +3113,7 @@ function QuickEditProductDialog({
   const [costPrice, setCostPrice] = useState("");
   const [stockQty, setStockQty] = useState("0");
   const [unit, setUnit] = useState("dona");
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
   const [inChart, setInChart] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -3105,6 +3127,7 @@ function QuickEditProductDialog({
       setCostPrice(String(product.minCost ?? 0));
       setStockQty(String(product.total ?? 0));
       setUnit(getProductUnit(product.name, product.category, product.unit));
+      setImageUrl(product.image_url ?? null);
       setPinned(product.pinned);
       setInChart(product.in_chart);
       setConfirmingDelete(false);
@@ -3138,6 +3161,7 @@ function QuickEditProductDialog({
         cost_price: safeNumber(costPrice, product.minCost),
         stock_qty: Math.max(0, safeNumber(stockQty, product.total)),
         unit,
+        image_url: imageUrl,
         pinned,
         in_chart: inChart,
       });
@@ -3225,6 +3249,7 @@ function QuickEditProductDialog({
               </Select>
             </div>
           </div>
+          <ProductImagePicker value={imageUrl} onChange={setImageUrl} />
           <div className="flex flex-col gap-2 text-xs pt-1">
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
