@@ -293,7 +293,7 @@ function ProductsPage() {
             {filtered.map((p, idx) => (
               <div key={p.id} className="px-3 py-2.5 flex items-center justify-between gap-2">
                 {p.image_url && (
-                  <img src={p.image_url} alt={p.name} className="h-10 w-10 rounded-lg object-cover border border-border/60 shrink-0" />
+                  <img src={p.image_url} alt={p.name} className="h-11 w-11 rounded-lg object-contain bg-slate-950/60 p-0.5 border border-border/60 shrink-0" />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="font-medium text-sm truncate flex items-center gap-1.5">
@@ -361,7 +361,7 @@ function ProductsPage() {
                     <td className="px-4 py-2.5 font-medium">
                       <div className="flex items-center gap-2">
                         {p.image_url ? (
-                          <img src={p.image_url} alt={p.name} className="h-8 w-8 rounded-md object-cover border border-border/60 shrink-0" />
+                          <img src={p.image_url} alt={p.name} className="h-9 w-9 rounded-md object-contain bg-slate-950/60 p-0.5 border border-border/60 shrink-0" />
                         ) : (
                           <Package className="h-4 w-4 text-muted-foreground shrink-0" />
                         )}

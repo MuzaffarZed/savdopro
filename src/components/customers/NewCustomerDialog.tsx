@@ -24,7 +24,43 @@ function MapFallback() {
   return <div className="h-[260px] rounded-md border bg-muted/30 animate-pulse" />;
 }
 
+const ALL_IMAGE_ACCEPT = "image/*,.heic,.heif,.avif,.webp,.bmp,.tif,.tiff,.dng,image/heic,image/heif,image/avif";
+
+function drawToJpegDataUrl(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  maxSize: number
+): string {
+  const scale = Math.min(1, maxSize / Math.max(srcW, srcH));
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas ishlamadi");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(source, 0, 0, w, h);
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
 export async function compressImageToDataUrl(file: File, maxSize = 480): Promise<string> {
+  // 1) Zamonaviy WebView/Chromium createImageBitmap (EXIF + WebP/AVIF/HEIF)
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        return drawToJpegDataUrl(bitmap, bitmap.width, bitmap.height, maxSize);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  // 2) Universal FileReader / ObjectURL + Image fallback
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Faylni o'qib bo'lmadi"));
@@ -32,16 +68,11 @@ export async function compressImageToDataUrl(file: File, maxSize = 480): Promise
       const img = new Image();
       img.onerror = () => reject(new Error("Rasm formati noto'g'ri"));
       img.onload = () => {
-        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return reject(new Error("Canvas ishlamadi"));
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/jpeg", 0.78));
+        try {
+          resolve(drawToJpegDataUrl(img, img.width, img.height, maxSize));
+        } catch (err) {
+          reject(err);
+        }
       };
       img.src = String(reader.result);
     };
@@ -198,13 +229,13 @@ export function NewCustomerDialog({
                       src={imageUrl}
                       alt=""
                       onClick={() => setPreviewOpen(true)}
-                      className="h-32 w-full object-cover rounded-md border cursor-zoom-in"
+                      className="h-40 w-full object-contain bg-slate-950/60 p-1 rounded-md border cursor-zoom-in"
                     />
                   )}
                   <input
                     ref={fileRef}
                     type="file"
-                    accept="image/*"
+                    accept={ALL_IMAGE_ACCEPT}
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
@@ -215,7 +246,7 @@ export function NewCustomerDialog({
                   <input
                     ref={cameraRef}
                     type="file"
-                    accept="image/*"
+                    accept={ALL_IMAGE_ACCEPT}
                     capture="environment"
                     className="hidden"
                     onChange={(e) => {

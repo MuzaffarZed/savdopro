@@ -38,11 +38,11 @@ export function ProductImagePicker({
     <div className="space-y-1.5">
       <Label className="text-xs">Mahsulot rasmi (Bot va Kassa uchun)</Label>
       {value && (
-        <div className="relative rounded-lg border border-border/70 overflow-hidden bg-muted/30">
+        <div className="relative rounded-lg border border-border/70 overflow-hidden bg-slate-950/60 p-1">
           <img
             src={value}
             alt="Mahsulot rasmi"
-            className="h-28 w-full object-cover"
+            className="h-40 w-full object-contain"
           />
           <button
             type="button"
@@ -57,7 +57,7 @@ export function ProductImagePicker({
       <input
         ref={fileRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.heic,.heif,.avif,.webp,.bmp,.tif,.tiff,.dng,image/heic,image/heif,image/avif"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -68,7 +68,7 @@ export function ProductImagePicker({
       <input
         ref={cameraRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.heic,.heif,.avif,.webp,.bmp,.tif,.tiff,.dng,image/heic,image/heif,image/avif"
         capture="environment"
         className="hidden"
         onChange={(e) => {

@@ -1544,7 +1544,7 @@ function POSPage() {
                           <img
                             src={item.image_url}
                             alt={item.name}
-                            className="h-20 w-full rounded-lg object-cover border border-border/50"
+                            className="h-28 w-full rounded-lg object-contain bg-slate-950/60 p-1 border border-border/50"
                           />
                         )}
                         <div className="font-semibold text-[13px] leading-snug line-clamp-2 break-words">
@@ -1642,7 +1642,7 @@ function POSPage() {
                           <img
                             src={item.image_url}
                             alt={item.name}
-                            className="h-10 w-10 rounded-lg object-cover border border-border/60 shrink-0"
+                            className="h-12 w-12 rounded-lg object-contain bg-slate-950/60 p-0.5 border border-border/60 shrink-0"
                           />
                         )}
                         <div className="min-w-0 flex-1">

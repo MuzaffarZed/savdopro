@@ -2092,13 +2092,13 @@ function CustomersPage() {
                     src={editCustomer.imageUrl}
                     alt=""
                     onClick={() => setPreviewImage(editCustomer.imageUrl)}
-                    className="h-32 w-full object-cover rounded-md border cursor-zoom-in"
+                    className="h-40 w-full object-contain bg-slate-950/60 p-1 rounded-md border cursor-zoom-in"
                   />
                 )}
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,.heic,.heif,.avif,.webp,.bmp,.tif,.tiff,.dng,image/heic,image/heif,image/avif"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];

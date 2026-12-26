@@ -1,10 +1,10 @@
 {
-  "versionCode": 46,
-  "versionName": "2.7.8",
+  "versionCode": 47,
+  "versionName": "2.7.9",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.8 (APK #46) — Dublikatsiz Aniq SMS Drayver + Rasmli Telegram Bot Vitrina:\n- Dual-SIM va Android 13-16 (Samsung One UI / HyperOS / MIUI) uchun maxsus manifest SmsSentReceiver + 10 soniyalik dublikat himoyasi: SMS 1 marta fonda yuborilganda ilovani qayta ochib 2-marta yuborib yuborish xatosi butunlay bartaraf etildi\n- Mahsulotlarga rasm yuklash va kameradan rasmga olish qo'shildi (Mahsulotlar va POS oynasida)\n- Telegram botda 'Buyurtma berish' bosilganda mahsulotlar rasmi albom ko'rinishida (sahifalab 6 tadan) chiqadi — mijoz rasmiga qarab tanlaydi",
+  "releaseNotes": "SavdoPro v2.7.9 (APK #47) — Barcha Rasm Formatlari (HEIC/AVIF/WebP/RAW) + To'liq Qirqilmasdan Ko'rinadigan Rasmlar:\n- Android ImageDecoder + EXIF orientatsiya to'g'irlash dvigateli qo'shildi: Samsung S22 Ultra / iPhone HEIC, HEIF, AVIF, WebP, BMP, TIFF va barcha rasm formatlari avtomatik to'g'ri JPEG ga aylantirilib qabul qilinadi\n- POS kartalar, ro'yxat, Mahsulotlar va yuklash oynasida rasmlar endi kesilmasdan (object-contain) to'liq chetidan-chetigacha tiniq ko'rinadi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }
