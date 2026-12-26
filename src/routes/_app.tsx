@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Wallet,
   Lock,
+  Settings,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -46,6 +47,7 @@ import {
   applyWebBrowserReload,
   checkForFastUpdateNow,
 } from "@/lib/ota-client";
+import { useFeatureFlags } from "@/lib/feature-settings";
 import { toast } from "sonner";
 
 const BackupAndImportDialog = lazy(() =>
@@ -99,10 +101,26 @@ const NAV: { to: string; label: string; icon: React.ComponentType<{ className?: 
   { to: "/branches", label: "Filiallar", icon: Building2 },
   { to: "/telegram-notifications", label: "Telegram bot", icon: Bot },
   { to: "/audit", label: "Audit jurnal", icon: History },
+  { to: "/settings", label: "Sozlamalar", icon: Settings },
 ];
+
+const SECONDARY_WAREHOUSE_ROUTES = new Set([
+  "/shifts",
+  "/inventory",
+  "/purchases",
+  "/transfers",
+  "/damages",
+  "/warehouses",
+  "/branches",
+  "/audit",
+]);
 
 function AppLayout() {
   const { loading, profile } = useAuth();
+  const features = useFeatureFlags();
+  const visibleNav = features.sidebarHideUnused
+    ? NAV.filter((item) => !SECONDARY_WAREHOUSE_ROUTES.has(item.to))
+    : NAV;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const qc = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -213,7 +231,7 @@ function AppLayout() {
           <div className="mb-2 px-2 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Mustaqil Tizim
           </div>
-          {NAV.map((item) => {
+          {visibleNav.map((item) => {
             const active = pathname === item.to || pathname.startsWith(item.to + "/");
             const Icon = item.icon;
             return (
@@ -290,6 +308,16 @@ function AppLayout() {
             <Button
               size="icon"
               variant="ghost"
+              asChild
+              title="Sozlamalar (Funksiyalarni yoqish/o'chirish)"
+            >
+              <Link to="/settings">
+                <Settings className="h-4 w-4" />
+              </Link>
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
               onClick={() => {
                 void checkForFastUpdateNow().then((r) => toast.info(r.message));
               }}
@@ -360,6 +388,17 @@ function AppLayout() {
             <Button
               size="icon"
               variant="ghost"
+              className="h-8 w-8 text-muted-foreground hover:text-primary"
+              asChild
+              aria-label="Sozlamalar"
+            >
+              <Link to="/settings">
+                <Settings className="h-4 w-4" />
+              </Link>
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
               className="h-8 w-8 text-emerald-400"
               onClick={() => setBackupOpen(true)}
               aria-label="Baza va Zaxira"
@@ -376,7 +415,7 @@ function AppLayout() {
         {mobileOpen && (
           <div className="lg:hidden border-b bg-sidebar max-h-[72vh] overflow-y-auto z-40">
             <nav className="p-2 grid grid-cols-2 gap-1">
-              {NAV.map((item) => {
+              {visibleNav.map((item) => {
                 const active = pathname === item.to || pathname.startsWith(item.to + "/");
                 const Icon = item.icon;
                 return (

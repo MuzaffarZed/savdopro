@@ -1,10 +1,10 @@
 {
-  "versionCode": 38,
-  "versionName": "2.7.0",
+  "versionCode": 39,
+  "versionName": "2.7.1",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.0 (APK #38) — Katta Ilg'or Yangilanishlar To'plami:\n- Bluetooth Termoprinter (58mm/80mm ESC/POS): telefon Bluetooth orqali 1 soniyada qog'oz chek\n- 2 tomonlama Telegram Buyurtmalar: mijoz botda '🛒 Buyurtma berish' bosadi -> POS kassaga 'Zakaz' bo'lib tushadi\n- Boshliq Telegram Nazorati: '/boshliq' hisoboti, har kech avto-hisobot va tannarxdan arzon/limit signallari\n- Mijozlar Xaritasi (GPS masofa bilan), Qarz va'da sanasi va Boshliq -> Inkasso pul topshirish nazorati\n- Kassada telefon kamerasi shtrix-kod skaneri va o'zbekcha ovozli qidiruv",
+  "releaseNotes": "SavdoPro v2.7.1 (APK #39) — Boshqariladigan Sozlamalar Markazi:\n- Yangi Sozlamalar (/settings) bo'limi: 20 ta modul va funksiyani xohlagan paytda ON/OFF yoqish/o'chirish\n- 3 ta tezkor rejim: Oddiy Kassa, Standart Savdo, Maksimal Pro\n- Avtomatik chek chiqarish, Kassa tovushlari (Web Audio), Qarz limiti ogohlantirishi va Ixcham rejim\n- Yon menyuda ikkinchi darajali ombor bo'limlarini yashirish imkoniyati",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

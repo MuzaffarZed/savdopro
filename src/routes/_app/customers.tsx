@@ -132,6 +132,7 @@ import {
 } from "@/lib/native-bridge";
 import { printDebtPaymentReceipt, printAktSverka } from "@/lib/receipt";
 import { smartSearchMatch, matchPhone } from "@/lib/search-utils";
+import { useFeatureFlags } from "@/lib/feature-settings";
 const LocationPicker = lazy(() =>
   import("@/components/LocationPicker").then((m) => ({ default: m.LocationPicker })),
 );
@@ -146,6 +147,7 @@ function mapsUrl(lat: number, lng: number) {
 }
 
 function CustomersPage() {
+  const features = useFeatureFlags();
   const { profile, isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -750,19 +752,21 @@ function CustomersPage() {
         description="Mijoz va qarzlarni boshqarish"
         action={
           <div className="flex items-center gap-2 flex-wrap">
-            <Button
-              variant={autoSmsEnabled ? "default" : "outline"}
-              size="sm"
-              className={cn(
-                "h-9 gap-1.5 text-xs font-medium",
-                autoSmsEnabled && "bg-emerald-600 hover:bg-emerald-700 text-white"
-              )}
-              onClick={toggleAutoSms}
-              title={autoSmsEnabled ? "Avtomatik SIM-karta SMS yoqilgan" : "Avtomatik SIM-karta SMS o'chirilgan"}
-            >
-              <MessageSquare className="h-4 w-4" />
-              <span>{autoSmsEnabled ? "Avto SMS: ON" : "Avto SMS: OFF"}</span>
-            </Button>
+            {features.customersAutoSms && (
+              <Button
+                variant={autoSmsEnabled ? "default" : "outline"}
+                size="sm"
+                className={cn(
+                  "h-9 gap-1.5 text-xs font-medium",
+                  autoSmsEnabled && "bg-emerald-600 hover:bg-emerald-700 text-white"
+                )}
+                onClick={toggleAutoSms}
+                title={autoSmsEnabled ? "Avtomatik SIM-karta SMS yoqilgan" : "Avtomatik SIM-karta SMS o'chirilgan"}
+              >
+                <MessageSquare className="h-4 w-4" />
+                <span>{autoSmsEnabled ? "Avto SMS: ON" : "Avto SMS: OFF"}</span>
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -811,22 +815,25 @@ function CustomersPage() {
                       placeholder="Ko'cha, uy..."
                     />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label>Lokatsiya (xaritadan tanlang)</Label>
-                    <Suspense fallback={<MapFallback />}>
-                      <LocationPicker
-                        value={
-                          createLat != null && createLng != null
-                            ? { lat: createLat, lng: createLng }
-                            : null
-                        }
-                        onChange={(p) => {
-                          setCreateLat(p?.lat ?? null);
-                          setCreateLng(p?.lng ?? null);
-                        }}
-                      />
-                    </Suspense>
-                  </div>
+                  {features.customersMapRoute && (
+                    <div className="space-y-1.5">
+                      <Label>Lokatsiya (xaritadan tanlang)</Label>
+                      <Suspense fallback={<MapFallback />}>
+                        <LocationPicker
+                          value={
+                            createLat != null && createLng != null
+                              ? { lat: createLat, lng: createLng }
+                              : null
+                          }
+                          onChange={(p) => {
+                            setCreateLat(p?.lat ?? null);
+                            setCreateLng(p?.lng ?? null);
+                          }}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                  {features.customersShopPhotos && (
                   <div className="space-y-1.5">
                     <Label>Rasm</Label>
                     {createImageUrl && (
@@ -892,6 +899,7 @@ function CustomersPage() {
                       )}
                     </div>
                   </div>
+                  )}
                   <div className="space-y-1.5">
                     <Label>Boshlang'ich qoldiq</Label>
                     <Input
@@ -1026,17 +1034,19 @@ function CustomersPage() {
           >
             <Bell className="h-3.5 w-3.5 mr-1" /> Qarz eslatma
           </Button>
-          <Button
-            variant={mapViewOpen ? "default" : "outline"}
-            size="sm"
-            onClick={() => setMapViewOpen((v) => !v)}
-            className="rounded-xl"
-          >
-            <MapPin className="h-3.5 w-3.5 mr-1" /> {mapViewOpen ? "Ro'yxat" : "Xarita"}
-          </Button>
+          {features.customersMapRoute && (
+            <Button
+              variant={mapViewOpen ? "default" : "outline"}
+              size="sm"
+              onClick={() => setMapViewOpen((v) => !v)}
+              className="rounded-xl"
+            >
+              <MapPin className="h-3.5 w-3.5 mr-1" /> {mapViewOpen ? "Ro'yxat" : "Xarita"}
+            </Button>
+          )}
         </div>
 
-        {mapViewOpen ? (
+        {features.customersMapRoute && mapViewOpen ? (
           <Suspense fallback={<div className="h-[340px] rounded-xl border bg-muted/30 animate-pulse" />}>
             <CustomersMapPanel
               customers={filtered}
@@ -1099,7 +1109,7 @@ function CustomersPage() {
                   className="w-full text-left pl-4 pr-3 pt-3 pb-2.5 active:bg-accent/30 transition-colors"
                 >
                   <div className="flex items-start gap-2.5">
-                    {c.image_url ? (
+                    {features.customersShopPhotos && c.image_url ? (
                       <img
                         src={c.image_url}
                         alt={c.name}
@@ -1131,15 +1141,15 @@ function CustomersPage() {
                         </div>
                         <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                       </div>
-                      {(c.phone || (c.latitude != null && c.longitude != null) || (bal > 0 && c.debt_promise_date)) && (
+                      {(c.phone || (features.customersMapRoute && c.latitude != null && c.longitude != null) || (features.customersDebtPromise && bal > 0 && c.debt_promise_date)) && (
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground font-mono">
                           {c.phone && <span>{c.phone}</span>}
-                          {c.latitude != null && c.longitude != null && (
+                          {features.customersMapRoute && c.latitude != null && c.longitude != null && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-sans font-medium text-emerald-400">
                               <MapPin className="h-3 w-3" /> GPS
                             </span>
                           )}
-                          {bal > 0 && c.debt_promise_date && (
+                          {features.customersDebtPromise && bal > 0 && c.debt_promise_date && (
                             <span
                               className={cn(
                                 "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-sans font-semibold",
@@ -1248,6 +1258,7 @@ function CustomersPage() {
                         >
                           <Phone className="h-3.5 w-3.5" />
                         </a>
+                        {features.customersAutoSms && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1266,6 +1277,7 @@ function CustomersPage() {
                         >
                           <MessageSquare className="h-3.5 w-3.5" />
                         </button>
+                        )}
                       </>
                     )}
                     <button
@@ -1286,7 +1298,7 @@ function CustomersPage() {
                       <FileText className="h-3.5 w-3.5 text-primary" />
                       <span>Akt</span>
                     </button>
-                    {c.latitude != null && c.longitude != null && (
+                    {features.customersMapRoute && c.latitude != null && c.longitude != null && (
                       <a
                         href={mapsUrl(c.latitude, c.longitude)}
                         target="_blank"
@@ -1353,7 +1365,7 @@ function CustomersPage() {
                             onClick={() => setQuickId(c.id)}
                             className="flex items-center gap-2 hover:text-primary text-left transition-colors"
                           >
-                            {c.image_url ? (
+                            {features.customersShopPhotos && c.image_url ? (
                               <img
                                 src={c.image_url}
                                 alt={c.name}
@@ -1367,7 +1379,7 @@ function CustomersPage() {
                             <span className="font-semibold break-words leading-snug">{c.name}</span>
                             <ChevronRight className="h-3 w-3 text-muted-foreground" />
                           </button>
-                          {c.latitude != null && c.longitude != null && (
+                          {features.customersMapRoute && c.latitude != null && c.longitude != null && (
                             <a
                               href={mapsUrl(c.latitude, c.longitude)}
                               target="_blank"
@@ -1709,7 +1721,7 @@ function CustomersPage() {
                 </div>
 
                 {/* Qarz va'da sanasi */}
-                {Number(quickCustomer.balance) > 0 && (
+                {features.customersDebtPromise && Number(quickCustomer.balance) > 0 && (
                   <div className="rounded-lg border border-border/70 bg-muted/20 p-2.5 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold flex items-center gap-1.5">

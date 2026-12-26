@@ -68,6 +68,7 @@ import {
   type SuperAdminOverviewPayload,
 } from "@/lib/network-sync";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { useFeatureFlags } from "@/lib/feature-settings";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/boss")({
@@ -90,6 +91,7 @@ function isOnlineRecently(iso: string | null): boolean {
 }
 
 function BossMonitorPage() {
+  const features = useFeatureFlags();
   const [date, setDate] = useState<string>(() => localDateISO());
   const currentBusinessDay = useBusinessDayRollover(date, (next) => {
     setDate((prev) => (prev === "all" ? prev : next));
@@ -443,18 +445,20 @@ function BossMonitorPage() {
                 </Badge>
               </Link>
             )}
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setTgSettings(loadTelegramSettings());
-                setTgBossOpen(true);
-              }}
-              className="gap-1.5 border-sky-500/40 text-sky-300 hover:bg-sky-500/10"
-            >
-              <Bot className="h-3.5 w-3.5" />
-              Telegram Hisobot
-            </Button>
+            {features.bossTelegramReports && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setTgSettings(loadTelegramSettings());
+                  setTgBossOpen(true);
+                }}
+                className="gap-1.5 border-sky-500/40 text-sky-300 hover:bg-sky-500/10"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                Telegram Hisobot
+              </Button>
+            )}
             <Button size="sm" variant="outline" onClick={() => void openMasterAdminModal()} className="gap-1.5 border-amber-500/40 text-amber-300 hover:bg-amber-500/10">
               <KeyRound className="h-3.5 w-3.5" />
               Glavni Admin
@@ -766,18 +770,20 @@ function BossMonitorPage() {
             <BarChart3 className="h-4 w-4" />
             Grafiklar & Taqqoslash
           </Button>
-          <Button
-            size="sm"
-            variant={activeTab === "inkasso" ? "default" : "ghost"}
-            onClick={() => setActiveTab("inkasso")}
-            className="gap-1.5"
-          >
-            <Wallet className="h-4 w-4 text-emerald-400" />
-            Inkasso ({handovers.length})
-          </Button>
+          {features.bossInkassoTab && (
+            <Button
+              size="sm"
+              variant={activeTab === "inkasso" ? "default" : "ghost"}
+              onClick={() => setActiveTab("inkasso")}
+              className="gap-1.5"
+            >
+              <Wallet className="h-4 w-4 text-emerald-400" />
+              Inkasso ({handovers.length})
+            </Button>
+          )}
         </div>
 
-        {activeTab === "inkasso" ? (
+        {features.bossInkassoTab && activeTab === "inkasso" ? (
           <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {workers.map((w) => {

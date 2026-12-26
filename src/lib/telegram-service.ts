@@ -22,6 +22,7 @@ import {
   type LocalTelegramOrderItem,
 } from "./local-db";
 import { getNativeBridge } from "./native-bridge";
+import { getFeatureFlags } from "./feature-settings";
 
 // ======================= MODELLAR VA TURLAR =======================
 
@@ -663,6 +664,18 @@ export const CUSTOMER_BOT_KEYBOARD = {
   persistent: true,
 };
 
+export function getCustomerBotKeyboard() {
+  if (getFeatureFlags().telegramCustomerOrdering) return CUSTOMER_BOT_KEYBOARD;
+  return {
+    keyboard: [
+      [{ text: "📊 Balans va Qarz" }, { text: "📜 To'liq tarix" }],
+      [{ text: "🧾 Xaridlar tarixi" }, { text: "💰 To'lovlar tarixi" }],
+    ],
+    resize_keyboard: true,
+    persistent: true,
+  };
+}
+
 // ======================= 2-WAY TELEGRAM ORDER DRAFT + BOSS REPORT ENGINE =======================
 
 const TG_ORDER_DRAFTS_KEY = "savdopro_tg_order_drafts_v1";
@@ -805,6 +818,7 @@ export async function sendBossTelegramSummary(
 
 export function notifyBossTelegramEvent(title: string, details: string[]): void {
   if (typeof window === "undefined") return;
+  if (!getFeatureFlags().bossTelegramReports) return;
   const settings = loadTelegramSettings();
   if (!settings.botToken || settings.bossAnomalyAlerts === false) return;
   const targets = parseBossChatIds(settings.bossChatIds);
@@ -827,7 +841,7 @@ async function sendTelegramOrderCatalog(botToken: string, chatId: number): Promi
   const catalog = (await getPOSCatalog()).slice(0, 18);
   if (catalog.length === 0) {
     await sendTelegramDirectMessage(botToken, chatId, "Hozircha buyurtma uchun mahsulotlar ro'yxati bo'sh.", {
-      replyMarkup: CUSTOMER_BOT_KEYBOARD,
+      replyMarkup: getCustomerBotKeyboard(),
     });
     return;
   }
@@ -2057,6 +2071,17 @@ export async function pollTelegramBotUpdates(): Promise<{
           );
         } catch {}
 
+        if (cbData.startsWith("ord_")) {
+          if (!getFeatureFlags().telegramCustomerOrdering) {
+            await sendTelegramDirectMessage(
+              settings.botToken,
+              cbChatId,
+              "🛒 Telegram orqali buyurtma berish hozircha Sozlamalar bo'limidan o'chirilgan."
+            );
+            setLastUpdateId(update.update_id);
+            continue;
+          }
+        }
         if (cbData.startsWith("ord_p:")) {
           const pidPrefix = cbData.slice("ord_p:".length).trim();
           const catalog = await getPOSCatalog();
@@ -2113,7 +2138,7 @@ export async function pollTelegramBotUpdates(): Promise<{
           delete drafts[String(cbChatId)];
           saveOrderDrafts(drafts);
           await sendTelegramDirectMessage(settings.botToken, cbChatId, "🗑 Buyurtma savati tozalandi.", {
-            replyMarkup: CUSTOMER_BOT_KEYBOARD,
+            replyMarkup: getCustomerBotKeyboard(),
           });
           setLastUpdateId(update.update_id);
           continue;
@@ -2152,7 +2177,7 @@ export async function pollTelegramBotUpdates(): Promise<{
               settings.botToken,
               cbChatId,
               `✅ Buyurtmangiz #${created.id.slice(0, 6)} do'kon kassasiga yuborildi!\nSumma: ${fmtMoney(created.total_amount)}\nKassir tasdiqlashi bilan sizga xabar boradi.`,
-              { replyMarkup: CUSTOMER_BOT_KEYBOARD }
+              { replyMarkup: getCustomerBotKeyboard() }
             );
           }
           setLastUpdateId(update.update_id);
@@ -2176,12 +2201,12 @@ export async function pollTelegramBotUpdates(): Promise<{
                 `Dasturchi: MuzaffarZed`,
               ].join("\n");
               await sendTelegramDirectMessage(settings.botToken, cbChatId, welcomeReply, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
               const balMsg = await buildCustomerBalanceMessage(bindRes.customerId, settings.businessName);
               if (balMsg) {
                 await sendChunkedTelegramMessage(settings.botToken, cbChatId, balMsg, {
-                  replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                  replyMarkup: getCustomerBotKeyboard(),
                 });
               }
             } else {
@@ -2243,7 +2268,7 @@ export async function pollTelegramBotUpdates(): Promise<{
               ].join("\n");
 
               await sendTelegramDirectMessage(settings.botToken, chatId, welcomeReply, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
 
               const initialBalanceMsg = await buildCustomerBalanceMessage(
@@ -2252,7 +2277,7 @@ export async function pollTelegramBotUpdates(): Promise<{
               );
               if (initialBalanceMsg) {
                 await sendChunkedTelegramMessage(settings.botToken, chatId, initialBalanceMsg, {
-                  replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                  replyMarkup: getCustomerBotKeyboard(),
                 });
               }
             } else if (bindRes.alreadyLinkedTo && bindRes.targetCustomer) {
@@ -2360,6 +2385,15 @@ export async function pollTelegramBotUpdates(): Promise<{
           }
 
           if (isBossCmd) {
+            if (!getFeatureFlags().bossTelegramReports) {
+              await sendTelegramDirectMessage(
+                settings.botToken,
+                chatId,
+                "⛔ Boshliq Telegram hisobotlari ilova Sozlamalar bo'limidan o'chirilgan."
+              );
+              setLastUpdateId(update.update_id);
+              continue;
+            }
             const allowedBossIds = parseBossChatIds(settings.bossChatIds);
             if (allowedBossIds.length === 0) {
               await sendTelegramDirectMessage(
@@ -2378,7 +2412,14 @@ export async function pollTelegramBotUpdates(): Promise<{
               await sendChunkedTelegramMessage(settings.botToken, chatId, reportText);
             }
           } else if (isOrderCmd) {
-            if (!link || link.linkStatus !== "linked" || !link.customerId) {
+            if (!getFeatureFlags().telegramCustomerOrdering) {
+              await sendTelegramDirectMessage(
+                settings.botToken,
+                chatId,
+                "🛒 Telegram orqali buyurtma berish hozircha do'kon Sozlamalaridan o'chirilgan.",
+                { replyMarkup: getCustomerBotKeyboard() }
+              );
+            } else if (!link || link.linkStatus !== "linked" || !link.customerId) {
               await sendUnlinkedNotice();
             } else {
               await sendTelegramOrderCatalog(settings.botToken, chatId);
@@ -2408,7 +2449,7 @@ export async function pollTelegramBotUpdates(): Promise<{
                 `Dasturchi: MuzaffarZed`,
               ].join("\n");
               await sendTelegramDirectMessage(settings.botToken, chatId, welcomeText, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
             } else {
               await sendUnlinkedNotice();
@@ -2421,28 +2462,28 @@ export async function pollTelegramBotUpdates(): Promise<{
                 (await buildCustomerFullHistoryText(link.customerId, settings.businessName)) ||
                 `Tarix ma'lumotlari topilmadi.`;
               await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
             } else if (isBalanceCmd) {
               const msgBody =
                 (await buildCustomerBalanceMessage(link.customerId, settings.businessName)) ||
                 `Ma'lumot topilmadi.`;
               await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
             } else if (isSalesCmd) {
               const msgBody =
                 (await buildCustomerSalesText(link.customerId, settings.businessName)) ||
                 `Xaridlar tarixi topilmadi.`;
               await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
             } else if (isPaymentsCmd) {
               const msgBody =
                 (await buildCustomerPaymentsText(link.customerId, settings.businessName)) ||
                 `To'lovlar tarixi topilmadi.`;
               await sendChunkedTelegramMessage(settings.botToken, chatId, msgBody, {
-                replyMarkup: CUSTOMER_BOT_KEYBOARD,
+                replyMarkup: getCustomerBotKeyboard(),
               });
             }
           } else if (link && link.linkStatus === "linked" && link.customerId) {
@@ -2454,7 +2495,7 @@ export async function pollTelegramBotUpdates(): Promise<{
               `• 💰 To'lovlar tarixi`,
             ].join("\n");
             await sendTelegramDirectMessage(settings.botToken, chatId, guideMsg, {
-              replyMarkup: CUSTOMER_BOT_KEYBOARD,
+              replyMarkup: getCustomerBotKeyboard(),
             });
           } else {
             await sendUnlinkedNotice();
@@ -2507,6 +2548,7 @@ export function startTelegramBotAutoPolling(intervalMs: number = 3500): () => vo
           const nowHour = new Date().getHours();
           const targetHour = Number(s.bossEveningHour ?? 21);
           if (
+            getFeatureFlags().bossTelegramReports &&
             s.bossAutoEveningReport &&
             s.botToken &&
             parseBossChatIds(s.bossChatIds).length > 0 &&

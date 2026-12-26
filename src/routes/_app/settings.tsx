@@ -1,0 +1,266 @@
+import { useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Badge } from "@/components/ui/badge";
+import {
+  Bot,
+  Crown,
+  RotateCcw,
+  ScanBarcode,
+  Search,
+  Settings,
+  Sliders,
+  Sparkles,
+  Users,
+  Wifi,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  applyFeaturePreset,
+  FEATURE_CATALOG,
+  FEATURE_PRESETS,
+  resetFeatureFlags,
+  saveFeatureFlags,
+  useFeatureFlags,
+  type FeatureMetaItem,
+  type FeaturePresetId,
+  type SavdoProFeatureFlags,
+} from "@/lib/feature-settings";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/_app/settings")({
+  component: SettingsPage,
+});
+
+const GROUPS: Array<{
+  id: FeatureMetaItem["group"];
+  title: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  {
+    id: "pos",
+    title: "Kassa (POS) funksiyalari",
+    subtitle: "Tugmalar, skaner, printer va chek qulayliklari",
+    icon: ScanBarcode,
+  },
+  {
+    id: "customers",
+    title: "Mijozlar va Nasiya nazorati",
+    subtitle: "Xarita, va'da muddati, rasm, SMS va limit nazorati",
+    icon: Users,
+  },
+  {
+    id: "telegram_boss",
+    title: "Telegram Bot va Boshliq nazorati",
+    subtitle: "Mijoz buyurtmalari, kechki hisobot va inkasso",
+    icon: Crown,
+  },
+  {
+    id: "ux",
+    title: "Ko'rinish va Qulaylik",
+    subtitle: "Kassa ovozlari, ixcham dizayn va menyuni soddalashtirish",
+    icon: Sliders,
+  },
+];
+
+function SettingsPage() {
+  const flags = useFeatureFlags();
+  const [search, setSearch] = useState("");
+
+  const enabledCount = useMemo(
+    () => FEATURE_CATALOG.filter((f) => flags[f.key]).length,
+    [flags]
+  );
+
+  const filteredCatalog = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return FEATURE_CATALOG;
+    return FEATURE_CATALOG.filter(
+      (f) =>
+        f.title.toLowerCase().includes(q) ||
+        f.description.toLowerCase().includes(q)
+    );
+  }, [search]);
+
+  const handleToggle = (key: keyof SavdoProFeatureFlags, next: boolean, title: string) => {
+    saveFeatureFlags({ [key]: next });
+    toast.success(`${title}: ${next ? "Yoqildi" : "O'chirildi"}`, { duration: 1200 });
+  };
+
+  const handlePreset = (id: FeaturePresetId) => {
+    applyFeaturePreset(id);
+    toast.success(`"${FEATURE_PRESETS[id].title}" rejimi qo'llandi!`);
+  };
+
+  return (
+    <div className="min-h-screen bg-background">
+      <PageHeader
+        title="Sozlamalar va Funksiyalar"
+        description="Har bir funksiyani xohlagan paytingizda 1 bosishda yoqib yoki o'chirib qo'ying"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="font-mono text-xs border-primary/40 text-primary">
+              {enabledCount} / {FEATURE_CATALOG.length} faol
+            </Badge>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                resetFeatureFlags();
+                toast.success("Barcha standart sozlamalar tiklandi");
+              }}
+              className="gap-1.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Tiklash
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="p-3 lg:p-6 pb-24 lg:pb-8 max-w-5xl mx-auto space-y-5">
+        {/* Tezkor rejimlar (Presets) */}
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Tezkor Rejim Tanlash (1 bosishda)
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            {(["minimal", "standard", "full"] as const).map((pid) => {
+              const p = FEATURE_PRESETS[pid];
+              const isMatch = FEATURE_CATALOG.every((item) => flags[item.key] === p.flags[item.key]);
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  onClick={() => handlePreset(pid)}
+                  className={cn(
+                    "rounded-xl border p-3.5 text-left transition-all active:scale-[0.98]",
+                    isMatch
+                      ? "border-primary bg-primary/10 ring-1 ring-primary/30"
+                      : "border-border/70 bg-card hover:border-primary/40"
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm">{p.title}</span>
+                    {isMatch && <Badge className="text-[10px]">Faol</Badge>}
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground leading-snug">{p.subtitle}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Qidiruv va Tezkor bog'lanishlar */}
+        <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Funksiya qidirish (masalan: printer, xarita, ovoz, zakaz)..."
+              className="pl-9 h-9 text-xs bg-card"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="outline" className="h-8 text-xs gap-1" asChild>
+              <Link to="/tarmoq">
+                <Wifi className="h-3.5 w-3.5 text-sky-400" /> Tarmoq & Parol
+              </Link>
+            </Button>
+            <Button size="sm" variant="outline" className="h-8 text-xs gap-1" asChild>
+              <Link to="/telegram-notifications">
+                <Bot className="h-3.5 w-3.5 text-emerald-400" /> Telegram Bot
+              </Link>
+            </Button>
+            <Button size="sm" variant="outline" className="h-8 text-xs gap-1" asChild>
+              <Link to="/boss">
+                <Crown className="h-3.5 w-3.5 text-amber-400" /> Boshliq nazorati
+              </Link>
+            </Button>
+          </div>
+        </div>
+
+        {/* Guruhlar bo'yicha yoqib-o'chirish */}
+        <div className="space-y-4">
+          {GROUPS.map((grp) => {
+            const items = filteredCatalog.filter((f) => f.group === grp.id);
+            if (items.length === 0) return null;
+            const Icon = grp.icon;
+            const groupEnabled = items.filter((f) => flags[f.key]).length;
+            const allOn = groupEnabled === items.length;
+
+            return (
+              <div key={grp.id} className="rounded-xl border border-border/70 bg-card overflow-hidden shadow-sm">
+                <div className="border-b bg-muted/30 px-4 py-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-8 w-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+                      <Icon className="h-4 w-4 text-primary" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold truncate">{grp.title}</div>
+                      <div className="text-[11px] text-muted-foreground truncate">{grp.subtitle}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-mono text-muted-foreground hidden sm:inline">
+                      {groupEnabled}/{items.length}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-[11px]"
+                      onClick={() => {
+                        const patch: Partial<SavdoProFeatureFlags> = {};
+                        for (const it of items) patch[it.key] = !allOn;
+                        saveFeatureFlags(patch);
+                        toast.success(
+                          `${grp.title}: ${!allOn ? "Hammasi yoqildi" : "Hammasi o'chirildi"}`,
+                          { duration: 1200 }
+                        );
+                      }}
+                    >
+                      {allOn ? "Hammasini o'chirish" : "Hammasini yoqish"}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-border/50">
+                  {items.map((item) => {
+                    const checked = flags[item.key];
+                    return (
+                      <label
+                        key={item.key}
+                        className="px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-muted/20 transition-colors"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs sm:text-sm font-medium text-foreground">
+                            {item.title}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground leading-snug">
+                            {item.description}
+                          </div>
+                        </div>
+                        <Switch
+                          checked={checked}
+                          onCheckedChange={(v) => handleToggle(item.key, v, item.title)}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="pt-2 text-center text-[10px] text-muted-foreground/50 font-mono">
+          SavdoPro Sozlamalar Markazi · Dasturchi: MuzaffarZed
+        </div>
+      </div>
+    </div>
+  );
+}

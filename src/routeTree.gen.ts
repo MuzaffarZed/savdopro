@@ -18,6 +18,7 @@ import { Route as AppTransfersRouteImport } from './routes/_app/transfers'
 import { Route as AppTelegramNotificationsRouteImport } from './routes/_app/telegram-notifications'
 import { Route as AppTarmoqRouteImport } from './routes/_app/tarmoq'
 import { Route as AppShiftsRouteImport } from './routes/_app/shifts'
+import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppSalesRouteImport } from './routes/_app/sales'
 import { Route as AppReportsRouteImport } from './routes/_app/reports'
 import { Route as AppPurchasesRouteImport } from './routes/_app/purchases'
@@ -79,6 +80,11 @@ const AppTarmoqRoute = AppTarmoqRouteImport.update({
 const AppShiftsRoute = AppShiftsRouteImport.update({
   id: '/shifts',
   path: '/shifts',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsRoute = AppSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSalesRoute = AppSalesRouteImport.update({
@@ -185,6 +191,7 @@ export interface FileRoutesByFullPath {
   '/purchases': typeof AppPurchasesRoute
   '/reports': typeof AppReportsRoute
   '/sales': typeof AppSalesRouteWithChildren
+  '/settings': typeof AppSettingsRoute
   '/shifts': typeof AppShiftsRoute
   '/tarmoq': typeof AppTarmoqRoute
   '/telegram-notifications': typeof AppTelegramNotificationsRoute
@@ -212,6 +219,7 @@ export interface FileRoutesByTo {
   '/purchases': typeof AppPurchasesRoute
   '/reports': typeof AppReportsRoute
   '/sales': typeof AppSalesRouteWithChildren
+  '/settings': typeof AppSettingsRoute
   '/shifts': typeof AppShiftsRoute
   '/tarmoq': typeof AppTarmoqRoute
   '/telegram-notifications': typeof AppTelegramNotificationsRoute
@@ -241,6 +249,7 @@ export interface FileRoutesById {
   '/_app/purchases': typeof AppPurchasesRoute
   '/_app/reports': typeof AppReportsRoute
   '/_app/sales': typeof AppSalesRouteWithChildren
+  '/_app/settings': typeof AppSettingsRoute
   '/_app/shifts': typeof AppShiftsRoute
   '/_app/tarmoq': typeof AppTarmoqRoute
   '/_app/telegram-notifications': typeof AppTelegramNotificationsRoute
@@ -270,6 +279,7 @@ export interface FileRouteTypes {
     | '/purchases'
     | '/reports'
     | '/sales'
+    | '/settings'
     | '/shifts'
     | '/tarmoq'
     | '/telegram-notifications'
@@ -297,6 +307,7 @@ export interface FileRouteTypes {
     | '/purchases'
     | '/reports'
     | '/sales'
+    | '/settings'
     | '/shifts'
     | '/tarmoq'
     | '/telegram-notifications'
@@ -325,6 +336,7 @@ export interface FileRouteTypes {
     | '/_app/purchases'
     | '/_app/reports'
     | '/_app/sales'
+    | '/_app/settings'
     | '/_app/shifts'
     | '/_app/tarmoq'
     | '/_app/telegram-notifications'
@@ -404,6 +416,13 @@ declare module '@tanstack/react-router' {
       path: '/shifts'
       fullPath: '/shifts'
       preLoaderRoute: typeof AppShiftsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/settings': {
+      id: '/_app/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof AppSettingsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/sales': {
@@ -568,6 +587,7 @@ interface AppRouteChildren {
   AppPurchasesRoute: typeof AppPurchasesRoute
   AppReportsRoute: typeof AppReportsRoute
   AppSalesRoute: typeof AppSalesRouteWithChildren
+  AppSettingsRoute: typeof AppSettingsRoute
   AppShiftsRoute: typeof AppShiftsRoute
   AppTarmoqRoute: typeof AppTarmoqRoute
   AppTelegramNotificationsRoute: typeof AppTelegramNotificationsRoute
@@ -592,6 +612,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppPurchasesRoute: AppPurchasesRoute,
   AppReportsRoute: AppReportsRoute,
   AppSalesRoute: AppSalesRouteWithChildren,
+  AppSettingsRoute: AppSettingsRoute,
   AppShiftsRoute: AppShiftsRoute,
   AppTarmoqRoute: AppTarmoqRoute,
   AppTelegramNotificationsRoute: AppTelegramNotificationsRoute,

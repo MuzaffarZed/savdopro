@@ -144,6 +144,8 @@ import {
   notifyBossTelegramEvent,
   sendTelegramDirectMessage,
 } from "@/lib/telegram-service";
+import { useFeatureFlags } from "@/lib/feature-settings";
+import { playPosSound } from "@/lib/sound-fx";
 import {
   getSavedThermalPrinter,
   hasNativeSmsPermission,
@@ -209,6 +211,7 @@ type CatalogProduct = Awaited<ReturnType<typeof getPOSCatalog>>[number];
 function POSPage() {
   const qc = useQueryClient();
   const { user, profile } = useAuth();
+  const features = useFeatureFlags();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
@@ -415,7 +418,8 @@ function POSPage() {
         p.product_id === clean
     );
     if (match) {
-      addToCart(match);
+      playPosSound("scan");
+      addToCart(match, true);
       toast.success(`+1 ${match.name}`);
     } else {
       setSearch(code.trim());
@@ -517,7 +521,8 @@ function POSPage() {
     return sorted.slice(0, 16);
   }, [catalog]);
 
-  const addToCart = (item: CatalogProduct) => {
+  const addToCart = (item: CatalogProduct, silentSound = false) => {
+    if (!silentSound) playPosSound("add");
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.product_id === item.product_id);
       if (idx >= 0) {
@@ -580,7 +585,8 @@ function POSPage() {
             p.product_id === code
         );
         if (match) {
-          addToCartRef.current(match);
+          playPosSound("scan");
+          addToCartRef.current(match, true);
           toast.success(`+1 ${match.name}`);
         }
         return;
@@ -729,6 +735,9 @@ function POSPage() {
         ]);
       }
       if (selectedCustomer.credit_limit > 0 && finalDebtAfterSale > selectedCustomer.credit_limit) {
+        if (features.customersCreditLimitGuard) {
+          playPosSound("alert");
+        }
         notifyBossTelegramEvent("Mijoz qarz limitidan oshdi!", [
           `🤝 Mijoz: ${selectedCustomer.name}`,
           `💰 Yangi qarz: ${fmtMoney(finalDebtAfterSale)} (limit: ${fmtMoney(selectedCustomer.credit_limit)})`,
@@ -881,6 +890,10 @@ function POSPage() {
       }
 
       const smsTargetPhone = selectedCustomer?.phone;
+      playPosSound("checkout");
+      if (features.posAutoPrintOnSale) {
+        void printReceipt(receiptPayload);
+      }
       toast.success("Sotuv yakunlandi!", {
         description:
           financials.remaining_debt > 0
@@ -997,15 +1010,17 @@ function POSPage() {
               <PackagePlus className="h-3.5 w-3.5" />
               <span>+ Yangi</span>
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setEggPriceOpen(true)}
-              className="border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 gap-1.5 text-xs font-semibold h-8 px-2.5"
-            >
-              <Egg className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Tuxum narxi</span>
-            </Button>
+            {features.posEggDailyPrice && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setEggPriceOpen(true)}
+                className="border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 gap-1.5 text-xs font-semibold h-8 px-2.5"
+              >
+                <Egg className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tuxum narxi</span>
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -1017,39 +1032,43 @@ function POSPage() {
               <span className="max-w-[90px] truncate">{activeWorkerName}</span>
               <Edit3 className="h-3 w-3 opacity-75" />
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setTgOrdersOpen(true)}
-              className={cn(
-                "gap-1 text-xs h-8 px-2.5",
-                pendingTgOrders.length > 0
-                  ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
-                  : "text-muted-foreground"
-              )}
-              title="Telegramdan kelgan buyurtmalar"
-            >
-              <ShoppingBag className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Zakaz</span>
-              {pendingTgOrders.length > 0 && (
-                <Badge className="bg-sky-500 text-white font-mono text-[10px] px-1">
-                  {pendingTgOrders.length}
-                </Badge>
-              )}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setPrinterOpen(true)}
-              className={cn(
-                "gap-1 text-xs h-8 px-2.5",
-                getSavedThermalPrinter()?.address && "border-emerald-500/40 text-emerald-400"
-              )}
-              title="Bluetooth Termoprinter (58mm/80mm)"
-            >
-              <Bluetooth className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Printer</span>
-            </Button>
+            {features.posTelegramOrders && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setTgOrdersOpen(true)}
+                className={cn(
+                  "gap-1 text-xs h-8 px-2.5",
+                  pendingTgOrders.length > 0
+                    ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
+                    : "text-muted-foreground"
+                )}
+                title="Telegramdan kelgan buyurtmalar"
+              >
+                <ShoppingBag className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Zakaz</span>
+                {pendingTgOrders.length > 0 && (
+                  <Badge className="bg-sky-500 text-white font-mono text-[10px] px-1">
+                    {pendingTgOrders.length}
+                  </Badge>
+                )}
+              </Button>
+            )}
+            {features.posBluetoothPrinter && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPrinterOpen(true)}
+                className={cn(
+                  "gap-1 text-xs h-8 px-2.5",
+                  getSavedThermalPrinter()?.address && "border-emerald-500/40 text-emerald-400"
+                )}
+                title="Bluetooth Termoprinter (58mm/80mm)"
+              >
+                <Bluetooth className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Printer</span>
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -1086,7 +1105,7 @@ function POSPage() {
                 </SelectContent>
               </Select>
             )}
-            {holds.length > 0 && (
+            {features.posHoldCarts && holds.length > 0 && (
               <Button
                 variant="outline"
                 size="sm"
@@ -1104,7 +1123,7 @@ function POSPage() {
         }
       />
 
-      {showHolds && holds.length > 0 && (
+      {features.posHoldCarts && showHolds && holds.length > 0 && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-semibold text-amber-400">
@@ -1210,52 +1229,60 @@ function POSPage() {
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={startVoiceSearch}
-                  className={cn(
-                    "p-1.5 rounded-md hover:bg-accent transition-colors",
-                    listeningVoice ? "text-rose-400 animate-pulse" : "text-muted-foreground hover:text-primary"
-                  )}
-                  title="Ovozli qidiruv"
-                >
-                  <Mic className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCameraScanOpen(true)}
-                  className="p-1.5 rounded-md text-muted-foreground hover:text-primary hover:bg-accent transition-colors"
-                  title="Kamera shtrix-kod skaneri"
-                >
-                  <ScanBarcode className="h-4 w-4" />
-                </button>
+                {features.posVoiceSearch && (
+                  <button
+                    type="button"
+                    onClick={startVoiceSearch}
+                    className={cn(
+                      "p-1.5 rounded-md hover:bg-accent transition-colors",
+                      listeningVoice ? "text-rose-400 animate-pulse" : "text-muted-foreground hover:text-primary"
+                    )}
+                    title="Ovozli qidiruv"
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                )}
+                {features.posCameraBarcode && (
+                  <button
+                    type="button"
+                    onClick={() => setCameraScanOpen(true)}
+                    className="p-1.5 rounded-md text-muted-foreground hover:text-primary hover:bg-accent transition-colors"
+                    title="Kamera shtrix-kod skaneri"
+                  >
+                    <ScanBarcode className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
-            <Button
-              type="button"
-              variant={autoSmsEnabled ? "default" : "outline"}
-              size="sm"
-              onClick={toggleAutoSms}
-              className={cn(
-                "h-10 px-2.5 gap-1 shrink-0 text-xs font-medium",
-                autoSmsEnabled && "bg-emerald-600 hover:bg-emerald-700 text-white"
-              )}
-              title={autoSmsEnabled ? "Avtomatik SIM-karta SMS yoqilgan (o'chirish uchun bosing)" : "Avtomatik SIM-karta SMS o'chirilgan (yoqish uchun bosing)"}
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{autoSmsEnabled ? "SMS: ON" : "SMS: OFF"}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setOrderOpen(true)}
-              className="h-10 px-2.5 gap-1 shrink-0 text-xs font-medium"
-              title="Mahsulotlar ketma-ketligini qotirish"
-            >
-              <ArrowUpDown className="h-3.5 w-3.5 text-primary" />
-              <span className="hidden sm:inline">Tartib</span>
-            </Button>
+            {features.customersAutoSms && (
+              <Button
+                type="button"
+                variant={autoSmsEnabled ? "default" : "outline"}
+                size="sm"
+                onClick={toggleAutoSms}
+                className={cn(
+                  "h-10 px-2.5 gap-1 shrink-0 text-xs font-medium",
+                  autoSmsEnabled && "bg-emerald-600 hover:bg-emerald-700 text-white"
+                )}
+                title={autoSmsEnabled ? "Avtomatik SIM-karta SMS yoqilgan (o'chirish uchun bosing)" : "Avtomatik SIM-karta SMS o'chirilgan (yoqish uchun bosing)"}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{autoSmsEnabled ? "SMS: ON" : "SMS: OFF"}</span>
+              </Button>
+            )}
+            {features.posProductReorder && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setOrderOpen(true)}
+                className="h-10 px-2.5 gap-1 shrink-0 text-xs font-medium"
+                title="Mahsulotlar ketma-ketligini qotirish"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 text-primary" />
+                <span className="hidden sm:inline">Tartib</span>
+              </Button>
+            )}
             <div className="flex items-center rounded-lg border bg-card p-0.5 shrink-0">
               <button
                 type="button"
@@ -1405,7 +1432,7 @@ function POSPage() {
               </div>
             ) : viewMode === "grid" ? (
               <div className="space-y-3">
-              <div className="pos-products-grid">
+              <div className={cn("pos-products-grid", features.compactMode && "gap-1.5")}>
                 {visibleProducts.map((item) => {
                   const inCart = cart.find((c) => c.product_id === item.product_id);
                   const unit = getProductUnit(item.name, item.category, item.unit);
@@ -1418,7 +1445,8 @@ function POSPage() {
                     <div
                       key={item.product_id}
                       className={cn(
-                        "group relative flex flex-col justify-between rounded-xl border p-2.5 transition-all select-none min-w-0",
+                        "group relative flex flex-col justify-between rounded-xl border transition-all select-none min-w-0",
+                        features.compactMode ? "p-1.5" : "p-2.5",
                         inCart
                           ? "border-primary bg-primary/10 ring-1 ring-primary/30"
                           : "border-border/80 bg-card hover:border-primary/50"
@@ -1652,6 +1680,9 @@ function POSPage() {
             activeShift={activeShift}
             lastCustomerOrder={lastCustomerOrder}
             onLoadLastOrder={handleLoadLastOrder}
+            allowHold={features.posHoldCarts}
+            allowLastOrder={features.posLastOrderRepeat}
+            creditLimitGuard={features.customersCreditLimitGuard}
           />
         </div>
       </div>
@@ -1730,6 +1761,9 @@ function POSPage() {
               activeShift={activeShift}
               lastCustomerOrder={lastCustomerOrder}
               onLoadLastOrder={handleLoadLastOrder}
+              allowHold={features.posHoldCarts}
+              allowLastOrder={features.posLastOrderRepeat}
+              creditLimitGuard={features.customersCreditLimitGuard}
             />
           </div>
         </SheetContent>
@@ -1805,7 +1839,9 @@ function POSPage() {
       </Dialog>
 
       <NasiyaSettingsDialog open={nasiyaSettingsOpen} onOpenChange={setNasiyaSettingsOpen} />
-      <DailyEggPriceDialog open={eggPriceOpen} onOpenChange={setEggPriceOpen} products={catalog} />
+      {features.posEggDailyPrice && (
+        <DailyEggPriceDialog open={eggPriceOpen} onOpenChange={setEggPriceOpen} products={catalog} />
+      )}
 
       <QuickAddProductDialog
         open={addProductOpen}
@@ -1866,31 +1902,37 @@ function POSPage() {
         }}
       />
 
-      <ProductOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
+      {features.posProductReorder && (
+        <ProductOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
+      )}
 
-      <ThermalPrinterDialog open={printerOpen} onOpenChange={setPrinterOpen} />
+      {features.posBluetoothPrinter && (
+        <ThermalPrinterDialog open={printerOpen} onOpenChange={setPrinterOpen} />
+      )}
 
-      <TelegramOrdersDialog
-        open={tgOrdersOpen}
-        onOpenChange={setTgOrdersOpen}
-        orders={pendingTgOrders}
-        onAcceptToCart={(ord) => void handleAcceptTelegramOrder(ord)}
-        onReject={(ord) => {
-          void updateLocalTelegramOrderStatus(ord.id, "rejected").then(() => {
-            const s = loadTelegramSettings();
-            if (s.botToken && ord.telegram_chat_id) {
-              void sendTelegramDirectMessage(
-                s.botToken,
-                ord.telegram_chat_id,
-                `❌ Buyurtmangiz #${ord.id.slice(0, 6)} hozircha rad etildi. Do'kon bilan bog'lanishingiz mumkin.`
-              );
-            }
-            toast.info("Buyurtma rad etildi");
-          });
-        }}
-      />
+      {features.posTelegramOrders && (
+        <TelegramOrdersDialog
+          open={tgOrdersOpen}
+          onOpenChange={setTgOrdersOpen}
+          orders={pendingTgOrders}
+          onAcceptToCart={(ord) => void handleAcceptTelegramOrder(ord)}
+          onReject={(ord) => {
+            void updateLocalTelegramOrderStatus(ord.id, "rejected").then(() => {
+              const s = loadTelegramSettings();
+              if (s.botToken && ord.telegram_chat_id) {
+                void sendTelegramDirectMessage(
+                  s.botToken,
+                  ord.telegram_chat_id,
+                  `❌ Buyurtmangiz #${ord.id.slice(0, 6)} hozircha rad etildi. Do'kon bilan bog'lanishingiz mumkin.`
+                );
+              }
+              toast.info("Buyurtma rad etildi");
+            });
+          }}
+        />
+      )}
 
-      {cameraScanOpen && (
+      {features.posCameraBarcode && cameraScanOpen && (
         <Suspense fallback={null}>
           <CameraBarcodeDialog
             open={cameraScanOpen}
@@ -2313,6 +2355,9 @@ function CartPanel(props: {
   activeShift: unknown;
   lastCustomerOrder?: LocalSale | null;
   onLoadLastOrder?: () => void;
+  allowHold?: boolean;
+  allowLastOrder?: boolean;
+  creditLimitGuard?: boolean;
   isMobileSheet?: boolean;
 }) {
   const {
@@ -2348,6 +2393,9 @@ function CartPanel(props: {
     activeShift,
     lastCustomerOrder,
     onLoadLastOrder,
+    allowHold = true,
+    allowLastOrder = true,
+    creditLimitGuard = true,
     isMobileSheet = false,
   } = props;
 
@@ -2355,6 +2403,10 @@ function CartPanel(props: {
   const newCustomerBalance = selectedCustomer
     ? Math.round((previousDebt + financials.net_debt_delta) * 100) / 100
     : financials.remaining_debt;
+  const limitVal = Number(selectedCustomer?.credit_limit ?? 0);
+  const creditLimitExceeded = Boolean(
+    creditLimitGuard && selectedCustomer && limitVal > 0 && newCustomerBalance > limitVal
+  );
 
   return (
     <div
@@ -2372,9 +2424,11 @@ function CartPanel(props: {
         </div>
         {cart.length > 0 && (
           <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" onClick={onHold} className="h-6 px-1.5 text-[11px] text-amber-400">
-              <PauseCircle className="h-3 w-3 mr-1" /> Saqlash
-            </Button>
+            {allowHold && (
+              <Button variant="ghost" size="sm" onClick={onHold} className="h-6 px-1.5 text-[11px] text-amber-400">
+                <PauseCircle className="h-3 w-3 mr-1" /> Saqlash
+              </Button>
+            )}
             <Button variant="ghost" size="sm" onClick={onClear} className="h-6 px-1.5 text-[11px] text-destructive">
               Tozalash
             </Button>
@@ -2390,7 +2444,7 @@ function CartPanel(props: {
         onAddNew={onOpenAddCustomer}
       />
 
-      {selectedCustomer && lastCustomerOrder && cart.length === 0 && onLoadLastOrder && (
+      {allowLastOrder && selectedCustomer && lastCustomerOrder && cart.length === 0 && onLoadLastOrder && (
         <button
           type="button"
           onClick={onLoadLastOrder}
@@ -2694,6 +2748,15 @@ function CartPanel(props: {
               </div>
             )}
           </div>
+
+          {creditLimitExceeded && (
+            <div className="rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-300 flex items-start gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-400" />
+              <span>
+                Qarz limiti ({fmtMoney(limitVal)}) oshmoqda! Yakuniy qarz: <b>{fmtMoney(newCustomerBalance)}</b>.
+              </span>
+            </div>
+          )}
 
           <Button
             type="button"
