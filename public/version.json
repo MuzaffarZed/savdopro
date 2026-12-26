@@ -1,10 +1,10 @@
 {
-  "versionCode": 44,
-  "versionName": "2.7.6",
+  "versionCode": 45,
+  "versionName": "2.7.7",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.6 (APK #44) — OTA Qora Ekran Tuzatilishi + To'liq POS Mijoz + Xarita:\n- Tez yangilanishdan keyin 'Darhol yangilash' bosilganda APK qorayib qolishi to'liq bartaraf etildi (toza Activity/WebView qayta yuklanishi + onRenderProcessGone himoyasi)\n- POS savdo oynasidan mijoz yaratishda ham to'liq forma: Ism, Telefon, Manzil, GPS lokatsiya xaritasi, do'kon rasmi (yuklash/kamera), boshlang'ich qoldiq va qarz limiti\n- Xaritadagi 'API KEY REQUIRED' muammosi tuzatildi: OpenStreetMap + Esri xarita / sun'iy yo'ldosh qatlamlari qo'shildi",
+  "releaseNotes": "SavdoPro v2.7.7 (APK #45) — Zakaz Kelganda Musiqali Sof O'zbekcha Ovoz + Vibratsiya + POS dan 1-Bosishda Bot Ulash:\n- Mijoz botdan buyurtma yuborganda ilovadan tashqarida yoki telefon qulflangan bo'lsa ham: yoqimli musiqa + sof o'zbekcha ovoz ('Diqqat! SavdoPro ga yangi zakaz tushdi!'), 3 bosqichli vibratsiya va bildirishnoma keladi\n- POS savdo oynasida mahsulot va mijoz tanlangandan so'ng darhol yonida 'Bot / Bot ✓' tugmasi chiqadi — Mijozlar bo'limiga o'tmasdan 1 bosishda Telegram botga ulash mumkin",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

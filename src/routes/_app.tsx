@@ -1,4 +1,4 @@
-import { createFileRoute, Outlet, Link, useRouterState } from "@tanstack/react-router";
+import { createFileRoute, Outlet, Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useAuth } from "@/lib/auth-context";
 import {
   Loader2,
@@ -122,6 +122,7 @@ function AppLayout() {
     ? NAV.filter((item) => !SECONDARY_WAREHOUSE_ROUTES.has(item.to))
     : NAV;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
@@ -178,8 +179,15 @@ function AppLayout() {
       setHasPinLock(getWebPinConfig().enabled);
       setPinLocked(shouldRequireWebPin());
     };
+    const onNativeNavigate = (ev: Event) => {
+      const target = (ev as CustomEvent<string>).detail;
+      if (typeof target === "string" && target.startsWith("/")) {
+        void navigate({ to: target as never });
+      }
+    };
     window.addEventListener("savdopro:ota-ready", onOtaReady);
     window.addEventListener("savdopro:web-pin-changed", onPinChanged);
+    window.addEventListener("savdopro:navigate", onNativeNavigate);
     const webUpdateTimer = !isAndroidNativeApp()
       ? setTimeout(() => {
           void checkForFastUpdateNow().then((r) => {
@@ -196,8 +204,9 @@ function AppLayout() {
       if (webUpdateTimer) clearTimeout(webUpdateTimer);
       window.removeEventListener("savdopro:ota-ready", onOtaReady);
       window.removeEventListener("savdopro:web-pin-changed", onPinChanged);
+      window.removeEventListener("savdopro:navigate", onNativeNavigate);
     };
-  }, [qc]);
+  }, [qc, navigate]);
 
   if (loading) {
     return (

@@ -21,7 +21,7 @@ import {
   type LocalSale,
   type LocalTelegramOrderItem,
 } from "./local-db";
-import { getNativeBridge, isAndroidNativeApp } from "./native-bridge";
+import { getNativeBridge, isAndroidNativeApp, notifyNewTelegramOrderNative } from "./native-bridge";
 import { getFeatureFlags } from "./feature-settings";
 
 // ======================= MODELLAR VA TURLAR =======================
@@ -2298,10 +2298,16 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
             if (typeof window !== "undefined") {
               window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: created }));
             }
+            const summaryLines = created.items.map((it) => `  • ${it.product_name} × ${it.quantity}`);
+            notifyNewTelegramOrderNative(
+              created.customer_name,
+              summaryLines.join("\n"),
+              fmtMoney(created.total_amount)
+            );
             notifyBossTelegramEvent("Yangi Telegram Buyurtma!", [
               `👤 Mijoz: ${created.customer_name}`,
               `💰 Summa: ${fmtMoney(created.total_amount)}`,
-              ...created.items.map((it) => `  • ${it.product_name} × ${it.quantity}`),
+              ...summaryLines,
             ]);
             await sendTelegramDirectMessage(
               settings.botToken,

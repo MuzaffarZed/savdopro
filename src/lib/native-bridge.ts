@@ -25,6 +25,7 @@ export interface SavdoProNativeBridgeAPI {
   setTelegramLastUpdateId?: (updateId: number) => void;
   consumePendingTelegramUpdates?: () => string;
   consumePendingTelegramOrders?: () => string;
+  notifyNewTelegramOrder?: (customerName: string, itemsSummary: string, totalAmountText: string) => void;
   isTelegramBgPollingActive?: () => boolean;
   isBatteryOptimizationIgnored?: () => boolean;
   requestBatteryOptimizationExemption?: () => boolean;
@@ -333,4 +334,34 @@ export function sendDeviceSms(
     return { ok: true, mode: "sms_app" };
   }
   return { ok: false, mode: "sms_app", error: "SMS yuborib bo'lmadi" };
+}
+
+/**
+ * Telegram botdan yangi zakaz kelganda (ilova ochiq yoki fonda bo'lishidan qat'i nazar)
+ * musiqa, sof o'zbekcha ovoz, vibratsiya va bildirishnoma ishga tushiradi.
+ * Dasturchi: MuzaffarZed
+ */
+export function notifyNewTelegramOrderNative(
+  customerName: string,
+  itemsSummary: string,
+  totalAmountText: string
+): void {
+  const bridge = getNativeBridge();
+  if (bridge?.notifyNewTelegramOrder) {
+    try {
+      bridge.notifyNewTelegramOrder(customerName, itemsSummary, totalAmountText);
+      return;
+    } catch {}
+  }
+  // Browser fallback (non-APK): vibration + notification
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate([280, 120, 320, 120, 500]);
+    }
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification(`Yangi zakaz: ${customerName}`, {
+        body: `Summa: ${totalAmountText}\n${itemsSummary}`,
+      });
+    }
+  } catch {}
 }

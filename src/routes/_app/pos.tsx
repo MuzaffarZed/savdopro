@@ -37,6 +37,7 @@ import {
   Mic,
   ScanBarcode,
   Bluetooth,
+  Send,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -142,6 +143,7 @@ import {
   flushNativePendingTelegramOrders,
   formatSaleReceiptMessage,
   getCustomerTelegramLink,
+  getLocalCustomerTelegramLink,
   loadTelegramSettings,
   notifyBossTelegramEvent,
   sendTelegramDirectMessage,
@@ -157,6 +159,7 @@ import {
 } from "@/lib/native-bridge";
 import { ThermalPrinterDialog } from "@/components/pos/ThermalPrinterDialog";
 import { TelegramOrdersDialog } from "@/components/pos/TelegramOrdersDialog";
+import { CustomerTelegramLinkDialog } from "@/components/customers/CustomerTelegramLinkDialog";
 
 const CameraBarcodeDialog = lazy(() =>
   import("@/components/pos/CameraBarcodeDialog").then((m) => ({
@@ -250,6 +253,12 @@ function POSPage() {
   const [addProductOpen, setAddProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<CatalogProduct | null>(null);
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
+  const [botLinkCustomer, setBotLinkCustomer] = useState<{
+    id: string;
+    name: string;
+    phone?: string | null;
+  } | null>(null);
+  const [botLinkTick, setBotLinkTick] = useState(0);
   const [orderOpen, setOrderOpen] = useState(false);
   const [zeroPriceConfirmOpen, setZeroPriceConfirmOpen] = useState(false);
   const [cameraScanOpen, setCameraScanOpen] = useState(false);
@@ -1240,6 +1249,8 @@ function POSPage() {
               value={customerId}
               onChange={setCustomerId}
               onAddNew={() => setAddCustomerOpen(true)}
+              onBotLink={(c) => setBotLinkCustomer(c)}
+              botLinkTick={botLinkTick}
             />
           </div>
 
@@ -1712,6 +1723,8 @@ function POSPage() {
             onHold={holdCurrentCart}
             onSubmit={() => void handleCheckout(false)}
             onOpenAddCustomer={() => setAddCustomerOpen(true)}
+            onOpenBotLink={(c) => setBotLinkCustomer(c)}
+            botLinkTick={botLinkTick}
             isSubmitting={checkingOut}
             activeShift={activeShift}
             lastCustomerOrder={lastCustomerOrder}
@@ -1793,6 +1806,8 @@ function POSPage() {
               onHold={holdCurrentCart}
               onSubmit={() => void handleCheckout(false)}
               onOpenAddCustomer={() => setAddCustomerOpen(true)}
+              onOpenBotLink={(c) => setBotLinkCustomer(c)}
+              botLinkTick={botLinkTick}
               isSubmitting={checkingOut}
               activeShift={activeShift}
               lastCustomerOrder={lastCustomerOrder}
@@ -1984,6 +1999,18 @@ function POSPage() {
         onCreated={async (cust) => {
           await qc.invalidateQueries({ queryKey: ["customers"] });
           setCustomerId(cust.id);
+        }}
+      />
+
+      <CustomerTelegramLinkDialog
+        open={!!botLinkCustomer}
+        onOpenChange={(v) => {
+          if (!v) setBotLinkCustomer(null);
+        }}
+        customer={botLinkCustomer}
+        onLinkUpdated={() => {
+          setBotLinkTick((t) => t + 1);
+          void qc.invalidateQueries({ queryKey: ["customers"] });
         }}
       />
     </div>
@@ -2221,15 +2248,23 @@ function CustomerSearch({
   value,
   onChange,
   onAddNew,
+  onBotLink,
+  botLinkTick = 0,
 }: {
   customers: LocalCustomer[];
   value: string;
   onChange: (v: string) => void;
   onAddNew: () => void;
+  onBotLink?: (customer: LocalCustomer) => void;
+  botLinkTick?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const selected = !value || value === "walkin" ? null : customers.find((c) => c.id === value) ?? null;
+  const selectedBotLinked = useMemo(() => {
+    void botLinkTick;
+    return selected ? getLocalCustomerTelegramLink(selected.id)?.linkStatus === "linked" : false;
+  }, [selected, botLinkTick]);
 
   const visibleCustomers = useMemo(() => {
     const q = query.trim();
@@ -2315,6 +2350,11 @@ function CustomerSearch({
                         <div className="text-xs font-medium truncate flex items-center gap-1">
                           {c.pinned && <Star className="h-3 w-3 text-amber-400 fill-amber-400 shrink-0" />}
                           <span className="truncate">{c.name}</span>
+                          {getLocalCustomerTelegramLink(c.id)?.linkStatus === "linked" && (
+                            <span className="rounded bg-emerald-500/15 px-1 py-0.2 text-[9px] font-semibold text-emerald-400 shrink-0">
+                              Bot ✓
+                            </span>
+                          )}
                         </div>
                         {c.phone && <div className="text-[10px] text-muted-foreground">{c.phone}</div>}
                       </div>
@@ -2341,6 +2381,24 @@ function CustomerSearch({
           </Command>
         </PopoverContent>
       </Popover>
+      {selected && onBotLink && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onBotLink(selected)}
+          title={selectedBotLinked ? "Telegram bot ulangan (boshqarish)" : "Tanlangan mijozni Telegram botga ulash"}
+          className={cn(
+            "h-10 px-2.5 shrink-0 gap-1 transition-colors",
+            selectedBotLinked
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+              : "border-sky-500/45 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20"
+          )}
+        >
+          <Send className="h-3.5 w-3.5" />
+          <span className="text-xs font-semibold">{selectedBotLinked ? "Bot ✓" : "Bot"}</span>
+        </Button>
+      )}
       <Button
         type="button"
         variant="outline"
@@ -2387,6 +2445,8 @@ function CartPanel(props: {
   onHold: () => void;
   onSubmit: () => void;
   onOpenAddCustomer: () => void;
+  onOpenBotLink?: (c: LocalCustomer) => void;
+  botLinkTick?: number;
   isSubmitting: boolean;
   activeShift: unknown;
   lastCustomerOrder?: LocalSale | null;
@@ -2425,6 +2485,8 @@ function CartPanel(props: {
     onHold,
     onSubmit,
     onOpenAddCustomer,
+    onOpenBotLink,
+    botLinkTick = 0,
     isSubmitting,
     activeShift,
     lastCustomerOrder,
@@ -2478,6 +2540,8 @@ function CartPanel(props: {
         value={customerId}
         onChange={setCustomerId}
         onAddNew={onOpenAddCustomer}
+        onBotLink={onOpenBotLink}
+        botLinkTick={botLinkTick}
       />
 
       {allowLastOrder && selectedCustomer && lastCustomerOrder && cart.length === 0 && onLoadLastOrder && (

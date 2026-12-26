@@ -51,7 +51,11 @@ export function playPosSound(kind: "scan" | "add" | "checkout" | "alert"): void 
       tone(660, 0, 0.08, 0.06, "sine");
       tone(990, 0.075, 0.12, 0.07, "sine");
     } else if (kind === "alert") {
-      tone(340, 0, 0.11, 0.07, "sawtooth");
+      // Bright 4-note delivery chime (C5-E5-G5-C6) for urgent new Telegram orders
+      tone(523.25, 0.0, 0.14, 0.09, "triangle");
+      tone(659.25, 0.11, 0.14, 0.09, "triangle");
+      tone(783.99, 0.22, 0.16, 0.09, "triangle");
+      tone(1046.5, 0.34, 0.28, 0.1, "sine");
     }
   } catch {
     // Silent fallback when Web Audio is restricted
