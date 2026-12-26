@@ -27,6 +27,12 @@ export interface SavdoProNativeBridgeAPI {
   requestBatteryOptimizationExemption?: () => boolean;
   completeOriginMigration?: (bundleJson: string) => boolean;
   consumePendingOriginMigration?: () => string;
+  hasBluetoothPermission?: () => boolean;
+  requestBluetoothPermission?: () => void;
+  listBluetoothPrintersJson?: () => string;
+  getSavedThermalPrinterJson?: () => string;
+  saveThermalPrinter?: (name: string, address: string, widthCols: number) => boolean;
+  printThermalReceipt?: (plainAsciiText: string, overrideAddress?: string | null) => string;
 }
 
 export function getNativeBridge(): SavdoProNativeBridgeAPI | null {
@@ -167,6 +173,62 @@ export function openNativeAppPermissionsSettings(): boolean {
     return Boolean(bridge?.openAppPermissionsSettings?.());
   } catch {
     return false;
+  }
+}
+
+export interface BluetoothPrinterInfo {
+  name: string;
+  address: string;
+  width?: number;
+}
+
+export function listBluetoothPrinters(): BluetoothPrinterInfo[] {
+  const bridge = getNativeBridge();
+  if (!bridge?.listBluetoothPrintersJson) return [];
+  try {
+    return JSON.parse(bridge.listBluetoothPrintersJson()) as BluetoothPrinterInfo[];
+  } catch {
+    return [];
+  }
+}
+
+export function getSavedThermalPrinter(): BluetoothPrinterInfo | null {
+  const bridge = getNativeBridge();
+  if (!bridge?.getSavedThermalPrinterJson) return null;
+  try {
+    const parsed = JSON.parse(bridge.getSavedThermalPrinterJson()) as BluetoothPrinterInfo;
+    return parsed?.address ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveThermalPrinterConfig(name: string, address: string, widthCols = 32): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.saveThermalPrinter) return false;
+  try {
+    return Boolean(bridge.saveThermalPrinter(name, address, widthCols));
+  } catch {
+    return false;
+  }
+}
+
+export function printThermalEscPos(
+  plainAsciiText: string,
+  overrideAddress?: string
+): { ok: boolean; queued?: boolean; error?: string } {
+  const bridge = getNativeBridge();
+  if (!bridge?.printThermalReceipt) {
+    return { ok: false, error: "Termoprinter faqat Android APK da ishlaydi" };
+  }
+  try {
+    return JSON.parse(bridge.printThermalReceipt(plainAsciiText, overrideAddress ?? null)) as {
+      ok: boolean;
+      queued?: boolean;
+      error?: string;
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Printer xatosi" };
   }
 }
 

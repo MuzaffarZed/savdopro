@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect, useDeferredValue } from "react";
+import { useState, useMemo, useRef, useEffect, useDeferredValue, lazy, Suspense } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -34,6 +34,9 @@ import {
   ArrowUpDown,
   RotateCcw,
   MessageSquare,
+  Mic,
+  ScanBarcode,
+  Bluetooth,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -114,8 +117,11 @@ import {
   createLocalCustomer,
   getSyncNetworkConfig,
   saveSyncNetworkConfig,
+  listLocalTelegramOrders,
+  updateLocalTelegramOrderStatus,
   type LocalCustomer,
   type LocalSale,
+  type LocalTelegramOrder,
 } from "@/lib/local-db";
 import { pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { useActiveShift } from "@/lib/use-active-shift";
@@ -135,13 +141,24 @@ import {
   formatSaleReceiptMessage,
   getCustomerTelegramLink,
   loadTelegramSettings,
+  notifyBossTelegramEvent,
+  sendTelegramDirectMessage,
 } from "@/lib/telegram-service";
 import {
+  getSavedThermalPrinter,
   hasNativeSmsPermission,
   isAndroidNativeApp,
   requestNativeSmsPermission,
   sendDeviceSms,
 } from "@/lib/native-bridge";
+import { ThermalPrinterDialog } from "@/components/pos/ThermalPrinterDialog";
+import { TelegramOrdersDialog } from "@/components/pos/TelegramOrdersDialog";
+
+const CameraBarcodeDialog = lazy(() =>
+  import("@/components/pos/CameraBarcodeDialog").then((m) => ({
+    default: m.CameraBarcodeDialog,
+  }))
+);
 
 export const Route = createFileRoute("/_app/pos")({ component: POSPage });
 
@@ -230,6 +247,10 @@ function POSPage() {
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const [zeroPriceConfirmOpen, setZeroPriceConfirmOpen] = useState(false);
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
+  const [printerOpen, setPrinterOpen] = useState(false);
+  const [tgOrdersOpen, setTgOrdersOpen] = useState(false);
+  const [listeningVoice, setListeningVoice] = useState(false);
   const [workerModalOpen, setWorkerModalOpen] = useState(false);
   const [workerNameInput, setWorkerNameInput] = useState("Muzaffar");
   const [branchLabelInput, setBranchLabelInput] = useState("Asosiy");
@@ -327,6 +348,112 @@ function POSPage() {
     queryFn: () => getCustomerLastSale(customerId),
     enabled: Boolean(customerId && customerId !== "walkin"),
   });
+
+  const { data: pendingTgOrders = [] } = useQuery({
+    queryKey: ["telegram-orders", "pending"],
+    queryFn: () => listLocalTelegramOrders("pending"),
+  });
+
+  useEffect(() => {
+    const onNewOrder = (ev: Event) => {
+      const ord = (ev as CustomEvent<LocalTelegramOrder>).detail;
+      void qc.invalidateQueries({ queryKey: ["telegram-orders"] });
+      if (ord?.customer_name) {
+        toast.info(`Yangi Telegram buyurtma: ${ord.customer_name}`, {
+          action: {
+            label: "Ko'rish",
+            onClick: () => setTgOrdersOpen(true),
+          },
+        });
+      }
+    };
+    window.addEventListener("savdopro:telegram-order", onNewOrder);
+    return () => window.removeEventListener("savdopro:telegram-order", onNewOrder);
+  }, [qc]);
+
+  const startVoiceSearch = () => {
+    const w = window as unknown as {
+      SpeechRecognition?: new () => any;
+      webkitSpeechRecognition?: new () => any;
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      toast.info("Bu qurilma/brauzerda ovozli qidiruv mavjud emas");
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "uz-UZ";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setListeningVoice(true);
+      rec.onresult = (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
+        const spoken = String(ev.results?.[0]?.[0]?.transcript || "").trim();
+        if (spoken) {
+          setSearch(spoken);
+          toast.success(`Ovoz: "${spoken}"`);
+        }
+      };
+      rec.onerror = () => {
+        setListeningVoice(false);
+        toast.info("Ovoz eshitilmadi yoki mikrofon ruxsati berilmagan");
+      };
+      rec.onend = () => setListeningVoice(false);
+      rec.start();
+    } catch {
+      setListeningVoice(false);
+      toast.info("Mikrofon ishga tushmadi");
+    }
+  };
+
+  const handleCameraBarcodeDetected = (code: string) => {
+    const clean = code.trim().toLowerCase();
+    const match = catalog.find(
+      (p) =>
+        (p.barcode && p.barcode.toLowerCase() === clean) ||
+        p.name.toLowerCase() === clean ||
+        p.product_id === clean
+    );
+    if (match) {
+      addToCart(match);
+      toast.success(`+1 ${match.name}`);
+    } else {
+      setSearch(code.trim());
+      toast.info(`Kod qidiruvga qo'yildi: ${code.trim()}`);
+    }
+  };
+
+  const handleAcceptTelegramOrder = async (ord: LocalTelegramOrder) => {
+    const nextCart: CartItem[] = [];
+    for (const it of ord.items) {
+      const cat = catalog.find((c) => c.product_id === it.product_id);
+      nextCart.push({
+        product_id: it.product_id,
+        name: cat?.name || it.product_name,
+        category: cat?.category ?? null,
+        barcode: cat?.barcode ?? null,
+        unit: cat?.unit || it.unit,
+        quantity: it.quantity,
+        available: cat?.total ?? 0,
+        sell_price: cat?.sell_price ?? it.sell_price,
+        catalog_sell_price: cat?.sell_price ?? it.sell_price,
+        cost_price: cat?.minCost ?? 0,
+      });
+    }
+    setCustomerId(ord.customer_id);
+    setCart(nextCart);
+    await updateLocalTelegramOrderStatus(ord.id, "accepted");
+    setTgOrdersOpen(false);
+    const s = loadTelegramSettings();
+    if (s.botToken && ord.telegram_chat_id) {
+      void sendTelegramDirectMessage(
+        s.botToken,
+        ord.telegram_chat_id,
+        `✅ Buyurtmangiz #${ord.id.slice(0, 6)} kassa tomonidan qabul qilindi va rasmiylashtirilmoqda!`
+      );
+    }
+    toast.success(`${ord.customer_name} buyurtmasi savatga yuklandi!`);
+  };
 
   const selectedCustomer = useMemo(
     () =>
@@ -591,6 +718,23 @@ function POSPage() {
           : method === "cash"
             ? "Naqd"
             : "Click";
+
+      const finalDebtAfterSale = previousDebt + financials.net_debt_delta;
+      const lossItems = cart.filter((c) => c.cost_price > 0 && c.sell_price < c.cost_price);
+      if (lossItems.length > 0) {
+        notifyBossTelegramEvent("Tannarxdan arzon sotuv!", [
+          `👤 Sotuvchi: ${activeWorkerName || profile?.name || "Kassir"}`,
+          `🤝 Mijoz: ${selectedCustomer.name}`,
+          ...lossItems.map((l) => `• ${l.name}: ${fmtMoney(l.sell_price)} (tannarx: ${fmtMoney(l.cost_price)})`),
+        ]);
+      }
+      if (selectedCustomer.credit_limit > 0 && finalDebtAfterSale > selectedCustomer.credit_limit) {
+        notifyBossTelegramEvent("Mijoz qarz limitidan oshdi!", [
+          `🤝 Mijoz: ${selectedCustomer.name}`,
+          `💰 Yangi qarz: ${fmtMoney(finalDebtAfterSale)} (limit: ${fmtMoney(selectedCustomer.credit_limit)})`,
+          `👤 Sotuvchi: ${activeWorkerName || profile?.name || "Kassir"}`,
+        ]);
+      }
 
       const receiptPayload: Parameters<typeof printReceipt>[0] = {
         shop: "SavdoPro",
@@ -876,6 +1020,39 @@ function POSPage() {
             <Button
               variant="outline"
               size="sm"
+              onClick={() => setTgOrdersOpen(true)}
+              className={cn(
+                "gap-1 text-xs h-8 px-2.5",
+                pendingTgOrders.length > 0
+                  ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
+                  : "text-muted-foreground"
+              )}
+              title="Telegramdan kelgan buyurtmalar"
+            >
+              <ShoppingBag className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Zakaz</span>
+              {pendingTgOrders.length > 0 && (
+                <Badge className="bg-sky-500 text-white font-mono text-[10px] px-1">
+                  {pendingTgOrders.length}
+                </Badge>
+              )}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPrinterOpen(true)}
+              className={cn(
+                "gap-1 text-xs h-8 px-2.5",
+                getSavedThermalPrinter()?.address && "border-emerald-500/40 text-emerald-400"
+              )}
+              title="Bluetooth Termoprinter (58mm/80mm)"
+            >
+              <Bluetooth className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Printer</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => setNasiyaSettingsOpen(true)}
               className="border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 gap-1 text-xs h-8 px-2.5"
               title="Nasiya & Telegram sozlamalari"
@@ -1020,16 +1197,39 @@ function POSPage() {
                 placeholder="Qidirish (nom, kategoriya, shtrix-kod)..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 pr-8 h-10 bg-card/80 text-sm"
+                className="pl-9 pr-20 h-10 bg-card/80 text-sm"
               />
-              {search && (
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="p-1.5 text-muted-foreground hover:text-foreground"
+                    title="Tozalash"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
-                  onClick={() => setSearch("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  type="button"
+                  onClick={startVoiceSearch}
+                  className={cn(
+                    "p-1.5 rounded-md hover:bg-accent transition-colors",
+                    listeningVoice ? "text-rose-400 animate-pulse" : "text-muted-foreground hover:text-primary"
+                  )}
+                  title="Ovozli qidiruv"
                 >
-                  <X className="h-4 w-4" />
+                  <Mic className="h-4 w-4" />
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => setCameraScanOpen(true)}
+                  className="p-1.5 rounded-md text-muted-foreground hover:text-primary hover:bg-accent transition-colors"
+                  title="Kamera shtrix-kod skaneri"
+                >
+                  <ScanBarcode className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <Button
               type="button"
@@ -1667,6 +1867,38 @@ function POSPage() {
       />
 
       <ProductOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
+
+      <ThermalPrinterDialog open={printerOpen} onOpenChange={setPrinterOpen} />
+
+      <TelegramOrdersDialog
+        open={tgOrdersOpen}
+        onOpenChange={setTgOrdersOpen}
+        orders={pendingTgOrders}
+        onAcceptToCart={(ord) => void handleAcceptTelegramOrder(ord)}
+        onReject={(ord) => {
+          void updateLocalTelegramOrderStatus(ord.id, "rejected").then(() => {
+            const s = loadTelegramSettings();
+            if (s.botToken && ord.telegram_chat_id) {
+              void sendTelegramDirectMessage(
+                s.botToken,
+                ord.telegram_chat_id,
+                `❌ Buyurtmangiz #${ord.id.slice(0, 6)} hozircha rad etildi. Do'kon bilan bog'lanishingiz mumkin.`
+              );
+            }
+            toast.info("Buyurtma rad etildi");
+          });
+        }}
+      />
+
+      {cameraScanOpen && (
+        <Suspense fallback={null}>
+          <CameraBarcodeDialog
+            open={cameraScanOpen}
+            onOpenChange={setCameraScanOpen}
+            onDetected={handleCameraBarcodeDetected}
+          />
+        </Suspense>
+      )}
 
       <QuickAddCustomerDialog
         open={addCustomerOpen}

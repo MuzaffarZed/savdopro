@@ -58,9 +58,9 @@ const STORE_TO_QUERY_PREFIXES: Record<string, string[]> = {
   products: ["pos-catalog", "products", "products-all-for-filter", "inventory-catalog", "local-products-order", "local-db-stats"],
   batches: ["pos-catalog", "inventory-catalog", "batches", "transfer-stock", "damage-stock", "local-db-stats"],
   pricelist_overrides: ["pos-catalog", "local-pricelist", "pricelist-overrides", "inventory-catalog"],
-  customers: ["customers", "customer", "customer-sales", "customer-payments", "customers-last-sale-bundle", "pos-customer-last-order", "local-db-stats"],
-  customer_product_prices: ["pos-customer-last-prices"],
-  sales: ["sales", "sale", "dash-sales-today", "daily-report-sales", "customers-last-sale-bundle", "customers", "customer", "customer-sales", "active-shift", "open-shifts", "shifts", "boss-overview", "users-network-workers", "local-db-stats"],
+  customers: ["customers", "customer", "customer-sales", "customer-payments", "customers-last-sale-bundle", "customer-last-sale", "customers-telegram-list", "local-db-stats"],
+  customer_product_prices: ["customer-last-prices"],
+  sales: ["sales", "sale", "dash-sales-today", "daily-report-sales", "customers-last-sale-bundle", "customer-last-sale", "customers", "customer", "customer-sales", "active-shift", "open-shifts", "shifts", "boss-overview", "users-network-workers", "local-db-stats"],
   payments: ["payments-history", "dash-payments-today", "daily-report-payments", "customers", "customer", "customer-payments", "active-shift", "open-shifts", "shifts", "boss-overview", "local-db-stats"],
   shifts: ["active-shift", "open-shifts", "shifts"],
   purchases: ["purchases", "pos-catalog", "inventory-catalog", "batches", "local-db-stats"],
@@ -69,6 +69,8 @@ const STORE_TO_QUERY_PREFIXES: Record<string, string[]> = {
   branches: ["branches", "warehouses", "warehouses-all", "daily-report-sales"],
   warehouses: ["warehouses", "warehouses-all", "branches"],
   audit_logs: ["audit-logs", "transfer-audit"],
+  telegram_orders: ["telegram-orders", "pos-catalog"],
+  cash_handovers: ["cash-handovers", "boss-overview"],
   meta: ["sync-config", "local-pricelist", "local-db-stats"],
 };
 

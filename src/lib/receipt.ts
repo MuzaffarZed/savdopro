@@ -1,5 +1,90 @@
 import { fmtMoney, fmtDate } from "./format";
-import { printHtmlDocument } from "./native-bridge";
+import {
+  getSavedThermalPrinter,
+  isAndroidNativeApp,
+  printHtmlDocument,
+  printThermalEscPos,
+  sanitizeSmsGsm7,
+} from "./native-bridge";
+import { cyrillicToLatinDisplay } from "./search-utils";
+
+function escPosClean(text: string): string {
+  return sanitizeSmsGsm7(cyrillicToLatinDisplay(text));
+}
+
+function escPosRow(left: string, right: string, width: number): string {
+  const l = escPosClean(left);
+  const r = escPosClean(right);
+  if (l.length + r.length + 1 <= width) {
+    return l + " ".repeat(width - l.length - r.length) + r;
+  }
+  const maxL = Math.max(4, width - r.length - 1);
+  return l.slice(0, maxL) + " " + r;
+}
+
+function escPosCenter(text: string, width: number): string {
+  const clean = escPosClean(text).slice(0, width);
+  const pad = Math.max(0, Math.floor((width - clean.length) / 2));
+  return " ".repeat(pad) + clean;
+}
+
+export function buildEscPosSaleReceipt(data: ReceiptData, widthCols = 32): string {
+  const hr = "-".repeat(widthCols);
+  const lines: string[] = [
+    escPosCenter(data.shop.toUpperCase(), widthCols),
+    ...(data.branch ? [escPosCenter(data.branch, widthCols)] : []),
+    escPosCenter(fmtDate(data.date), widthCols),
+    ...(data.receiptNo ? [escPosCenter(`Chek #${data.receiptNo}`, widthCols)] : []),
+    ...(data.cashier ? [`Sotuvchi: ${escPosClean(data.cashier)}`] : []),
+    ...(data.customer ? [`Mijoz: ${escPosClean(data.customer)}`] : []),
+    hr,
+  ];
+  for (const i of data.items) {
+    lines.push(escPosClean(i.name).slice(0, widthCols));
+    lines.push(
+      escPosRow(
+        ` ${i.qty}${i.unit ? ` ${i.unit}` : ""} x ${fmtMoney(i.price)}`,
+        fmtMoney(i.qty * i.price),
+        widthCols
+      )
+    );
+  }
+  lines.push(hr);
+  if (data.discount && data.discount > 0) {
+    lines.push(escPosRow("Oraliq:", fmtMoney(data.subtotal ?? data.total + data.discount), widthCols));
+    lines.push(escPosRow("Chegirma:", `-${fmtMoney(data.discount)}`, widthCols));
+  }
+  lines.push(escPosRow("JAMI:", fmtMoney(data.total), widthCols));
+  lines.push(escPosRow(`To'landi (${data.method}):`, fmtMoney(data.paid), widthCols));
+  if (data.debt > 0) {
+    lines.push(escPosRow("QARZ:", fmtMoney(data.debt), widthCols));
+  }
+  lines.push(hr);
+  lines.push(escPosCenter("Xaridingiz uchun rahmat!", widthCols));
+  lines.push(escPosCenter("Dasturchi: MuzaffarZed", widthCols));
+  return lines.join("\n") + "\n";
+}
+
+export function buildEscPosDebtReceipt(data: DebtPaymentReceiptData, widthCols = 32): string {
+  const hr = "-".repeat(widthCols);
+  const lines: string[] = [
+    escPosCenter(data.shop.toUpperCase(), widthCols),
+    escPosCenter("QARZ TO'LOVI KVITANSIYASI", widthCols),
+    ...(data.branch ? [escPosCenter(data.branch, widthCols)] : []),
+    escPosCenter(fmtDate(data.date), widthCols),
+    ...(data.receiptNo ? [escPosCenter(`Chek #${data.receiptNo}`, widthCols)] : []),
+    ...(data.cashier ? [`Kassir: ${escPosClean(data.cashier)}`] : []),
+    `Mijoz: ${escPosClean(data.customer)}`,
+    hr,
+    escPosRow(`To'landi (${data.method}):`, fmtMoney(data.amount), widthCols),
+    escPosRow("Qoplangan:", fmtMoney(data.debtCleared), widthCols),
+    escPosRow("QOLGAN QARZ:", fmtMoney(data.remainingDebt), widthCols),
+    ...(data.note ? [`Izoh: ${escPosClean(data.note)}`] : []),
+    hr,
+    escPosCenter("Rahmat! · MuzaffarZed", widthCols),
+  ];
+  return lines.join("\n") + "\n";
+}
 
 export interface ReceiptData {
   shop: string;
@@ -17,7 +102,15 @@ export interface ReceiptData {
   receiptNo?: string;
 }
 
-export function printReceipt(data: ReceiptData) {
+export function printReceipt(data: ReceiptData, opts?: { forceSystemDialog?: boolean }) {
+  if (!opts?.forceSystemDialog && isAndroidNativeApp()) {
+    const btPrinter = getSavedThermalPrinter();
+    if (btPrinter?.address) {
+      const escPosText = buildEscPosSaleReceipt(data, btPrinter.width || 32);
+      const res = printThermalEscPos(escPosText, btPrinter.address);
+      if (res.ok) return;
+    }
+  }
   const rows = data.items
     .map(
       (i) => `
@@ -86,7 +179,15 @@ export interface DebtPaymentReceiptData {
   note?: string;
 }
 
-export function printDebtPaymentReceipt(data: DebtPaymentReceiptData) {
+export function printDebtPaymentReceipt(data: DebtPaymentReceiptData, opts?: { forceSystemDialog?: boolean }) {
+  if (!opts?.forceSystemDialog && isAndroidNativeApp()) {
+    const btPrinter = getSavedThermalPrinter();
+    if (btPrinter?.address) {
+      const escPosText = buildEscPosDebtReceipt(data, btPrinter.width || 32);
+      const res = printThermalEscPos(escPosText, btPrinter.address);
+      if (res.ok) return;
+    }
+  }
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Qarz to'lovi cheki</title>
     <style>
       @page { size: 80mm auto; margin: 4mm; }

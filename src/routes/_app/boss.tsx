@@ -33,6 +33,9 @@ import {
   Wifi,
   WifiOff,
   ArrowUpRight,
+  Wallet,
+  Bot,
+  Send,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -40,11 +43,24 @@ import { StatCard } from "@/components/layout/StatCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { fmtDate, fmtMoney, fmtNum, getProductUnit, localDateISO } from "@/lib/format";
 import { useBusinessDayRollover } from "@/lib/use-business-day";
 import { roundQty } from "@/lib/accounting";
-import { compareProductsOrder } from "@/lib/local-db";
+import {
+  compareProductsOrder,
+  createLocalCashHandover,
+  deleteLocalCashHandover,
+  listLocalCashHandovers,
+} from "@/lib/local-db";
+import {
+  loadTelegramSettings,
+  saveTelegramSettings,
+  sendBossTelegramSummary,
+} from "@/lib/telegram-service";
 import {
   fetchNetworkOverview,
   fetchSuperAdminOverview,
@@ -79,10 +95,26 @@ function BossMonitorPage() {
     setDate((prev) => (prev === "all" ? prev : next));
   });
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>("all");
-  const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts">("visits");
+  const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts" | "inkasso">("visits");
   const [syncing, setSyncing] = useState(false);
   const [showChannelPin, setShowChannelPin] = useState(false);
   const [showAuthLogs, setShowAuthLogs] = useState(false);
+
+  // Boss Telegram Reporting Settings
+  const [tgBossOpen, setTgBossOpen] = useState(false);
+  const [tgSettings, setTgSettings] = useState(() => loadTelegramSettings());
+  const [sendingBossReport, setSendingBossReport] = useState(false);
+
+  // Inkasso (Worker cash handovers)
+  const [handoverWorkerId, setHandoverWorkerId] = useState("");
+  const [handoverAmount, setHandoverAmount] = useState("");
+  const [handoverNote, setHandoverNote] = useState("");
+  const [handoverBusy, setHandoverBusy] = useState(false);
+
+  const { data: handovers = [], refetch: refetchHandovers } = useQuery({
+    queryKey: ["cash-handovers"],
+    queryFn: listLocalCashHandovers,
+  });
 
   // Glavni Admin (Master Password & All Stores Inspector)
   const [adminOpen, setAdminOpen] = useState(false);
@@ -411,6 +443,18 @@ function BossMonitorPage() {
                 </Badge>
               </Link>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setTgSettings(loadTelegramSettings());
+                setTgBossOpen(true);
+              }}
+              className="gap-1.5 border-sky-500/40 text-sky-300 hover:bg-sky-500/10"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Telegram Hisobot
+            </Button>
             <Button size="sm" variant="outline" onClick={() => void openMasterAdminModal()} className="gap-1.5 border-amber-500/40 text-amber-300 hover:bg-amber-500/10">
               <KeyRound className="h-3.5 w-3.5" />
               Glavni Admin
@@ -722,9 +766,159 @@ function BossMonitorPage() {
             <BarChart3 className="h-4 w-4" />
             Grafiklar & Taqqoslash
           </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "inkasso" ? "default" : "ghost"}
+            onClick={() => setActiveTab("inkasso")}
+            className="gap-1.5"
+          >
+            <Wallet className="h-4 w-4 text-emerald-400" />
+            Inkasso ({handovers.length})
+          </Button>
         </div>
 
-        {isLoading ? (
+        {activeTab === "inkasso" ? (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {workers.map((w) => {
+                const handed = handovers
+                  .filter((h) => h.worker_id === w.workerId || h.worker_name === w.workerName)
+                  .reduce((s, h) => s + Number(h.amount || 0), 0);
+                const netCashOnHand = w.cashPaid - handed;
+                return (
+                  <div key={w.workerId} className="rounded-xl border bg-card p-3.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-sm">{w.workerName}</span>
+                      <Badge variant="outline">{w.branchLabel || "Asosiy"}</Badge>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Naqd savdo (tanlangan davr):</span>
+                      <span className="font-mono text-foreground">{fmtMoney(w.cashPaid)}</span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Topshirgan puli (jami):</span>
+                      <span className="font-mono text-emerald-400">-{fmtMoney(handed)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold pt-1 border-t">
+                      <span>Qo'lda qolgan:</span>
+                      <span className={cn("font-mono", netCashOnHand > 0 ? "text-amber-400" : "text-emerald-400")}>
+                        {fmtMoney(netCashOnHand)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="rounded-xl border bg-card p-4 space-y-3">
+              <div className="text-sm font-semibold flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-emerald-400" />
+                Sotuvchidan naqd pul qabul qilish (Inkasso)
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-4">
+                <Select
+                  value={handoverWorkerId || workers[0]?.workerId || ""}
+                  onValueChange={setHandoverWorkerId}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Ishchini tanlang" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {workers.map((w) => (
+                      <SelectItem key={w.workerId} value={w.workerId}>
+                        {w.workerName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Input
+                  type="number"
+                  placeholder="Topshirilgan summa (so'm)"
+                  value={handoverAmount}
+                  onChange={(e) => setHandoverAmount(e.target.value)}
+                  className="h-9 text-xs font-mono"
+                />
+                <Input
+                  placeholder="Izoh (ixtiyoriy)"
+                  value={handoverNote}
+                  onChange={(e) => setHandoverNote(e.target.value)}
+                  className="h-9 text-xs"
+                />
+                <Button
+                  size="sm"
+                  className="h-9"
+                  disabled={handoverBusy}
+                  onClick={async () => {
+                    const targetW =
+                      workers.find((w) => w.workerId === (handoverWorkerId || workers[0]?.workerId)) ??
+                      workers[0];
+                    const amt = Number(handoverAmount);
+                    if (!targetW) {
+                      toast.error("Ishchi topilmadi");
+                      return;
+                    }
+                    if (!(amt > 0)) {
+                      toast.error("Summani kiriting");
+                      return;
+                    }
+                    setHandoverBusy(true);
+                    try {
+                      await createLocalCashHandover({
+                        worker_id: targetW.workerId,
+                        worker_name: targetW.workerName,
+                        amount: amt,
+                        handover_type: "cash",
+                        note: handoverNote || null,
+                      });
+                      setHandoverAmount("");
+                      setHandoverNote("");
+                      await refetchHandovers();
+                      toast.success(`${targetW.workerName} dan ${fmtMoney(amt)} qabul qilindi`);
+                    } catch (err) {
+                      toast.error((err as Error).message);
+                    } finally {
+                      setHandoverBusy(false);
+                    }
+                  }}
+                >
+                  Tasdiqlash
+                </Button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-card overflow-hidden">
+              <div className="border-b px-4 py-3 text-sm font-semibold">Topshirilgan pullar tarixi ({handovers.length})</div>
+              {handovers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-muted-foreground">Hali inkasso qaydnomalari yo'q</div>
+              ) : (
+                <div className="divide-y">
+                  {handovers.map((h) => (
+                    <div key={h.id} className="p-3 sm:px-4 flex items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-sm">{h.worker_name}</span>
+                          <span className="text-muted-foreground">{fmtDate(h.created_at)}</span>
+                        </div>
+                        {h.note && <div className="text-muted-foreground">{h.note}</div>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-emerald-400">+{fmtMoney(h.amount)}</span>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-rose-400"
+                          onClick={() => void deleteLocalCashHandover(h.id).then(() => refetchHandovers())}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : isLoading ? (
           <div className="rounded-xl border bg-card p-10 text-center text-sm text-muted-foreground">
             Tarmoq ma'lumotlari yuklanmoqda...
           </div>
@@ -902,6 +1096,81 @@ function BossMonitorPage() {
           </div>
         )}
       </div>
+
+      {/* BOSS TELEGRAM REPORTING DIALOG */}
+      <Dialog open={tgBossOpen} onOpenChange={setTgBossOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bot className="h-5 w-5 text-sky-400" />
+              Boshliq Telegram Nazorati (24/7 Hisobot)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Botingizga <code className="text-sky-300">/boshliq</code> yozing yoki kechki avtomatik hisobot sozlang.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Boshliq Telegram Chat ID (vergul bilan bir nechta mumkin)</Label>
+              <Input
+                value={tgSettings.bossChatIds ?? ""}
+                onChange={(e) => {
+                  const next = saveTelegramSettings({ bossChatIds: e.target.value });
+                  setTgSettings(next);
+                }}
+                placeholder="Masalan: 123456789"
+                className="font-mono text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                ID ingizni bilmasangiz, botingizga <code className="text-sky-300">/boshliq</code> deb yozing — bot sizga ID raqamingizni ko'rsatadi.
+              </p>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border p-2.5">
+              <div>
+                <div className="font-medium">Har kech avtomatik kunlik hisobot</div>
+                <div className="text-[11px] text-muted-foreground">Soat {tgSettings.bossEveningHour ?? 21}:00 dan keyin yuboriladi</div>
+              </div>
+              <Switch
+                checked={Boolean(tgSettings.bossAutoEveningReport)}
+                onCheckedChange={(v) => setTgSettings(saveTelegramSettings({ bossAutoEveningReport: v }))}
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border p-2.5">
+              <div>
+                <div className="font-medium">Anomaliya signallari</div>
+                <div className="text-[11px] text-muted-foreground">Tannarxdan arzon sotuv, chek bekor qilish, yangi Telegram zakaz</div>
+              </div>
+              <Switch
+                checked={tgSettings.bossAnomalyAlerts !== false}
+                onCheckedChange={(v) => setTgSettings(saveTelegramSettings({ bossAnomalyAlerts: v }))}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="outline" size="sm" onClick={() => setTgBossOpen(false)}>
+                Yopish
+              </Button>
+              <Button
+                size="sm"
+                disabled={sendingBossReport}
+                className="gap-1.5"
+                onClick={async () => {
+                  setSendingBossReport(true);
+                  try {
+                    const res = await sendBossTelegramSummary();
+                    if (res.ok) toast.success(`Boshliq hisoboti ${res.sentTo} ta chatga yuborildi!`);
+                    else toast.error(res.error || "Yuborib bo'lmadi");
+                  } finally {
+                    setSendingBossReport(false);
+                  }
+                }}
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sendingBossReport ? "Yuborilmoqda..." : "Hozir hisobot yuborish"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* GLAVNI ADMIN MASTER MODAL (ALL STORES + PASSWORDS + AUTH LOGS) */}
       <Dialog open={adminOpen} onOpenChange={setAdminOpen}>

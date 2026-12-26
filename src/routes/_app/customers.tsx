@@ -101,9 +101,12 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import { fmtMoney, fmtDate, newIdempotencyKey } from "@/lib/format";
+import { fmtMoney, fmtDate, localDateISO, newIdempotencyKey } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { lazy, Suspense, useMemo } from "react";
+const CustomersMapPanel = lazy(() =>
+  import("@/components/customers/CustomersMapPanel").then((m) => ({ default: m.CustomersMapPanel })),
+);
 import { NasiyaSettingsDialog } from "@/components/nasiya/NasiyaSettingsDialog";
 import { CustomerTelegramLinkDialog } from "@/components/customers/CustomerTelegramLinkDialog";
 import {
@@ -160,6 +163,8 @@ function CustomersPage() {
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [visibleLimit, setVisibleLimit] = useState(50);
+  const [mapViewOpen, setMapViewOpen] = useState(false);
+  const [promiseDateInput, setPromiseDateInput] = useState("");
   const [balanceFilter, setBalanceFilter] = useState<"all" | "debtors" | "credit" | "settled">("all");
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
 
@@ -1021,7 +1026,26 @@ function CustomersPage() {
           >
             <Bell className="h-3.5 w-3.5 mr-1" /> Qarz eslatma
           </Button>
+          <Button
+            variant={mapViewOpen ? "default" : "outline"}
+            size="sm"
+            onClick={() => setMapViewOpen((v) => !v)}
+            className="rounded-xl"
+          >
+            <MapPin className="h-3.5 w-3.5 mr-1" /> {mapViewOpen ? "Ro'yxat" : "Xarita"}
+          </Button>
         </div>
+
+        {mapViewOpen ? (
+          <Suspense fallback={<div className="h-[340px] rounded-xl border bg-muted/30 animate-pulse" />}>
+            <CustomersMapPanel
+              customers={filtered}
+              onSelectCustomer={(cid) => setQuickId(cid)}
+              onPayCustomer={(cust) => openPayFor(cust)}
+            />
+          </Suspense>
+        ) : (
+        <>
 
         {/* Distinct 2-row mobile customer cards — full readable name, full debt strip, isolated card shell */}
         <div className="grid sm:hidden gap-3 pb-24">
@@ -1107,12 +1131,24 @@ function CustomersPage() {
                         </div>
                         <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                       </div>
-                      {(c.phone || (c.latitude != null && c.longitude != null)) && (
+                      {(c.phone || (c.latitude != null && c.longitude != null) || (bal > 0 && c.debt_promise_date)) && (
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground font-mono">
                           {c.phone && <span>{c.phone}</span>}
                           {c.latitude != null && c.longitude != null && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-sans font-medium text-emerald-400">
                               <MapPin className="h-3 w-3" /> GPS
+                            </span>
+                          )}
+                          {bal > 0 && c.debt_promise_date && (
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-sans font-semibold",
+                                c.debt_promise_date <= localDateISO()
+                                  ? "bg-rose-500/15 text-rose-400"
+                                  : "bg-sky-500/15 text-sky-400"
+                              )}
+                            >
+                              <Clock className="h-2.5 w-2.5" /> Va'da: {c.debt_promise_date}
                             </span>
                           )}
                         </div>
@@ -1480,6 +1516,8 @@ function CustomersPage() {
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
 
       {/* Quick view modal */}
@@ -1669,6 +1707,74 @@ function CustomersPage() {
                     <Wallet className="h-3.5 w-3.5" /> To'lov
                   </Button>
                 </div>
+
+                {/* Qarz va'da sanasi */}
+                {Number(quickCustomer.balance) > 0 && (
+                  <div className="rounded-lg border border-border/70 bg-muted/20 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-amber-400" />
+                        Qarz berish va'dasi:
+                      </span>
+                      <span className="font-mono text-[11px] text-amber-300">
+                        {quickCustomer.debt_promise_date || "Belgilanmagan"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[1, 3, 7].map((days) => {
+                        const targetIso = localDateISO(undefined, days);
+                        return (
+                          <Button
+                            key={days}
+                            type="button"
+                            size="sm"
+                            variant={quickCustomer.debt_promise_date === targetIso ? "default" : "outline"}
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => {
+                              void updateLocalCustomer(quickCustomer.id, { debt_promise_date: targetIso }).then(() => {
+                                void qc.invalidateQueries({ queryKey: ["customers"] });
+                                toast.success(`Va'da sanasi saqlandi: ${targetIso}`);
+                              });
+                            }}
+                          >
+                            +{days} kun
+                          </Button>
+                        );
+                      })}
+                      <Input
+                        type="date"
+                        value={promiseDateInput || quickCustomer.debt_promise_date || ""}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setPromiseDateInput(v);
+                          if (v) {
+                            void updateLocalCustomer(quickCustomer.id, { debt_promise_date: v }).then(() => {
+                              void qc.invalidateQueries({ queryKey: ["customers"] });
+                              toast.success(`Va'da sanasi saqlandi: ${v}`);
+                            });
+                          }
+                        }}
+                        className="h-7 w-32 text-[11px]"
+                      />
+                      {quickCustomer.debt_promise_date && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-[11px] text-muted-foreground"
+                          onClick={() => {
+                            setPromiseDateInput("");
+                            void updateLocalCustomer(quickCustomer.id, { debt_promise_date: null }).then(() => {
+                              void qc.invalidateQueries({ queryKey: ["customers"] });
+                            });
+                          }}
+                        >
+                          Tozalash
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Action row — icon buttons */}
                 <div className="grid grid-cols-4 gap-1.5">

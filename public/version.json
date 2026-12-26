@@ -1,10 +1,10 @@
 {
-  "versionCode": 37,
-  "versionName": "2.6.33",
+  "versionCode": 38,
+  "versionName": "2.7.0",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.6.33 (APK #37) — Barcha Telefonlarda Avto-SMS & Telegram Profilni Topish/Almashtirish:\n- Eski va Dual-SIM (Xiaomi/Redmi/Samsung) telefonlarda SIM 1 / faol SIM ni avtomatik topish, SMS natijasini tekshirish va cheklangan telefonlarda SMS ilovasiga avtomatik o'tish\n- Nasiya sozlamalarida 'Telefon SIM-SMS Holati va Sinov SMS' + Xiaomi/MIUI ruxsat tugmasi\n- Telegram bot 'avval ulangansiz' xatosida endi QAYSI mijozga ulanganini aniq nomi bilan ko'rsatadi va 1 bosishda yangi mijozga o'tkazish tugmasini beradi\n- Telegram Bot -> Mijozlar ro'yxatida Ulangan mijozlarni filtrlash, qidirish va 1 bosishda Uzish",
+  "releaseNotes": "SavdoPro v2.7.0 (APK #38) — Katta Ilg'or Yangilanishlar To'plami:\n- Bluetooth Termoprinter (58mm/80mm ESC/POS): telefon Bluetooth orqali 1 soniyada qog'oz chek\n- 2 tomonlama Telegram Buyurtmalar: mijoz botda '🛒 Buyurtma berish' bosadi -> POS kassaga 'Zakaz' bo'lib tushadi\n- Boshliq Telegram Nazorati: '/boshliq' hisoboti, har kech avto-hisobot va tannarxdan arzon/limit signallari\n- Mijozlar Xaritasi (GPS masofa bilan), Qarz va'da sanasi va Boshliq -> Inkasso pul topshirish nazorati\n- Kassada telefon kamerasi shtrix-kod skaneri va o'zbekcha ovozli qidiruv",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

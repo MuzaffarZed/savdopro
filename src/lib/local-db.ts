@@ -10,7 +10,7 @@ import { getProductUnit, newIdempotencyKey } from "./format";
  */
 
 const DB_NAME = "savdopro-local-sovereign-v1";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 export const STORES = {
   meta: "meta",
@@ -28,6 +28,8 @@ export const STORES = {
   damages: "damages",
   audit_logs: "audit_logs",
   customer_prices: "customer_product_prices",
+  telegram_orders: "telegram_orders",
+  cash_handovers: "cash_handovers",
 } as const;
 
 export interface LocalBranch {
@@ -95,6 +97,8 @@ export interface LocalCustomer {
   external_balance_offset?: number; // Boshqa ishchilar orqali tushgan sotuv/to'lov farqi
   credit_limit: number;
   pinned?: boolean; // Tezkor tanlov uchun ⭐ qotirilgan mijoz
+  debt_promise_date?: string | null; // Mijoz qarzni berish va'da sanasi (YYYY-MM-DD)
+  debt_promise_note?: string | null;
   created_by?: string | null;
   worker_name?: string | null;
   created_at: string;
@@ -271,6 +275,40 @@ export interface LocalCustomerProductPrice {
   updated_at: string;
 }
 
+export interface LocalTelegramOrderItem {
+  product_id: string;
+  product_name: string;
+  unit: string;
+  quantity: number;
+  sell_price: number;
+  total_price: number;
+}
+
+export interface LocalTelegramOrder {
+  id: string;
+  customer_id: string;
+  customer_name: string;
+  customer_phone: string | null;
+  telegram_chat_id: number;
+  items: LocalTelegramOrderItem[];
+  total_amount: number;
+  note: string | null;
+  status: "pending" | "accepted" | "rejected";
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface LocalCashHandover {
+  id: string;
+  worker_id: string;
+  worker_name: string;
+  amount: number;
+  handover_type: "cash" | "click";
+  note: string | null;
+  confirmed_by: string;
+  created_at: string;
+}
+
 let dbPromise: Promise<IDBPDatabase> | null = null;
 let initPromise: Promise<void> | null = null;
 
@@ -304,6 +342,10 @@ function openLocalDB() {
         ensureIdx(STORES.batches, "product_id", "product_id");
         ensureIdx(STORES.batches, "warehouse_id", "warehouse_id");
         ensureIdx(STORES.audit_logs, "changed_at", "changed_at");
+        ensureIdx(STORES.telegram_orders, "status", "status");
+        ensureIdx(STORES.telegram_orders, "created_at", "created_at");
+        ensureIdx(STORES.cash_handovers, "worker_id", "worker_id");
+        ensureIdx(STORES.cash_handovers, "created_at", "created_at");
       },
     });
   }
@@ -3345,4 +3387,104 @@ export async function purgeOtherWorkersLocalSales(): Promise<{ salesRemoved: num
   if (salesRemoved > 0) notifyChange(STORES.sales);
   if (paymentsRemoved > 0) notifyChange(STORES.payments);
   return { salesRemoved, paymentsRemoved };
+}
+
+// ==================== TELEGRAM ORDERS (2-WAY BOT -> POS) ====================
+
+export async function listLocalTelegramOrders(status?: LocalTelegramOrder["status"]): Promise<LocalTelegramOrder[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.telegram_orders)) as LocalTelegramOrder[];
+  return all
+    .filter((o) => !status || o.status === status)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function createLocalTelegramOrder(input: {
+  customer_id: string;
+  customer_name: string;
+  customer_phone?: string | null;
+  telegram_chat_id: number;
+  items: LocalTelegramOrderItem[];
+  note?: string | null;
+}): Promise<LocalTelegramOrder> {
+  const db = await ensureLocalDB();
+  const now = new Date().toISOString();
+  const totalAmount = input.items.reduce((s, it) => s + roundMoney(it.total_price), 0);
+  const order: LocalTelegramOrder = {
+    id: newIdempotencyKey(),
+    customer_id: input.customer_id,
+    customer_name: input.customer_name,
+    customer_phone: input.customer_phone ?? null,
+    telegram_chat_id: input.telegram_chat_id,
+    items: input.items,
+    total_amount: roundMoney(totalAmount),
+    note: input.note?.trim() || null,
+    status: "pending",
+    created_at: now,
+    updated_at: now,
+  };
+  await db.put(STORES.telegram_orders, order);
+  notifyChange(STORES.telegram_orders);
+  return order;
+}
+
+export async function updateLocalTelegramOrderStatus(
+  id: string,
+  status: LocalTelegramOrder["status"]
+): Promise<LocalTelegramOrder | null> {
+  const db = await ensureLocalDB();
+  const existing = (await db.get(STORES.telegram_orders, id)) as LocalTelegramOrder | undefined;
+  if (!existing) return null;
+  const next: LocalTelegramOrder = {
+    ...existing,
+    status,
+    updated_at: new Date().toISOString(),
+  };
+  await db.put(STORES.telegram_orders, next);
+  notifyChange(STORES.telegram_orders);
+  return next;
+}
+
+// ==================== WORKER CASH HANDOVERS (INKASSO) ====================
+
+export async function listLocalCashHandovers(): Promise<LocalCashHandover[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.cash_handovers)) as LocalCashHandover[];
+  return all.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function createLocalCashHandover(input: {
+  worker_id: string;
+  worker_name: string;
+  amount: number;
+  handover_type?: "cash" | "click";
+  note?: string | null;
+  confirmed_by?: string;
+}): Promise<LocalCashHandover> {
+  const db = await ensureLocalDB();
+  const amt = roundMoney(Math.max(0, input.amount));
+  if (amt <= 0) throw new Error("Topshiriladigan summa 0 dan katta bo'lishi kerak");
+  const entry: LocalCashHandover = {
+    id: newIdempotencyKey(),
+    worker_id: input.worker_id,
+    worker_name: input.worker_name.trim() || "Ishchi",
+    amount: amt,
+    handover_type: input.handover_type ?? "cash",
+    note: input.note?.trim() || null,
+    confirmed_by: input.confirmed_by?.trim() || "Boshliq",
+    created_at: new Date().toISOString(),
+  };
+  await db.put(STORES.cash_handovers, entry);
+  await logAudit(db, "cash_handovers", entry.id, "INSERT", null, entry as unknown as Record<string, unknown>);
+  notifyChange(STORES.cash_handovers);
+  return entry;
+}
+
+export async function deleteLocalCashHandover(id: string): Promise<void> {
+  const db = await ensureLocalDB();
+  const prev = (await db.get(STORES.cash_handovers, id)) as LocalCashHandover | undefined;
+  if (!prev) return;
+  await db.delete(STORES.cash_handovers, id);
+  await logAudit(db, "cash_handovers", id, "DELETE", prev as unknown as Record<string, unknown>, null);
+  notifyChange(STORES.cash_handovers);
 }

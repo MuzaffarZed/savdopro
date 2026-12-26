@@ -1,5 +1,5 @@
-// SavdoPro Service Worker v2.6.33 (Network-First HTML + Safe Immutable Assets) - Dasturchi: MuzaffarZed
-const CACHE_NAME = 'savdopro-v2.6.33';
+// SavdoPro Service Worker v2.7.0 (Network-First HTML + Safe Immutable Assets) - Dasturchi: MuzaffarZed
+const CACHE_NAME = 'savdopro-v2.7.0';
 const STATIC_ASSETS = [
   './manifest.json',
   './savdopro_logo.png',
