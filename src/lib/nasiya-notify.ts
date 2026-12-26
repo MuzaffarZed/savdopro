@@ -85,6 +85,7 @@ export interface NasiyaNotificationSettings {
   
   // SMS sozlamalari
   smsProvider: "device_sms" | "eskiz" | "playmobile";
+  deviceSmsMode?: "auto" | "composer";
   smsApiToken: string;            // SMS shlyuz tokeni
   eskizEmail?: string;            // Eskiz kabinet emaili
   eskizPassword?: string;         // Eskiz paroli
@@ -112,6 +113,7 @@ export const DEFAULT_NASIYA_SETTINGS: NasiyaNotificationSettings = {
   sendGroupCopy: false,
   regularSalesEnabled: true,
   smsProvider: "device_sms",
+  deviceSmsMode: "auto",
   smsApiToken: "",
   eskizEmail: "",
   eskizPassword: "",
@@ -243,16 +245,12 @@ export function buildRegularSaleReceiptText(
   const debt = data.currentDebtBalance ?? 0;
 
   if (!isTg) {
-    const itemsCount = data.items.reduce((acc, i) => acc + i.qty, 0);
-    return (
-      `[${shop}]\n` +
-      `Savdo xarid cheki\n` +
-      `Sana: ${dateStr}\n` +
-      `Jami: ${fmtMoney(data.totalSale)} (${data.items.length} xil, ${itemsCount} dona)\n` +
+    const cleanTel = phone ? phone.replace(/\s+/g, "") : "";
+    return sanitizeSmsGsm7(
+      `[${shop}] Xarid: ${fmtMoney(data.totalSale)} (${data.items.length} xil)\n` +
       `To'landi: ${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
-      `Qarz: ${debt > 0 ? `${fmtMoney(debt)}` : "0 so'm (To'liq to'landi)"}\n` +
-      (phone ? `Tel: ${phone}\n` : "") +
-      `${footerNote}`
+      `Qarz: ${debt > 0 ? fmtMoney(debt) : "0 so'm"}` +
+      (cleanTel ? `\nTel: ${cleanTel}` : "")
     );
   }
 
@@ -520,7 +518,8 @@ export async function sendSmsMessage(
 
   // Agar telefon qurilmasidagi SIM karta orqali jo'natish bo'lsa
   if (settings.smsProvider === "device_sms") {
-    const res = sendDeviceSms(formattedPhone, message, true);
+    const autoSilent = settings.deviceSmsMode !== "composer";
+    const res = sendDeviceSms(formattedPhone, message, autoSilent);
     return res.ok ? { ok: true, mode: res.mode } : { ok: false, mode: res.mode, error: res.error || "SIM-karta SMS xatosi" };
   }
 
@@ -631,7 +630,7 @@ export async function dispatchNasiyaSaleNotification(
  */
 export async function dispatchNasiyaPaymentNotification(
   data: NasiyaPaymentData & { skipTelegram?: boolean }
-): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; errors?: string[] }> {
+): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; smsMode?: "sim_auto" | "sms_app"; errors?: string[] }> {
   const settings = loadNasiyaSettings();
 
   if (!settings.enabled || !settings.autoSendOnPayment) {
@@ -641,6 +640,7 @@ export async function dispatchNasiyaPaymentNotification(
   const errors: string[] = [];
   let tgSuccess = false;
   let smsSuccess = false;
+  let smsMode: "sim_auto" | "sms_app" | undefined;
   const tgText = buildNasiyaPaymentReceiptText(data, { channel: "telegram", settings });
 
   // 1. Telegram Lichka yoki Kanal
@@ -665,8 +665,12 @@ export async function dispatchNasiyaPaymentNotification(
   if (settings.smsEnabled && data.customerPhone) {
     const smsText = buildNasiyaPaymentReceiptText(data, { channel: "sms", settings });
     const res = await sendSmsMessage(data.customerPhone, smsText, settings);
-    if (res.ok) smsSuccess = true;
-    else errors.push(`SMS: ${res.error}`);
+    if (res.ok) {
+      smsSuccess = true;
+      smsMode = res.mode;
+    } else {
+      errors.push(`SMS: ${res.error}`);
+    }
   }
 
   // Jurnalga kiritish
@@ -686,6 +690,7 @@ export async function dispatchNasiyaPaymentNotification(
     sent: tgSuccess || smsSuccess,
     telegram: tgSuccess,
     sms: smsSuccess,
+    smsMode,
     errors: errors.length > 0 ? errors : undefined,
   };
 }
@@ -694,8 +699,8 @@ export async function dispatchNasiyaPaymentNotification(
  * Oddiy savdoda elektron xarid chekini markaziy jo'natish (Qarzsiz savdolar uchun)
  */
 export async function dispatchRegularSaleNotification(
-  data: RegularSaleData
-): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; errors?: string[] }> {
+  data: RegularSaleData & { skipTelegram?: boolean }
+): Promise<{ sent: boolean; telegram?: boolean; sms?: boolean; smsMode?: "sim_auto" | "sms_app"; errors?: string[] }> {
   const settings = loadNasiyaSettings();
 
   if (!settings.enabled || !settings.regularSalesEnabled || !settings.autoSendRegularSale) {
@@ -705,10 +710,11 @@ export async function dispatchRegularSaleNotification(
   const errors: string[] = [];
   let tgSuccess = false;
   let smsSuccess = false;
+  let smsMode: "sim_auto" | "sms_app" | undefined;
   const tgText = buildRegularSaleReceiptText(data, { channel: "telegram", settings });
 
   // 1. Telegram Lichka yoki Kanal
-  if (settings.telegramEnabled && settings.telegramBotToken) {
+  if (!data.skipTelegram && settings.telegramEnabled && settings.telegramBotToken) {
     const customerChatId = data.customerTelegramChatId || getCustomerTelegramChatId(data.customerPhone);
     const targetChatId = settings.directCustomerBotEnabled && customerChatId
       ? customerChatId
@@ -729,8 +735,12 @@ export async function dispatchRegularSaleNotification(
   if (settings.smsEnabled && data.customerPhone) {
     const smsText = buildRegularSaleReceiptText(data, { channel: "sms", settings });
     const res = await sendSmsMessage(data.customerPhone, smsText, settings);
-    if (res.ok) smsSuccess = true;
-    else errors.push(`SMS: ${res.error}`);
+    if (res.ok) {
+      smsSuccess = true;
+      smsMode = res.mode;
+    } else {
+      errors.push(`SMS: ${res.error}`);
+    }
   }
 
   // Jurnalga kiritish
@@ -750,6 +760,7 @@ export async function dispatchRegularSaleNotification(
     sent: tgSuccess || smsSuccess,
     telegram: tgSuccess,
     sms: smsSuccess,
+    smsMode,
     errors: errors.length > 0 ? errors : undefined,
   };
 }

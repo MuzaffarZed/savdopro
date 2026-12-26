@@ -1,10 +1,10 @@
 {
-  "versionCode": 39,
-  "versionName": "2.7.1",
+  "versionCode": 40,
+  "versionName": "2.7.2",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.1 (APK #39) — Boshqariladigan Sozlamalar Markazi:\n- Yangi Sozlamalar (/settings) bo'limi: 20 ta modul va funksiyani xohlagan paytda ON/OFF yoqish/o'chirish\n- 3 ta tezkor rejim: Oddiy Kassa, Standart Savdo, Maksimal Pro\n- Avtomatik chek chiqarish, Kassa tovushlari (Web Audio), Qarz limiti ogohlantirishi va Ixcham rejim\n- Yon menyuda ikkinchi darajali ombor bo'limlarini yashirish imkoniyati",
+  "releaseNotes": "SavdoPro v2.7.2 (APK #40) — Universal SMS Tuzatishi:\n- Barcha telefonlar (Samsung S22/One UI, Redmi/Xiaomi HyperOS, eski Androidlar) uchun kuchaytirilgan SMS dvigateli\n- Dual-SIM avto-almashish (SIM 1 ishlamasa SIM 2 orqali yuborish), 4.5s watchdog taymer va tizim SMS ilovasiga kafolatli o'tish\n- Android 13-16 AppOps cheklov diagnostikasi + Kirill matnlarni GSM-7 lotinga avtomatik o'girish\n- Telegram o'chirilganda ham, internetsiz oflayn rejimda ham va oddiy/nasiya savdolarda SIM SMS darhol ketadi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

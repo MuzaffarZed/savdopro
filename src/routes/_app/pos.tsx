@@ -130,6 +130,7 @@ import { cn } from "@/lib/utils";
 import { createSearchMatcher, matchPhone } from "@/lib/search-utils";
 import {
   buildNasiyaSaleReceiptText,
+  buildRegularSaleReceiptText,
   dispatchNasiyaSaleNotification,
   dispatchRegularSaleNotification,
   getCustomerTelegramChatId,
@@ -292,10 +293,13 @@ function POSPage() {
       requestNativeSmsPermission();
     }
     saveNasiyaSettings({
+      enabled: true,
       smsEnabled: next,
       smsProvider: "device_sms",
       autoSendOnSale: true,
       autoSendOnPayment: true,
+      regularSalesEnabled: true,
+      autoSendRegularSale: true,
     });
     setAutoSmsEnabled(next);
     toast.success(next ? "Avtomatik SIM-karta SMS yoqildi" : "Avtomatik SMS o'chirildi");
@@ -777,7 +781,7 @@ function POSPage() {
       };
       setLastReceipt(receiptPayload);
 
-      // Mijoz tanlangan bo'lsa: Telegram botga (har doim) va SIM-karta SMS (qarz bo'lganda) yuborish
+      // Mijoz tanlangan bo'lsa: SIM-karta SMS (oflayn ham darhol!) va Telegram bot mustaqil ishlaydi
       let manualSmsUrlText: string | null = null;
       if (selectedCustomer) {
         const finalDebt = previousDebt + financials.net_debt_delta;
@@ -786,16 +790,83 @@ function POSPage() {
           qty: i.qty,
           price: i.price,
         }));
+        const curNasiyaSettings = loadNasiyaSettings();
+        const nasiyaSaleData = {
+          shopName: "SavdoPro",
+          branchName: activeBranchName,
+          cashierName: profile?.name ?? "Kassir",
+          customerName: selectedCustomer.name,
+          customerPhone: selectedCustomer.phone ?? undefined,
+          customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
+          receiptNo: sale.id.slice(0, 8),
+          items: notifyItems,
+          totalSale: financials.total_sale,
+          amountPaid: financials.amount_paid,
+          previousDebt,
+          newDebtAdded: financials.remaining_debt,
+          finalDebt,
+          paymentMethod: methodLabel,
+          date: new Date(),
+        };
+        const regularSaleData = {
+          shopName: "SavdoPro",
+          branchName: activeBranchName,
+          cashierName: profile?.name ?? "Kassir",
+          customerName: selectedCustomer.name,
+          customerPhone: selectedCustomer.phone ?? undefined,
+          customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
+          receiptNo: sale.id.slice(0, 8),
+          items: notifyItems,
+          totalSale: financials.total_sale,
+          amountPaid: financials.amount_paid,
+          paymentMethod: methodLabel,
+          currentDebtBalance: Math.max(0, finalDebt),
+          date: new Date(),
+        };
 
-        // 1. Telegram Botga ulangan mijozga har doim (naqd ham, nasiya ham) shaxsiy chek yuborish
-        let personalBotLinked = false;
+        manualSmsUrlText =
+          financials.remaining_debt > 0
+            ? buildNasiyaSaleReceiptText(nasiyaSaleData, { channel: "sms", settings: curNasiyaSettings })
+            : buildRegularSaleReceiptText(regularSaleData, { channel: "sms", settings: curNasiyaSettings });
+
+        if (curNasiyaSettings.smsEnabled && !selectedCustomer.phone) {
+          toast.warning("Mijozning telefon raqami kiritilmagani uchun SMS yuborilmadi");
+        }
+
+        // 1. SIM-karta SMS va Nasiya/Regular bildirishnoma (Telegram tarmoq so'rovini kutmasdan darhol ishga tushadi!)
+        if (financials.remaining_debt > 0) {
+          void dispatchNasiyaSaleNotification({ ...nasiyaSaleData, skipTelegram: true }).then((res) => {
+            if (res.sms) {
+              if (res.smsMode === "sms_app") {
+                toast.info("SMS ilovasi ochildi — Yuborish tugmasini bosing");
+              } else {
+                toast.info("SIM-kartadan qarz SMS jo'natilmoqda...");
+              }
+            } else if (curNasiyaSettings.smsEnabled && selectedCustomer.phone && res.errors?.length) {
+              toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
+            }
+          });
+        } else {
+          void dispatchRegularSaleNotification({ ...regularSaleData, skipTelegram: true }).then((res) => {
+            if (res.sms) {
+              if (res.smsMode === "sms_app") {
+                toast.info("SMS ilovasi ochildi — Yuborish tugmasini bosing");
+              } else {
+                toast.info("SIM-kartadan xarid SMS jo'natilmoqda...");
+              }
+            } else if (curNasiyaSettings.smsEnabled && selectedCustomer.phone && res.errors?.length) {
+              toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
+            }
+          });
+        }
+
+        // 2. Shaxsiy Telegram Botga chek yuborish (mustaqil, SMSni hech qachon bloklamaydi!)
         void (async () => {
           try {
             const tgCfg = loadTelegramSettings();
             if (tgCfg.autoSendSale === false) return;
             const tgLink = await getCustomerTelegramLink(selectedCustomer.id);
             if (tgLink.linkStatus === "linked" && tgLink.telegramChatId) {
-              personalBotLinked = true;
               const tgMsg = formatSaleReceiptMessage({
                 saleNumber: sale.id.slice(0, 8),
                 date: new Date(),
@@ -832,59 +903,6 @@ function POSPage() {
             }
           } catch (tgErr) {
             console.warn("POS Telegram send error:", tgErr);
-          }
-
-          // 2. Qarz bo'lganda: SIM-karta orqali Avto SMS + legacy kanal (agar shaxsiy botga allaqachon ketmagan bo'lsa)
-          if (financials.remaining_debt > 0) {
-            const saleData = {
-              shopName: "SavdoPro",
-              branchName: activeBranchName,
-              cashierName: profile?.name ?? "Kassir",
-              customerName: selectedCustomer.name,
-              customerPhone: selectedCustomer.phone ?? undefined,
-              customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
-              receiptNo: sale.id.slice(0, 8),
-              items: notifyItems,
-              totalSale: financials.total_sale,
-              amountPaid: financials.amount_paid,
-              previousDebt,
-              newDebtAdded: financials.remaining_debt,
-              finalDebt,
-              paymentMethod: methodLabel,
-              date: new Date(),
-              skipTelegram: personalBotLinked,
-            };
-            manualSmsUrlText = buildNasiyaSaleReceiptText(saleData, { channel: "sms" });
-            if (autoSmsEnabled && !selectedCustomer.phone) {
-              toast.warning("Mijozning telefon raqami kiritilmagani uchun SMS yuborilmadi");
-            }
-            void dispatchNasiyaSaleNotification(saleData).then((res) => {
-              if (res.sms) {
-                if (res.smsMode === "sms_app") {
-                  toast.info("SMS ilovasi ochildi — Yuborish tugmasini bosing");
-                } else {
-                  toast.success("Mijozga SIM-kartadan qarz SMS yuborildi");
-                }
-              } else if (autoSmsEnabled && selectedCustomer.phone && res.errors?.length) {
-                toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
-              }
-            });
-          } else if (!personalBotLinked && typeof navigator !== "undefined" && navigator.onLine) {
-            void dispatchRegularSaleNotification({
-              shopName: "SavdoPro",
-              branchName: activeBranchName,
-              cashierName: profile?.name ?? "Kassir",
-              customerName: selectedCustomer.name,
-              customerPhone: selectedCustomer.phone ?? undefined,
-              customerTelegramChatId: getCustomerTelegramChatId(selectedCustomer.phone ?? undefined) || undefined,
-              receiptNo: sale.id.slice(0, 8),
-              items: notifyItems,
-              totalSale: financials.total_sale,
-              amountPaid: financials.amount_paid,
-              paymentMethod: methodLabel,
-              currentDebtBalance: Math.max(0, finalDebt),
-              date: new Date(),
-            });
           }
         })();
       }

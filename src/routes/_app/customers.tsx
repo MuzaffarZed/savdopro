@@ -176,10 +176,13 @@ function CustomersPage() {
       requestNativeSmsPermission();
     }
     saveNasiyaSettings({
+      enabled: true,
       smsEnabled: next,
       smsProvider: "device_sms",
       autoSendOnSale: true,
       autoSendOnPayment: true,
+      regularSalesEnabled: true,
+      autoSendRegularSale: true,
     });
     setAutoSmsEnabled(next);
     toast.success(next ? "Avtomatik SIM-karta SMS yoqildi" : "Avtomatik SMS o'chirildi");
@@ -446,7 +449,11 @@ function CustomersPage() {
           skipTelegram: hasLocalTg,
         }).then((res) => {
           if (res.sms) {
-            toast.success("Mijozga SIM-kartadan to'lov SMS yuborildi");
+            if (res.smsMode === "sms_app") {
+              toast.info("SMS ilovasi ochildi — Yuborish tugmasini bosing");
+            } else {
+              toast.info("SIM-karta orqali to'lov SMS jo'natilmoqda...");
+            }
           } else if (autoSmsEnabled && payCustomer.phone && res.errors?.length) {
             toast.error(`SMS xatosi: ${res.errors.join(", ")}`);
           }

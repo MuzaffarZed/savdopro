@@ -75,6 +75,7 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
       const loaded = loadNasiyaSettings();
       setSettings(loaded);
       setLogs(loadNasiyaLogs());
+      setSmsDiag(getNativeSmsDiagnostics());
       if (loaded.telegramBotToken) {
         setBotStatus(null);
       }
@@ -634,22 +635,62 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                     </div>
                   )}
 
+                  {settings.smsProvider === "device_sms" && (
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Telefon SIM-SMS rejimi</Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => update("deviceSmsMode", "auto")}
+                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                            (settings.deviceSmsMode ?? "auto") === "auto"
+                              ? "border-emerald-500/60 bg-emerald-500/10"
+                              : "border-border/60 bg-secondary/20"
+                          }`}
+                        >
+                          <div className="text-xs font-semibold">Avto (SIM fonda + muqobil ilova)</div>
+                          <div className="text-[10px] text-muted-foreground mt-0.5">
+                            Ruxsat bo'lsa fonda jo'natadi; Dual-SIM da 2-SIMni ham sinaydi, cheklansa SMS ilovasini ochadi.
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => update("deviceSmsMode", "composer")}
+                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                            settings.deviceSmsMode === "composer"
+                              ? "border-primary bg-primary/10"
+                              : "border-border/60 bg-secondary/20"
+                          }`}
+                        >
+                          <div className="text-xs font-semibold">SMS ilovasini ochish (100% hamma telefonda)</div>
+                          <div className="text-[10px] text-muted-foreground mt-0.5">
+                            Android 13-16 / Redmi / Samsung cheklovlarisiz tayyor SMS oynasini ochadi, 1 bosib jo'natasiz.
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {isAndroidNativeApp() && (
                     <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3.5 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-semibold text-amber-300">
                           Telefon SIM-SMS Holati ({smsDiag?.manufacturer || "Android"} {smsDiag?.model || ""})
                         </span>
-                        <span className={hasNativeSmsPermission() ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
-                          {hasNativeSmsPermission() ? "Ruxsat bor" : "Ruxsat yo'q"}
+                        <span className={hasNativeSmsPermission() && smsDiag?.appOpsAllowed !== false ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                          {hasNativeSmsPermission()
+                            ? smsDiag?.appOpsAllowed === false
+                              ? "Tizim cheklovi (AppOps)"
+                              : "Ruxsat bor"
+                            : "Ruxsat yo'q"}
                         </span>
                       </div>
                       <div className="text-[11px] text-muted-foreground leading-relaxed space-y-1">
                         <div>
-                          • Faol SIM kartalar: <b>{smsDiag?.activeSimCount ?? "?"}</b> · Asosiy SMS SIM: <b>{smsDiag && smsDiag.defaultSmsSubId >= 0 ? `#${smsDiag.defaultSmsSubId}` : "Tanlanmagan (SIM 1 ishlatiladi)"}</b>
+                          • Faol SIM kartalar: <b>{smsDiag?.activeSimCount ?? "?"}</b> · Asosiy SMS SIM: <b>{smsDiag && smsDiag.defaultSmsSubId >= 0 ? `#${smsDiag.defaultSmsSubId}` : "Avto (SIM 1/2)"}</b>
                         </div>
                         <div>
-                          • Xiaomi / Redmi / Poco / eski telefonlarda fonda SMS ketishi uchun: <b>Sozlamalar -&gt; Ruxsatlar -&gt; SMS yuborish (&quot;Doim ruxsat / Allow&quot;)</b> yoqilishi kerak; Dual-SIM da 1-SIM ni asosiy SMS qilib belgilang.
+                          • Android 13-16 / Samsung / Xiaomi da fonda SMS bloklansa: <b>Ilova ma&apos;lumotlari -&gt; yuqori o&apos;ngdagi 3 nuqta (⋮) -&gt; Cheklangan sozlamalarga ruxsat berish</b>ni yoqing yoki yuqoridan &quot;SMS ilovasini ochish&quot; rejimini tanlang.
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -691,12 +732,13 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                           size="sm"
                           className="h-8 text-xs shrink-0"
                           onClick={() => {
-                            const res = sendDeviceSms(testSmsPhone, "SavdoPro SMS sinov xabari", true);
+                            const autoSilent = settings.deviceSmsMode !== "composer";
+                            const res = sendDeviceSms(testSmsPhone, "SavdoPro SMS sinov xabari", autoSilent);
                             if (res.ok) {
                               toast.success(
                                 res.mode === "sms_app"
-                                  ? "SMS ilovasi ochildi (fonda ruxsat berilmagan)"
-                                  : "SIM-kartadan sinov SMS jo'natildi!"
+                                  ? "SMS ilovasi ochildi — Yuborish tugmasini bosing"
+                                  : "SIM-kartadan sinov SMS navbatga qo'yildi (javob kutilmoqda)..."
                               );
                             } else {
                               toast.error(res.error || "SMS yuborib bo'lmadi");
