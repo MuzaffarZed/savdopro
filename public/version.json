@@ -1,10 +1,10 @@
 {
-  "versionCode": 42,
-  "versionName": "2.7.4",
+  "versionCode": 43,
+  "versionName": "2.7.5",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.4 (APK #42) — Bot va SMS Barqarorligi (Doimiy Ishlash):\n- Telegram Bot polling tsikli hech qachon to'xtab qolmaydi: ilova/fon o'tishida jonli yurak urishi nazorati + eski/yangi APKlar bilan to'liq moslik\n- Mobil internetga mos 4s/6s tezkor long-poll (16s osilib qolmaydi) + Telefon qayta yoqilganda avto-ishga tushish (BootReceiver)\n- SMS holati endi barcha sahifalarda sinxronlanadi va SIM-karta yetkazilganda haqiqiy tasdiq toast chiqadi",
+  "releaseNotes": "SavdoPro v2.7.5 (APK #43) — Telefon Marka/Versiyaga Mos SMS + 1..100 Bot Buyurtmasi:\n- Alohida qurilma & Android versiya SMS drayverlari (DeviceSmsDispatcher): Samsung One UI (7-16), Xiaomi/Redmi HyperOS/MIUI, Oppo/Realme, Vivo, Huawei/Honor, Tecno/Infinix va eski Androidlar — faqat o'ziga mos kod ishga tushadi\n- Bot orqali buyurtma berishda endi 1, 2, 3, 4, 5 va 10, 20, 50, 100 tugmalari (shuningdek istalgan son yozish) qo'shildi\n- Buyurtma yuborilganda ham fonda, ham ochiq paytda to'g'ridan-to'g'ri APK kassaning 'Zakaz' bo'limiga tushadi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

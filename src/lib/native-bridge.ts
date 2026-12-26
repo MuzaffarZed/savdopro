@@ -24,6 +24,7 @@ export interface SavdoProNativeBridgeAPI {
   getTelegramLastUpdateId?: () => number;
   setTelegramLastUpdateId?: (updateId: number) => void;
   consumePendingTelegramUpdates?: () => string;
+  consumePendingTelegramOrders?: () => string;
   isTelegramBgPollingActive?: () => boolean;
   isBatteryOptimizationIgnored?: () => boolean;
   requestBatteryOptimizationExemption?: () => boolean;
@@ -158,6 +159,8 @@ export interface NativeSmsDiagnostics {
   manufacturer: string;
   model: string;
   sdkInt: number;
+  profileId?: string;
+  profileLabel?: string;
 }
 
 export function getNativeSmsDiagnostics(): NativeSmsDiagnostics | null {

@@ -686,6 +686,11 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                         </span>
                       </div>
                       <div className="text-[11px] text-muted-foreground leading-relaxed space-y-1">
+                        {smsDiag?.profileLabel && (
+                          <div>
+                            • Faol SMS drayveri: <b className="text-sky-300">{smsDiag.profileLabel}</b>
+                          </div>
+                        )}
                         <div>
                           • Faol SIM kartalar: <b>{smsDiag?.activeSimCount ?? "?"}</b> · Asosiy SMS SIM: <b>{smsDiag && smsDiag.defaultSmsSubId >= 0 ? `#${smsDiag.defaultSmsSubId}` : "Avto (SIM 1/2)"}</b>
                         </div>

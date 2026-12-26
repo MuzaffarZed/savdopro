@@ -838,7 +838,7 @@ export function notifyBossTelegramEvent(title: string, details: string[]): void 
 }
 
 async function sendTelegramOrderCatalog(botToken: string, chatId: number): Promise<void> {
-  const catalog = (await getPOSCatalog()).slice(0, 18);
+  const catalog = (await getPOSCatalog()).slice(0, 30);
   if (catalog.length === 0) {
     await sendTelegramDirectMessage(botToken, chatId, "Hozircha buyurtma uchun mahsulotlar ro'yxati bo'sh.", {
       replyMarkup: getCustomerBotKeyboard(),
@@ -1992,6 +1992,34 @@ export async function verifyTelegramBotToken(botToken: string): Promise<{
   }
 }
 
+export async function flushNativePendingTelegramOrders(): Promise<number> {
+  if (typeof window === "undefined") return 0;
+  const bridge = getNativeBridge();
+  if (!bridge?.consumePendingTelegramOrders) return 0;
+  let imported = 0;
+  try {
+    const raw = bridge.consumePendingTelegramOrders();
+    if (!raw || raw === "[]") return 0;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr) || arr.length === 0) return 0;
+    for (const item of arr) {
+      if (!item || !Array.isArray(item.items) || item.items.length === 0) continue;
+      const created = await createLocalTelegramOrder({
+        customer_id: String(item.customer_id || ""),
+        customer_name: String(item.customer_name || "Telegram Mijoz"),
+        customer_phone: item.customer_phone ? String(item.customer_phone) : null,
+        telegram_chat_id: Number(item.telegram_chat_id || 0),
+        items: item.items,
+      });
+      imported += 1;
+      window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: created }));
+    }
+  } catch (err) {
+    console.warn("flushNativePendingTelegramOrders error:", err);
+  }
+  return imported;
+}
+
 export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): Promise<{
   processed: number;
   boundCustomerIds: string[];
@@ -2057,6 +2085,9 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
   };
 
   try {
+    // Fon Android xizmati qabul qilgan buyurtmalarni ham darhol mahalliy kassaga yuklaymiz
+    await flushNativePendingTelegramOrders();
+
     // Fon Android xizmatidan JSga uzatilgan buyruqlar/linklarni xavfsiz buferga yig'amiz (409 bo'lsa ham yo'qolmaydi)
     try {
       const pendingRaw = getNativeBridge()?.consumePendingTelegramUpdates?.();
@@ -2191,12 +2222,18 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
             await sendTelegramDirectMessage(
               settings.botToken,
               cbChatId,
-              `📦 Tanlandi: ${prod.name}\n💰 Narx: ${fmtMoney(prod.sell_price)}\n\nNechta (${prod.unit || "dona"}) kerak? Pastdagi tugmani bosing yoki sonini yozib yuboring:`,
+              `📦 Tanlandi: ${prod.name}\n💰 Narx: ${fmtMoney(prod.sell_price)}\n\nNechta (${prod.unit || "dona"}) kerak? 1 dan 100 gacha tanlang yoki istalgan sonni yozib yuboring:`,
               {
                 replyMarkup: {
                   inline_keyboard: [
                     [
+                      { text: "1", callback_data: `ord_q:${shortId}:1` },
+                      { text: "2", callback_data: `ord_q:${shortId}:2` },
+                      { text: "3", callback_data: `ord_q:${shortId}:3` },
+                      { text: "4", callback_data: `ord_q:${shortId}:4` },
                       { text: "5", callback_data: `ord_q:${shortId}:5` },
+                    ],
+                    [
                       { text: "10", callback_data: `ord_q:${shortId}:10` },
                       { text: "20", callback_data: `ord_q:${shortId}:20` },
                       { text: "50", callback_data: `ord_q:${shortId}:50` },
@@ -2738,7 +2775,7 @@ export function startTelegramBotAutoPolling(intervalMs: number = 200): () => voi
       }, 600);
     };
     const unsubDbForNative = subscribeLocalDB((store) => {
-      if (!store || store === "sales" || store === "payments" || store === "customers") {
+      if (!store || store === "sales" || store === "payments" || store === "customers" || store === "products") {
         scheduleNativeCacheSync();
       }
     });
@@ -2796,12 +2833,22 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       string,
       {
         customerId: string;
+        customerName: string;
+        customerPhone: string;
         balanceMsg: string;
         salesMsg: string;
         paymentsMsg: string;
         historyMsg: string;
       }
     > = {};
+
+    const posCatalog = await getPOSCatalog().catch(() => []);
+    const catalogForBg = posCatalog.slice(0, 30).map((p) => ({
+      id: p.product_id,
+      name: p.name,
+      price: p.sell_price,
+      unit: p.unit || "dona",
+    }));
 
     if (linkedEntries.length > 0) {
       // Load IndexedDB tables ONCE instead of O(N * 12) scans per customer!
@@ -2844,6 +2891,8 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
           ]);
           customersByChatId[chatKey] = {
             customerId: l.customerId,
+            customerName: cust.name || "Mijoz",
+            customerPhone: cust.phone || "",
             balanceMsg: balanceMsg || "Balans ma'lumotlari topilmadi.",
             salesMsg: salesMsg || "Xaridlar tarixi topilmadi.",
             paymentsMsg: paymentsMsg || "To'lovlar tarixi topilmadi.",
@@ -2867,6 +2916,7 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       telegramCustomerOrdering: getFeatureFlags().telegramCustomerOrdering,
       bossChatIds: settings.bossChatIds || "",
       bossSummaryText,
+      catalog: catalogForBg,
       customersByChatId,
     });
 

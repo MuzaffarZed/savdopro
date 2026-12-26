@@ -139,6 +139,7 @@ import {
 } from "@/lib/nasiya-notify";
 import {
   enqueueAndSendTelegramMessage,
+  flushNativePendingTelegramOrders,
   formatSaleReceiptMessage,
   getCustomerTelegramLink,
   loadTelegramSettings,
@@ -368,9 +369,16 @@ function POSPage() {
   });
 
   useEffect(() => {
+    const syncOrders = () => {
+      void flushNativePendingTelegramOrders().then((n) => {
+        if (n > 0) void qc.invalidateQueries({ queryKey: ["telegram-orders"] });
+      });
+    };
+    syncOrders();
     const onNewOrder = (ev: Event) => {
       const ord = (ev as CustomEvent<LocalTelegramOrder>).detail;
       void qc.invalidateQueries({ queryKey: ["telegram-orders"] });
+      playPosSound("alert");
       if (ord?.customer_name) {
         toast.info(`Yangi Telegram buyurtma: ${ord.customer_name}`, {
           action: {
@@ -381,7 +389,11 @@ function POSPage() {
       }
     };
     window.addEventListener("savdopro:telegram-order", onNewOrder);
-    return () => window.removeEventListener("savdopro:telegram-order", onNewOrder);
+    window.addEventListener("focus", syncOrders);
+    return () => {
+      window.removeEventListener("savdopro:telegram-order", onNewOrder);
+      window.removeEventListener("focus", syncOrders);
+    };
   }, [qc]);
 
   const startVoiceSearch = () => {
