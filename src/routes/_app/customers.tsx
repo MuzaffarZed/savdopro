@@ -2,7 +2,6 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef, useDeferredValue, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  createLocalCustomer,
   deleteLocalCustomer,
   deleteLocalDebtPayment,
   listLocalCustomers,
@@ -13,31 +12,7 @@ import {
   updateLocalCustomer,
   updateLocalDebtPayment,
 } from "@/lib/local-db";
-
-async function compressImageToDataUrl(file: File, maxSize = 480): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Faylni o'qib bo'lmadi"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Rasm formati noto'g'ri"));
-      img.onload = () => {
-        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return reject(new Error("Canvas ishlamadi"));
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/jpeg", 0.78));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
+import { NewCustomerDialog, compressImageToDataUrl } from "@/components/customers/NewCustomerDialog";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -151,17 +126,6 @@ function CustomersPage() {
   const { profile, isSuperAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [address, setAddress] = useState("");
-  const [createLat, setCreateLat] = useState<number | null>(null);
-  const [createLng, setCreateLng] = useState<number | null>(null);
-  const [createImageUrl, setCreateImageUrl] = useState<string | null>(null);
-  const [createUploading, setCreateUploading] = useState(false);
-  const createFileRef = useRef<HTMLInputElement>(null);
-  const createCameraRef = useRef<HTMLInputElement>(null);
-  const [openingBalance, setOpeningBalance] = useState("");
-  const [creditLimit, setCreditLimit] = useState("");
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [visibleLimit, setVisibleLimit] = useState(50);
@@ -261,39 +225,6 @@ function CustomersPage() {
     queryFn: listLocalCustomers,
   });
 
-  const create = useMutation({
-    mutationFn: async () => {
-      const opening = Number(openingBalance);
-      const balance = Number.isFinite(opening) && opening !== 0 ? opening : 0;
-      const limit = Number(creditLimit);
-      const credit_limit = Number.isFinite(limit) && limit > 0 ? limit : 0;
-      await createLocalCustomer({
-        name: name.trim(),
-        phone: phone.trim() || null,
-        address: address.trim() || null,
-        latitude: createLat,
-        longitude: createLng,
-        image_url: createImageUrl,
-        opening_balance: balance,
-        credit_limit,
-      });
-    },
-    onSuccess: () => {
-      toast.success("Mijoz qo'shildi");
-      setOpen(false);
-      setName("");
-      setPhone("");
-      setAddress("");
-      setCreateLat(null);
-      setCreateLng(null);
-      setCreateImageUrl(null);
-      setOpeningBalance("");
-      setCreditLimit("");
-      qc.invalidateQueries({ queryKey: ["customers"] });
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
-
   const updateCustomer = useMutation({
     mutationFn: async () => {
       if (!editCustomer) return;
@@ -362,19 +293,6 @@ function CustomersPage() {
       toast.error("Rasm yuklanmadi", { description: (e as Error).message });
     } finally {
       setUploading(false);
-    }
-  }
-
-  async function uploadImageForCreate(file: File) {
-    setCreateUploading(true);
-    try {
-      const dataUrl = await compressImageToDataUrl(file);
-      setCreateImageUrl(dataUrl);
-      toast.success("Rasm lokal saqlandi");
-    } catch (e) {
-      toast.error("Rasm yuklanmadi", { description: (e as Error).message });
-    } finally {
-      setCreateUploading(false);
     }
   }
 
@@ -790,162 +708,11 @@ function CustomersPage() {
               <Bell className="h-4 w-4 text-primary" />
               <span className="hidden sm:inline">Nasiya xabarlari</span>
             </Button>
-            <Dialog open={open} onOpenChange={setOpen}>
-              <DialogTrigger asChild>
-                <Button>
-                  <Plus className="h-4 w-4 mr-1.5" />
-                  Yangi mijoz
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="max-w-md max-h-[calc(100dvh-1rem)] overflow-hidden p-0 gap-0">
-                <DialogHeader className="px-4 pt-4 pb-3 border-b">
-                  <DialogTitle>Yangi mijoz</DialogTitle>
-                  <DialogDescription className="sr-only">
-                    Mijoz ma'lumotlari, rasm va lokatsiya kiritish oynasi
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="max-h-[calc(100dvh-9rem)] overflow-y-auto px-4 py-3 space-y-3">
-                  <div className="space-y-1.5">
-                    <Label>Ism *</Label>
-                    <Input value={name} onChange={(e) => setName(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Telefon</Label>
-                    <Input
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+998..."
-                    />
-                    <p className="text-[11px] text-muted-foreground">
-                      Telegram bot va elektron cheklar aynan shu raqam orqali mijoz lichkasiga avtomatik yuboriladi.
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Manzil</Label>
-                    <Input
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Ko'cha, uy..."
-                    />
-                  </div>
-                  {features.customersMapRoute && (
-                    <div className="space-y-1.5">
-                      <Label>Lokatsiya (xaritadan tanlang)</Label>
-                      <Suspense fallback={<MapFallback />}>
-                        <LocationPicker
-                          value={
-                            createLat != null && createLng != null
-                              ? { lat: createLat, lng: createLng }
-                              : null
-                          }
-                          onChange={(p) => {
-                            setCreateLat(p?.lat ?? null);
-                            setCreateLng(p?.lng ?? null);
-                          }}
-                        />
-                      </Suspense>
-                    </div>
-                  )}
-                  {features.customersShopPhotos && (
-                  <div className="space-y-1.5">
-                    <Label>Rasm</Label>
-                    {createImageUrl && (
-                      <img
-                        src={createImageUrl}
-                        alt=""
-                        onClick={() => setPreviewImage(createImageUrl)}
-                        className="h-32 w-full object-cover rounded-md border cursor-zoom-in"
-                      />
-                    )}
-                    <input
-                      ref={createFileRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.currentTarget.value = "";
-                        if (f) void uploadImageForCreate(f);
-                      }}
-                    />
-                    <input
-                      ref={createCameraRef}
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.currentTarget.value = "";
-                        if (f) void uploadImageForCreate(f);
-                      }}
-                    />
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => createFileRef.current?.click()}
-                        disabled={createUploading}
-                      >
-                        <Upload className="h-4 w-4 mr-1.5" />{" "}
-                        {createUploading ? "Yuklanmoqda..." : "Rasm yuklash"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => createCameraRef.current?.click()}
-                        disabled={createUploading}
-                      >
-                        <Camera className="h-4 w-4 mr-1.5" /> Rasmga olish
-                      </Button>
-                      {createImageUrl && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setCreateImageUrl(null)}
-                        >
-                          O'chirish
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  )}
-                  <div className="space-y-1.5">
-                    <Label>Boshlang'ich qoldiq</Label>
-                    <Input
-                      type="number"
-                      value={openingBalance}
-                      onChange={(e) => setOpeningBalance(e.target.value)}
-                      placeholder="0"
-                    />
-                    <p className="text-[11px] text-muted-foreground">
-                      Musbat son — mijoz qarzdor, manfiy — bizdan oldindan to'lagan. Bo'sh qoldiring
-                      agar 0.
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Qarz limiti</Label>
-                    <Input
-                      type="number"
-                      value={creditLimit}
-                      onChange={(e) => setCreditLimit(e.target.value)}
-                      placeholder="0 = limitsiz"
-                    />
-                    <p className="text-[11px] text-muted-foreground">
-                      Mijoz qarzi shu summadan oshsa, sotuv taqiqlanadi. 0 = limit yo'q.
-                    </p>
-                  </div>
-                </div>
-                <DialogFooter className="px-4 py-3 border-t">
-                  <Button onClick={() => create.mutate()} disabled={!name.trim() || create.isPending}>
-                    Saqlash
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+            <Button onClick={() => setOpen(true)}>
+              <Plus className="h-4 w-4 mr-1.5" />
+              Yangi mijoz
+            </Button>
+            <NewCustomerDialog open={open} onOpenChange={setOpen} />
           </div>
         }
       />

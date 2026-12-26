@@ -1,10 +1,10 @@
 {
-  "versionCode": 43,
-  "versionName": "2.7.5",
+  "versionCode": 44,
+  "versionName": "2.7.6",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.5 (APK #43) — Telefon Marka/Versiyaga Mos SMS + 1..100 Bot Buyurtmasi:\n- Alohida qurilma & Android versiya SMS drayverlari (DeviceSmsDispatcher): Samsung One UI (7-16), Xiaomi/Redmi HyperOS/MIUI, Oppo/Realme, Vivo, Huawei/Honor, Tecno/Infinix va eski Androidlar — faqat o'ziga mos kod ishga tushadi\n- Bot orqali buyurtma berishda endi 1, 2, 3, 4, 5 va 10, 20, 50, 100 tugmalari (shuningdek istalgan son yozish) qo'shildi\n- Buyurtma yuborilganda ham fonda, ham ochiq paytda to'g'ridan-to'g'ri APK kassaning 'Zakaz' bo'limiga tushadi",
+  "releaseNotes": "SavdoPro v2.7.6 (APK #44) — OTA Qora Ekran Tuzatilishi + To'liq POS Mijoz + Xarita:\n- Tez yangilanishdan keyin 'Darhol yangilash' bosilganda APK qorayib qolishi to'liq bartaraf etildi (toza Activity/WebView qayta yuklanishi + onRenderProcessGone himoyasi)\n- POS savdo oynasidan mijoz yaratishda ham to'liq forma: Ism, Telefon, Manzil, GPS lokatsiya xaritasi, do'kon rasmi (yuklash/kamera), boshlang'ich qoldiq va qarz limiti\n- Xaritadagi 'API KEY REQUIRED' muammosi tuzatildi: OpenStreetMap + Esri xarita / sun'iy yo'ldosh qatlamlari qo'shildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

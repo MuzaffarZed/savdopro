@@ -85,6 +85,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { NasiyaSettingsDialog } from "@/components/nasiya/NasiyaSettingsDialog";
 import { DailyEggPriceDialog } from "@/components/pos/DailyEggPriceDialog";
 import { ProductOrderDialog } from "@/components/pos/ProductOrderDialog";
+import { NewCustomerDialog } from "@/components/customers/NewCustomerDialog";
 import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
 import {
   fmtMoney,
@@ -114,7 +115,6 @@ import {
   updateLocalProduct,
   deleteLocalProduct,
   compareProductsOrder,
-  createLocalCustomer,
   getSyncNetworkConfig,
   saveSyncNetworkConfig,
   listLocalTelegramOrders,
@@ -1978,7 +1978,7 @@ function POSPage() {
         </Suspense>
       )}
 
-      <QuickAddCustomerDialog
+      <NewCustomerDialog
         open={addCustomerOpen}
         onOpenChange={setAddCustomerOpen}
         onCreated={async (cust) => {
@@ -3203,80 +3203,6 @@ function QuickEditProductDialog({
                 {saving ? "Saqlanmoqda..." : "Saqlash"}
               </Button>
             </div>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function QuickAddCustomerDialog({
-  open,
-  onOpenChange,
-  onCreated,
-}: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  onCreated: (c: LocalCustomer) => Promise<void>;
-}) {
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [openingBalance, setOpeningBalance] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      toast.error("Mijoz ismini kiriting");
-      return;
-    }
-    setSaving(true);
-    try {
-      const created = await createLocalCustomer({
-        name: name.trim(),
-        phone: phone.trim() || null,
-        opening_balance: safeNumber(openingBalance, 0),
-      });
-      await onCreated(created);
-      setName("");
-      setPhone("");
-      setOpeningBalance("");
-      toast.success(`"${created.name}" mijoz qo'shildi`);
-      onOpenChange(false);
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
-        <DialogHeader>
-          <DialogTitle>Tezkor yangi mijoz</DialogTitle>
-          <DialogDescription>Oflayn bazaga darhol saqlanadi</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div>
-            <Label className="text-xs">Mijoz ismi *</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ali Valiyev" required autoFocus />
-          </div>
-          <div>
-            <Label className="text-xs">Telefon</Label>
-            <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+998 90 ..." />
-          </div>
-          <div>
-            <Label className="text-xs">Boshlang'ich qarzi (ixtiyoriy)</Label>
-            <Input type="number" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} placeholder="0" />
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              Bekor
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? "Saqlanmoqda..." : "Qo'shish"}
-            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

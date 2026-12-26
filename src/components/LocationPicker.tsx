@@ -78,6 +78,7 @@ export function LocationPicker({
   const [mapCenter, setMapCenter] = useState<Pos | null>(null);
   const [focusPos, setFocusPos] = useState<Pos | null>(null);
   const [coordInput, setCoordInput] = useState("");
+  const [tileMode, setTileMode] = useState<"esri" | "osm" | "sat">("esri");
   const markerRef = useRef<L.Marker | null>(null);
   const center = useMemo<Pos>(() => value ?? { lat: 41.3111, lng: 69.2797 }, [value]);
   const handleCenterChange = useCallback((p: Pos) => setMapCenter(p), []);
@@ -221,8 +222,19 @@ export function LocationPicker({
           scrollWheelZoom={false}
         >
           <TileLayer
-            attribution="&copy; OpenStreetMap &copy; CARTO"
-            url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+            key={tileMode}
+            attribution={
+              tileMode === "osm"
+                ? "&copy; OpenStreetMap"
+                : "&copy; Esri World Map"
+            }
+            url={
+              tileMode === "osm"
+                ? "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+                : tileMode === "esri"
+                  ? "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}"
+                  : "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+            }
           />
           <ClickHandler
             onPick={(p) => {
@@ -269,6 +281,28 @@ export function LocationPicker({
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-[400] -translate-x-1/2 -translate-y-full text-primary drop-shadow">
           <MapPin className="h-8 w-8 fill-background" />
         </div>
+        <div className="absolute top-2.5 right-2.5 z-[401] flex rounded-lg border border-border/70 bg-background/90 p-0.5 shadow backdrop-blur text-[10px]">
+          {(
+            [
+              ["esri", "Xarita"],
+              ["osm", "OSM"],
+              ["sat", "Yo'ldosh"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTileMode(id)}
+              className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                tileMode === id
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <Button
           type="button"
           size="sm"
@@ -300,7 +334,7 @@ export function LocationPicker({
       <div className="flex gap-1.5">
         <Input
           className="h-8 text-xs font-mono"
-          placeholder="Yoki koordinata / Google Maps havola kiriting (41.3111, 69.2797)"
+          placeholder="Koordinata yoki Google Maps havolasi"
           value={coordInput}
           onChange={(e) => setCoordInput(e.target.value)}
         />
