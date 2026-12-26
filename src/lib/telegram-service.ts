@@ -2074,8 +2074,8 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
 
     const lastUpdateId = getLastUpdateId();
     const offset = lastUpdateId > 0 ? lastUpdateId + 1 : 0;
-    const tgTimeout = useLongPoll ? 12 : 1;
-    const fetchTimeoutMs = useLongPoll ? 16000 : 7500;
+    const tgTimeout = useLongPoll ? 4 : 1;
+    const fetchTimeoutMs = useLongPoll ? 7500 : 6000;
     const url = `https://api.telegram.org/bot${settings.botToken.trim()}/getUpdates?offset=${offset}&limit=20&timeout=${tgTimeout}`;
     updateTelegramPollHealth({ lastPollAt: new Date().toISOString() });
 
@@ -2651,17 +2651,18 @@ export function startTelegramBotAutoPolling(intervalMs: number = 200): () => voi
       const isVisible =
         typeof document === "undefined" || document.visibilityState === "visible";
 
-      // Android APK ichida ekran yopilganda/boshqa ilovaga o'tilganda JavaScript poll qilmaydi —
-      // TelegramBotForegroundService 100% fon javobini boshqaradi (HTTP 409 to'qnashuvi bo'lmaydi!)
-      if (!isVisible && isAndroidNativeApp()) {
-        return;
-      }
+      const bridge = getNativeBridge();
+      const nativeBgActive = Boolean(
+        !isVisible &&
+          isAndroidNativeApp() &&
+          bridge?.isTelegramBgPollingActive?.()
+      );
 
       const settings = loadTelegramSettings();
       const hasToken = Boolean(settings.botToken);
       const isCloud = Boolean(settings.cloudWebhookEnabled);
 
-      if (hasToken) {
+      if (hasToken && !nativeBgActive) {
         try {
           await pollTelegramBotUpdates({ longPoll: isVisible && !isCloud });
         } catch {}
@@ -2689,23 +2690,21 @@ export function startTelegramBotAutoPolling(intervalMs: number = 200): () => voi
 
         const stillVisible =
           typeof document === "undefined" || document.visibilityState === "visible";
-        if (!stillVisible && isAndroidNativeApp()) {
-          return;
-        }
         const nextDelay = isCloud
           ? 8000
-          : consecutivePollErrors > 0
-            ? Math.min(6000, 1200 * consecutivePollErrors)
-            : stillVisible
-              ? Math.max(120, delayNext)
-              : 2500;
+          : !stillVisible && isAndroidNativeApp() && bridge?.isTelegramBgPollingActive?.()
+            ? 4500
+            : consecutivePollErrors > 0
+              ? Math.min(5000, 1000 * consecutivePollErrors)
+              : stillVisible
+                ? Math.max(250, delayNext)
+                : 4000;
         timer = setTimeout(() => void runLoop(intervalMs), nextDelay);
       }
     };
 
     const triggerImmediate = () => {
       if (stopped) return;
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       if (timer) clearTimeout(timer);
       void runLoop(intervalMs);
     };
@@ -2713,8 +2712,7 @@ export function startTelegramBotAutoPolling(intervalMs: number = 200): () => voi
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         triggerImmediate();
-      } else if (isAndroidNativeApp()) {
-        if (timer) clearTimeout(timer);
+      } else if (isAndroidNativeApp() && getNativeBridge()?.isTelegramBgPollingActive) {
         abortActiveTelegramPoll();
       }
     };

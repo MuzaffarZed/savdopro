@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, useRef, useDeferredValue } from "react";
+import { useState, useRef, useDeferredValue, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createLocalCustomer,
@@ -169,6 +169,12 @@ function CustomersPage() {
   const [promiseDateInput, setPromiseDateInput] = useState("");
   const [balanceFilter, setBalanceFilter] = useState<"all" | "debtors" | "credit" | "settled">("all");
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
+
+  useEffect(() => {
+    const syncSms = () => setAutoSmsEnabled(loadNasiyaSettings().smsEnabled);
+    window.addEventListener("savdopro:nasiya-settings-changed", syncSms);
+    return () => window.removeEventListener("savdopro:nasiya-settings-changed", syncSms);
+  }, []);
 
   const toggleAutoSms = () => {
     const next = !autoSmsEnabled;

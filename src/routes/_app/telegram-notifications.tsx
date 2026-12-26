@@ -1,5 +1,5 @@
 import { createFileRoute, Navigate } from "@tanstack/react-router";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { listLocalCustomers } from "@/lib/local-db";
 import { useAuth } from "@/lib/auth-context";
@@ -110,6 +110,14 @@ function TelegramNotificationsPage() {
   const [batteryExempt, setBatteryExempt] = useState<boolean>(() =>
     Boolean(getNativeBridge()?.isBatteryOptimizationIgnored?.())
   );
+  const [pollHealth, setPollHealth] = useState(() => getTelegramPollHealth());
+
+  useEffect(() => {
+    const iv = setInterval(() => {
+      setPollHealth(getTelegramPollHealth());
+    }, 3000);
+    return () => clearInterval(iv);
+  }, []);
 
   const handleToggleCloudWebhook = async () => {
     setCloudBusy(true);
@@ -382,7 +390,7 @@ function TelegramNotificationsPage() {
       />
 
       {settings.botToken && (() => {
-        const health = getTelegramPollHealth();
+        const health = pollHealth;
         return (
           <div className="rounded-xl border border-sky-500/20 bg-sky-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="space-y-0.5 min-w-0">

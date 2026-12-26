@@ -142,6 +142,7 @@ export function saveNasiyaSettings(settings: Partial<NasiyaNotificationSettings>
   const updated = { ...current, ...settings };
   if (typeof window !== "undefined") {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
+    window.dispatchEvent(new CustomEvent("savdopro:nasiya-settings-changed", { detail: updated }));
   }
   return updated;
 }

@@ -24,6 +24,7 @@ export interface SavdoProNativeBridgeAPI {
   getTelegramLastUpdateId?: () => number;
   setTelegramLastUpdateId?: (updateId: number) => void;
   consumePendingTelegramUpdates?: () => string;
+  isTelegramBgPollingActive?: () => boolean;
   isBatteryOptimizationIgnored?: () => boolean;
   requestBatteryOptimizationExemption?: () => boolean;
   completeOriginMigration?: (bundleJson: string) => boolean;

@@ -1,10 +1,10 @@
 {
-  "versionCode": 41,
-  "versionName": "2.7.3",
+  "versionCode": 42,
+  "versionName": "2.7.4",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.3 (APK #41) — Tezkor va Uzilishsiz Telegram Bot:\n- Telegram Long-Polling (timeout=12/20) — tugmalarga 3-12 soniya emas, <1 soniyada darhol javob beradi\n- Fon xizmatidagi navbat bloklanishi tuzatildi: bir mijoz link/buyurtma bosganda boshqalar to'xtab qolmaydi\n- Ilova va Telegram orasida almashganda HTTP 409/AbortError 'aloqa yo'q' xatolari yo'qoldi\n- Fonda ham /boshliq hisoboti va 🛒 Buyurtma berish tugmasi saqlanadi",
+  "releaseNotes": "SavdoPro v2.7.4 (APK #42) — Bot va SMS Barqarorligi (Doimiy Ishlash):\n- Telegram Bot polling tsikli hech qachon to'xtab qolmaydi: ilova/fon o'tishida jonli yurak urishi nazorati + eski/yangi APKlar bilan to'liq moslik\n- Mobil internetga mos 4s/6s tezkor long-poll (16s osilib qolmaydi) + Telefon qayta yoqilganda avto-ishga tushish (BootReceiver)\n- SMS holati endi barcha sahifalarda sinxronlanadi va SIM-karta yetkazilganda haqiqiy tasdiq toast chiqadi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

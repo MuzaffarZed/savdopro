@@ -287,6 +287,12 @@ function POSPage() {
   };
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
 
+  useEffect(() => {
+    const syncSms = () => setAutoSmsEnabled(loadNasiyaSettings().smsEnabled);
+    window.addEventListener("savdopro:nasiya-settings-changed", syncSms);
+    return () => window.removeEventListener("savdopro:nasiya-settings-changed", syncSms);
+  }, []);
+
   const toggleAutoSms = () => {
     const next = !autoSmsEnabled;
     if (next && isAndroidNativeApp() && !hasNativeSmsPermission()) {
