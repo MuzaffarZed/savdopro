@@ -28,7 +28,10 @@ import { toast } from "sonner";
 import {
   listLocalBatches,
   listLocalCustomers,
+  listLocalExpenses,
+  listLocalPayments,
   listLocalPurchases,
+  listLocalReturns,
   listLocalSales,
 } from "@/lib/local-db";
 import { DailyReport } from "@/components/reports/DailyReport";
@@ -178,25 +181,52 @@ function ReportsPage() {
     [sales]
   );
 
+  const { data: periodPayments = [] } = useQuery({
+    queryKey: ["report-payments", from, to],
+    queryFn: () => listLocalPayments({ fromTs: fromMs, toTs: toMs }),
+  });
+
+  const { data: periodExpenses = [] } = useQuery({
+    queryKey: ["report-expenses", from, to],
+    queryFn: () => listLocalExpenses({ fromTs: fromMs, toTs: toMs }),
+  });
+
+  const { data: periodReturns = [] } = useQuery({
+    queryKey: ["report-returns", from, to],
+    queryFn: () => listLocalReturns({ fromTs: fromMs, toTs: toMs }),
+  });
+
   // ---- Aggregations
   const totals = useMemo(() => {
     const s = sales ?? [];
+    const companyExp = periodExpenses
+      .filter((e) => e.scope === "company")
+      .reduce((a, e) => a + Number(e.amount || 0), 0);
+    const personalExp = periodExpenses
+      .filter((e) => e.scope === "personal")
+      .reduce((a, e) => a + Number(e.amount || 0), 0);
+    const cashRefunds = periodReturns
+      .filter((r) => r.refund_method === "cash_refund")
+      .reduce((a, r) => a + Number(r.total_return || 0), 0);
+    const totalReturns = periodReturns.reduce((a, r) => a + Number(r.total_return || 0), 0);
+
+    const cashIn = periodPayments
+      .filter((p) => p.method !== "click")
+      .reduce((a, p) => a + Number(p.amount || 0), 0);
+    const clickIn = periodPayments
+      .filter((p) => p.method === "click")
+      .reduce((a, p) => a + Number(p.amount || 0), 0);
+
     return {
       count: s.length,
-      revenue: s.reduce((a, x) => a + Number(x.total_sale), 0),
+      revenue: s.reduce((a, x) => a + Number(x.total_sale), 0) - totalReturns,
       cost: s.reduce((a, x) => a + Number(x.total_cost), 0),
-      profit: s.reduce((a, x) => a + Number(x.profit), 0),
-      cash: s.reduce((a, x) => {
-        if (typeof x.cash_paid === "number") return a + x.cash_paid;
-        return x.payment_method === "cash" ? a + Number(x.amount_paid) : a;
-      }, 0),
-      click: s.reduce((a, x) => {
-        if (typeof x.click_paid === "number") return a + x.click_paid;
-        return x.payment_method === "click" ? a + Number(x.amount_paid) : a;
-      }, 0),
+      profit: s.reduce((a, x) => a + Number(x.profit), 0) - companyExp,
+      cash: cashIn - companyExp - personalExp - cashRefunds,
+      click: clickIn,
       debt: s.reduce((a, x) => a + Number(x.remaining_debt), 0),
     };
-  }, [sales]);
+  }, [sales, periodPayments, periodExpenses, periodReturns]);
 
   const prevTotals = useMemo(() => {
     const s = prevSales ?? [];
@@ -604,8 +634,32 @@ function ReportsPage() {
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5"><Label className="text-xs">Boshlanish</Label><Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="h-11" /></div>
-                  <div className="space-y-1.5"><Label className="text-xs">Tugash</Label><Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="h-11" /></div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Boshlanish</Label>
+                    <Input
+                      type="date"
+                      value={from}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFrom(val);
+                        if (val && to && val > to) setTo(val);
+                      }}
+                      className="h-11"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Tugash</Label>
+                    <Input
+                      type="date"
+                      value={to}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTo(val);
+                        if (val && from && val < from) setFrom(val);
+                      }}
+                      className="h-11"
+                    />
+                  </div>
                 </div>
                 <Button className="w-full" size="lg" onClick={() => setFilterOpen(false)}>Qo'llash</Button>
               </div>
@@ -876,7 +930,14 @@ function ReportsPage() {
                       {d.name.slice(0, 2)}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="font-medium text-sm truncate">{d.name}</div>
+                      <div className="font-medium text-sm truncate flex items-center gap-1.5">
+                        <span className="truncate">{d.name}</span>
+                        {d.debt_promise_date && (
+                          <span className="shrink-0 rounded-full border border-rose-500/35 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-mono text-rose-600 dark:text-rose-400">
+                            {d.debt_promise_date}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-muted-foreground truncate">{d.phone ?? "—"}</div>
                     </div>
                     <div className="max-w-[128px] truncate text-right font-mono font-semibold text-warning text-xs sm:text-sm shrink-0">{fmtMoney(d.balance)}</div>

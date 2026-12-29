@@ -88,13 +88,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
   });
 
   const { data: expenses = [] } = useQuery({
-    queryKey: ["daily-report-expenses", date],
-    queryFn: () => listLocalExpenses({ fromTs: fromMs, toTs: toMs }),
+    queryKey: ["daily-report-expenses", date, branchId],
+    queryFn: () => listLocalExpenses({ fromTs: fromMs, toTs: toMs, branchId }),
   });
 
   const { data: returns = [] } = useQuery({
-    queryKey: ["daily-report-returns", date],
-    queryFn: () => listLocalReturns({ fromTs: fromMs, toTs: toMs }),
+    queryKey: ["daily-report-returns", date, branchId],
+    queryFn: () => listLocalReturns({ fromTs: fromMs, toTs: toMs, branchId }),
   });
 
   const workerDisplayName = useMemo(() => {
@@ -227,6 +227,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
     click: number;
     qarz: number;
     eskiQarzTolovi: number;
+    debtReturns: number;
     customerBalance: number;
     firstSaleAt: number;
   };
@@ -247,6 +248,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
           click: 0,
           qarz: 0,
           eskiQarzTolovi: 0,
+          debtReturns: 0,
           customerBalance: cust?.balance ?? 0,
           firstSaleAt: Number.POSITIVE_INFINITY,
         };
@@ -291,6 +293,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       else if (p.method === "click") r.click += amt;
     }
 
+    for (const ret of returns) {
+      if (ret.refund_method === "debt_reduce" && ret.customer_id) {
+        const r = getOrInit(ret.customer_id, ret.customer_name);
+        r.debtReturns += Number(ret.total_return || 0);
+      }
+    }
+
     return Array.from(byCust.values())
       .map((r) => {
         const paidToday = r.naqd + r.click;
@@ -298,8 +307,12 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
         r.eskiQarzTolovi = Math.max(0, paidToday - r.summa);
         return r;
       })
-      .sort((a, b) => a.firstSaleAt - b.firstSaleAt);
-  }, [sales, allPayments, customerMap]);
+      .sort((a, b) =>
+        a.firstSaleAt === b.firstSaleAt
+          ? a.customerName.localeCompare(b.customerName)
+          : a.firstSaleAt - b.firstSaleAt
+      );
+  }, [sales, allPayments, returns, customerMap]);
 
   const totals = useMemo(() => {
     const t = {
@@ -308,6 +321,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       click: 0,
       qarz: 0,
       eskiQarzTolovi: 0,
+      debtReturns: 0,
       customerBalance: 0,
       productQty: new Map<string, number>(),
     };
@@ -317,12 +331,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       t.click += r.click;
       t.qarz += r.qarz;
       t.eskiQarzTolovi += r.eskiQarzTolovi;
+      t.debtReturns += r.debtReturns;
       t.customerBalance += r.customerBalance;
       r.productQty.forEach((qty, name) => {
         t.productQty.set(name, roundQty((t.productQty.get(name) ?? 0) + qty));
       });
     }
-    return { ...t, eskiQarz: t.customerBalance - t.qarz + t.eskiQarzTolovi };
+    return { ...t, eskiQarz: t.customerBalance - t.qarz + t.eskiQarzTolovi + t.debtReturns };
   }, [rows]);
 
   const branchLabel =
@@ -368,7 +383,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       base.naqd = r.naqd;
       base.click = r.click;
       base.qarz = r.qarz;
-      base.eski_qarz = r.customerBalance - r.qarz + r.eskiQarzTolovi;
+      base.eski_qarz = r.customerBalance - r.qarz + r.eskiQarzTolovi + r.debtReturns;
       base.eski_qarz_tolovi = r.eskiQarzTolovi;
       base.hozirgi_qarz = r.customerBalance;
       return base;
@@ -441,7 +456,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
             if (idx === 1) return `<td class="left">JAMI</td>`;
             if (!(c.money || c.number) || c.noTotal) return `<td></td>`;
             const sum = exportRows.reduce((acc, r) => acc + (Number(r[c.key]) || 0), 0);
-            const valStr = c.money ? fmtPlain(sum) : sum ? String(Math.round(sum * 100) / 100) : "";
+            const valStr = c.money ? fmtPlain(sum) : sum ? String(roundQty(sum)) : "";
             return `<td class="right">${escapeHtml(valStr)}</td>`;
           })
           .join("");
@@ -758,19 +773,19 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
             <span className="font-mono">
               Naqd: <b>{fmtMoney(totals.naqd)}</b>
             </span>
-            <span className="font-mono text-amber-400">
+            <span className="font-mono text-amber-600 dark:text-amber-400">
               Ishxona rasxodi: <b>-{fmtMoney(cashSettlement.companyExp)}</b>
             </span>
-            <span className="font-mono text-sky-400">
+            <span className="font-mono text-sky-600 dark:text-sky-400">
               O'zim uchun: <b>-{fmtMoney(cashSettlement.personalExp)}</b>
             </span>
             {cashSettlement.cashRefunds > 0 && (
-              <span className="font-mono text-rose-400">
+              <span className="font-mono text-rose-600 dark:text-rose-400">
                 Naqd vozvrat: <b>-{fmtMoney(cashSettlement.cashRefunds)}</b>
               </span>
             )}
           </div>
-          <div className="font-mono font-bold text-sm text-emerald-400">
+          <div className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400">
             Tayyor pul:{" "}
             {fmtMoney(
               totals.naqd -
@@ -814,7 +829,7 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
               </thead>
               <tbody>
                 {rows.map((r, i) => {
-                  const eskiQarz = r.customerBalance - r.qarz + r.eskiQarzTolovi;
+                  const eskiQarz = r.customerBalance - r.qarz + r.eskiQarzTolovi + r.debtReturns;
                   return (
                   <tr key={r.customerId} className="hover:bg-muted/30">
                     <td className="px-1.5 py-1.5 text-center font-mono text-muted-foreground sticky left-0 bg-card">{i + 1}</td>

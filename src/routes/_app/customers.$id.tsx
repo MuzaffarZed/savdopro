@@ -31,6 +31,7 @@ import {
   deleteLocalDebtPayment,
   getLocalCustomer,
   listLocalPayments,
+  listLocalReturns,
   listLocalSales,
   processLocalDebtPayment,
   rollbackOrDeleteLocalSale,
@@ -113,6 +114,11 @@ function CustomerDetail() {
   const { data: payments } = useQuery({
     queryKey: ["customer-payments-all", id],
     queryFn: () => listLocalPayments({ customerId: id }),
+  });
+
+  const { data: returns = [] } = useQuery({
+    queryKey: ["customer-returns", id],
+    queryFn: () => listLocalReturns({ customerId: id }),
   });
 
   const updatePay = useMutation({
@@ -226,6 +232,9 @@ function CustomerDetail() {
     (payments ?? []).filter((p) => !p.sale_id).forEach((p) => {
       events.push({ date: p.created_at, type: "payment", description: `Qarz to'lov (${p.method})${p.note ? " — " + p.note : ""}`, debit: 0, credit: Number(p.amount) });
     });
+    returns.filter((r) => r.refund_method === "debt_reduce").forEach((r) => {
+      events.push({ date: r.created_at, type: "payment", description: `Vozvrat (${r.items.length} xil)${r.note ? " — " + r.note : ""}`, debit: 0, credit: Number(r.total_return) });
+    });
     events.sort((a, b) => a.date.localeCompare(b.date));
     let bal = 0;
     const rows: AktRow[] = events.map((e) => {
@@ -253,9 +262,15 @@ function CustomerDetail() {
   const bal = Number(customer.balance);
   const completedSales = (sales ?? []).filter((s) => s.status === "completed");
   const totalPurchased = completedSales.reduce((sum, s) => sum + Number(s.total_sale ?? 0), 0);
-  const totalPaid = (payments ?? []).reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  const debtOnlyPaid = (payments ?? []).filter((p) => !p.sale_id).reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  const salePaidTotal = completedSales.reduce((sum, s) => sum + Number(s.amount_paid ?? 0), 0);
+  const totalPaid = salePaidTotal + debtOnlyPaid;
+  const totalDebtReturns = returns
+    .filter((r) => r.refund_method === "debt_reduce")
+    .reduce((sum, r) => sum + Number(r.total_return ?? 0), 0);
   const opening = Number(customer.opening_balance ?? 0);
-  const computedBalance = opening + totalPurchased - totalPaid;
+  const extOffset = Number((customer as { external_balance_offset?: number }).external_balance_offset ?? 0);
+  const computedBalance = opening + totalPurchased - totalPaid - totalDebtReturns + extOffset;
   const initials = customer.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || customer.name.slice(0, 2).toUpperCase();
 
   return (
@@ -293,8 +308,7 @@ function CustomerDetail() {
           <div className="relative p-5 sm:p-6">
             <div className="flex items-start gap-4">
               <div className="relative shrink-0">
-                <div className="absolute inset-0 rounded-full blur-md opacity-50" style={{ background: "var(--gradient-primary)" }} />
-                <div className="relative flex h-16 w-16 items-center justify-center rounded-full text-xl font-bold tracking-wide text-primary-foreground" style={{ background: "var(--gradient-primary)" }}>
+                <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-primary text-xl font-bold tracking-wide text-primary-foreground shadow-md">
                   {initials}
                 </div>
               </div>
@@ -421,6 +435,12 @@ function CustomerDetail() {
               <div className="text-sm text-muted-foreground inline-flex items-center gap-2"><TrendingDown className="h-3.5 w-3.5" /> Jami to'lovlar <span className="text-[10px] text-muted-foreground">({(payments ?? []).length} ta)</span></div>
               <div className="text-sm font-mono font-semibold tabular-nums text-success">− {fmtMoney(totalPaid)}</div>
             </div>
+            {totalDebtReturns > 0 && (
+              <div className="flex items-center justify-between px-4 py-2.5">
+                <div className="text-sm text-muted-foreground inline-flex items-center gap-2">↩️ Qaytarilgan tovarlar (Vozvrat)</div>
+                <div className="text-sm font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">− {fmtMoney(totalDebtReturns)}</div>
+              </div>
+            )}
             <div className="flex items-center justify-between px-4 py-3 bg-muted/20">
               <div className="text-sm font-semibold">{computedBalance > 0 ? "Joriy qarz" : computedBalance < 0 ? "Oldindan to'langan" : "Balans"}</div>
               <div className={cn("text-base font-mono font-bold tabular-nums", computedBalance > 0 ? "text-warning" : computedBalance < 0 ? "text-success" : "")}>{fmtMoney(Math.abs(computedBalance))}</div>

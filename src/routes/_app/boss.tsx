@@ -120,7 +120,7 @@ function BossMonitorPage() {
   const [handoverNote, setHandoverNote] = useState("");
   const [handoverBusy, setHandoverBusy] = useState(false);
 
-  const { data: handovers = [], refetch: refetchHandovers } = useQuery({
+  const { data: localHandovers = [], refetch: refetchHandovers } = useQuery({
     queryKey: ["cash-handovers"],
     queryFn: listLocalCashHandovers,
   });
@@ -189,15 +189,36 @@ function BossMonitorPage() {
     [date]
   );
 
-  const { data: dayExpenses = [] } = useQuery({
+  const { data: localExpenses = [] } = useQuery({
     queryKey: ["boss-expenses", date],
     queryFn: () => listLocalExpenses({ fromTs: expFromMs, toTs: expToMs }),
   });
 
-  const { data: dayReturns = [] } = useQuery({
+  const { data: localReturns = [] } = useQuery({
     queryKey: ["boss-returns", date],
     queryFn: () => listLocalReturns({ fromTs: expFromMs, toTs: expToMs }),
   });
+
+  const dayExpenses = useMemo(() => {
+    const remote = data?.expenses ?? [];
+    if (remote.length > 0 && data?.source !== "local") return remote;
+    return localExpenses;
+  }, [data?.expenses, data?.source, localExpenses]);
+
+  const dayReturns = useMemo(() => {
+    const remote = data?.returns ?? [];
+    if (remote.length > 0 && data?.source !== "local") return remote;
+    return localReturns;
+  }, [data?.returns, data?.source, localReturns]);
+
+  const handovers = useMemo(() => {
+    const mergedMap = new Map<string, (typeof localHandovers)[number]>();
+    for (const h of data?.cashHandovers ?? []) mergedMap.set(h.id, h);
+    for (const h of localHandovers) if (!mergedMap.has(h.id)) mergedMap.set(h.id, h);
+    const list = Array.from(mergedMap.values()).filter((h) => !h.deleted_at);
+    if (!date || date === "all") return list;
+    return list.filter((h) => localDateISO(h.created_at) === date);
+  }, [data?.cashHandovers, localHandovers, date]);
 
   const handleForceRefresh = async () => {
     setSyncing(true);
@@ -758,7 +779,7 @@ function BossMonitorPage() {
           <StatCard
             label="Kirilgan mijozlar"
             value={fmtNum(totals.visitedCustomers)}
-            hint={selectedWorker ? `APK v${selectedWorker.appVersion || "2.5"}` : "Jami tashriflar"}
+            hint={selectedWorker ? `APK v${selectedWorker.appVersion || "3.0"}` : "Jami tashriflar"}
             accent="warning"
           />
         </div>
@@ -809,12 +830,14 @@ function BossMonitorPage() {
           <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {workers.map((w) => {
+                const matchWorker = (wId?: string | null, wName?: string | null) => {
+                  if (wId && wId !== "local-owner") return wId === w.workerId;
+                  return wId === w.workerId || (!wId && wName === w.workerName);
+                };
                 const handed = handovers
-                  .filter((h) => h.worker_id === w.workerId || h.worker_name === w.workerName)
+                  .filter((h) => matchWorker(h.worker_id, h.worker_name))
                   .reduce((s, h) => s + Number(h.amount || 0), 0);
-                const wExpenses = dayExpenses.filter(
-                  (e) => e.worker_id === w.workerId || e.worker_name === w.workerName
-                );
+                const wExpenses = dayExpenses.filter((e) => matchWorker(e.worker_id, e.worker_name));
                 const companyExp = wExpenses
                   .filter((e) => e.scope === "company")
                   .reduce((s, e) => s + Number(e.amount || 0), 0);
@@ -823,9 +846,7 @@ function BossMonitorPage() {
                   .reduce((s, e) => s + Number(e.amount || 0), 0);
                 const cashRefunds = dayReturns
                   .filter(
-                    (r) =>
-                      r.refund_method === "cash_refund" &&
-                      (r.worker_id === w.workerId || r.worker_name === w.workerName)
+                    (r) => r.refund_method === "cash_refund" && matchWorker(r.worker_id, r.worker_name)
                   )
                   .reduce((s, r) => s + Number(r.total_return || 0), 0);
                 const netCashOnHand = w.cashPaid - companyExp - personalExp - cashRefunds - handed;

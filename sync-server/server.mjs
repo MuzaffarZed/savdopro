@@ -44,7 +44,7 @@ const MIME_MAP = {
 
 function createEmptyDb() {
   return {
-    version: 1,
+    version: 2,
     networkCode: DEFAULT_NETWORK_CODE,
     createdAt: new Date().toISOString(),
     workers: {}, // workerId -> worker record
@@ -52,6 +52,9 @@ function createEmptyDb() {
     customers: {}, // id -> customer
     sales: {}, // idempotency_key (or id) -> sale
     payments: {}, // idempotency_key (or id) -> payment (debt-only or linked)
+    expenses: {}, // idempotency_key (or id) -> expense
+    returns: {}, // idempotency_key (or id) -> return
+    cash_handovers: {}, // idempotency_key (or id) -> handover
   };
 }
 
@@ -201,12 +204,19 @@ function computeCanonicalCustomerBalances(state) {
   }
 
   for (const pay of Object.values(state.payments)) {
-    if (!pay || pay.sale_id || !pay.customer_id) continue;
+    if (!pay || pay.deleted_at || pay.sale_id || !pay.customer_id) continue;
     const c = map.get(pay.customer_id);
     if (!c) continue;
     const amt = roundMoney(pay.amount);
     c.balance = roundMoney(c.balance - amt);
     c.totalPaid = roundMoney(c.totalPaid + amt);
+  }
+
+  for (const ret of Object.values(state.returns || {})) {
+    if (!ret || ret.deleted_at || ret.refund_method !== "debt_reduce" || !ret.customer_id) continue;
+    const c = map.get(ret.customer_id);
+    if (!c) continue;
+    c.balance = roundMoney(c.balance - roundMoney(ret.total_return));
   }
 
   for (const [cid, set] of visitedSetByCust.entries()) {
@@ -436,6 +446,8 @@ const server = http.createServer(async (req, res) => {
               longitude: c.longitude !== undefined && c.longitude !== null ? c.longitude : prev.longitude,
               image_url: c.image_url !== undefined && c.image_url !== null ? c.image_url : prev.image_url,
               credit_limit: c.credit_limit !== undefined ? c.credit_limit : prev.credit_limit,
+              debt_promise_date: c.debt_promise_date !== undefined ? c.debt_promise_date : prev.debt_promise_date,
+              debt_promise_note: c.debt_promise_note !== undefined ? c.debt_promise_note : prev.debt_promise_note,
               pinned: c.pinned !== undefined ? c.pinned : prev.pinned,
               updated_at: c.updated_at ?? now,
               deleted_at: c.deleted_at ?? prev.deleted_at,
@@ -497,6 +509,52 @@ const server = http.createServer(async (req, res) => {
             newEventLines.push(JSON.stringify({ type: "payment", key, workerId, at: now }));
           }
           acceptedPayments.push(key);
+        }
+
+        if (!state.expenses) state.expenses = {};
+        for (const exp of Array.isArray(body.expenses) ? body.expenses : []) {
+          if (!exp || !exp.id) continue;
+          const key = exp.idempotency_key || exp.id;
+          const prevExp = state.expenses[key];
+          state.expenses[key] = {
+            ...(prevExp || {}),
+            ...exp,
+            idempotency_key: key,
+            worker_id: exp.worker_id || prevExp?.worker_id || workerId,
+            worker_name: exp.worker_name || prevExp?.worker_name || workerName,
+            deleted_at: exp.deleted_at ?? prevExp?.deleted_at ?? null,
+            synced_at: now,
+          };
+        }
+
+        if (!state.returns) state.returns = {};
+        for (const ret of Array.isArray(body.returns) ? body.returns : []) {
+          if (!ret || !ret.id) continue;
+          const key = ret.idempotency_key || ret.id;
+          const prevRet = state.returns[key];
+          state.returns[key] = {
+            ...(prevRet || {}),
+            ...ret,
+            idempotency_key: key,
+            worker_id: ret.worker_id || prevRet?.worker_id || workerId,
+            worker_name: ret.worker_name || prevRet?.worker_name || workerName,
+            deleted_at: ret.deleted_at ?? prevRet?.deleted_at ?? null,
+            synced_at: now,
+          };
+        }
+
+        if (!state.cash_handovers) state.cash_handovers = {};
+        for (const hand of Array.isArray(body.cashHandovers) ? body.cashHandovers : []) {
+          if (!hand || !hand.id) continue;
+          const key = hand.idempotency_key || hand.id;
+          const prevHand = state.cash_handovers[key];
+          state.cash_handovers[key] = {
+            ...(prevHand || {}),
+            ...hand,
+            idempotency_key: key,
+            deleted_at: hand.deleted_at ?? prevHand?.deleted_at ?? null,
+            synced_at: now,
+          };
         }
 
         if (newEventLines.length > 0) {
@@ -682,6 +740,42 @@ const server = http.createServer(async (req, res) => {
     const deletedCustomerIds = Object.values(db.customers)
       .filter((c) => c && c.deleted_at)
       .map((c) => c.id);
+    const rolledBackSaleIds = Object.values(db.sales)
+      .filter((s) => s && (s.status === "rolled_back" || s.deleted_at))
+      .map((s) => s.id);
+    const deletedPaymentIds = Object.values(db.payments)
+      .filter((p) => p && p.deleted_at)
+      .map((p) => p.id);
+    const deletedExpenseIds = Object.values(db.expenses || {})
+      .filter((e) => e && e.deleted_at)
+      .map((e) => e.id);
+    const deletedReturnIds = Object.values(db.returns || {})
+      .filter((r) => r && r.deleted_at)
+      .map((r) => r.id);
+    const deletedHandoverIds = Object.values(db.cash_handovers || {})
+      .filter((h) => h && h.deleted_at)
+      .map((h) => h.id);
+
+    const allExpenses = Object.values(db.expenses || {}).filter((e) => e && !e.deleted_at);
+    const allReturns = Object.values(db.returns || {}).filter((r) => r && !r.deleted_at);
+    const allHandovers = Object.values(db.cash_handovers || {}).filter((h) => h && !h.deleted_at);
+
+    const dateExp =
+      filterDate && filterDate !== "all"
+        ? allExpenses.filter((e) => normalizeDatePrefix(e.created_at) === filterDate)
+        : allExpenses;
+    const dateRet =
+      filterDate && filterDate !== "all"
+        ? allReturns.filter((r) => normalizeDatePrefix(r.created_at) === filterDate)
+        : allReturns;
+    const dateHand =
+      filterDate && filterDate !== "all"
+        ? allHandovers.filter((h) => normalizeDatePrefix(h.created_at) === filterDate)
+        : allHandovers;
+
+    const scopedExpenses = filterWorker === "all" ? dateExp : dateExp.filter((e) => e.worker_id === filterWorker);
+    const scopedReturns = filterWorker === "all" ? dateRet : dateRet.filter((r) => r.worker_id === filterWorker);
+    const scopedHandovers = filterWorker === "all" ? dateHand : dateHand.filter((h) => h.worker_id === filterWorker);
 
     sendJson(res, 200, {
       ok: true,
@@ -692,10 +786,18 @@ const server = http.createServer(async (req, res) => {
       workers: workersSummary,
       sales: scopedSales,
       payments: scopedPayments,
+      expenses: scopedExpenses,
+      returns: scopedReturns,
+      cashHandovers: scopedHandovers,
       customers,
       products: productsList,
       deletedProductIds,
       deletedCustomerIds,
+      rolledBackSaleIds,
+      deletedPaymentIds,
+      deletedExpenseIds,
+      deletedReturnIds,
+      deletedHandoverIds,
       productSummary: Array.from(prodAgg.values()).sort((a, b) => b.sum - a.sum),
       hourlyChart: hourly,
     });

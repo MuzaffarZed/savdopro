@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useChildMatches } from "@tanstack/react-router";
 import { useState, useRef, useDeferredValue, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -120,7 +120,13 @@ function MapFallback() {
   return <div className="h-[280px] rounded-md border bg-muted/30 animate-pulse" />;
 }
 
-export const Route = createFileRoute("/_app/customers")({ component: CustomersPage });
+function CustomersRouteView() {
+  const childMatches = useChildMatches();
+  if (childMatches.length > 0) return <Outlet />;
+  return <CustomersPage />;
+}
+
+export const Route = createFileRoute("/_app/customers")({ component: CustomersRouteView });
 
 function mapsUrl(lat: number, lng: number) {
   return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
@@ -1154,7 +1160,7 @@ function CustomersPage() {
                     <button
                       type="button"
                       onClick={() => setReturnCustomer({ id: c.id, name: c.name, balance: Number(c.balance) })}
-                      className="inline-flex h-8 px-2 items-center justify-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-medium text-amber-400 transition-colors active:scale-95"
+                      className="inline-flex h-8 px-2 items-center justify-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-medium text-amber-600 dark:text-amber-400 transition-colors active:scale-95"
                       title="Tovar qaytarish (Vozvrat)"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />

@@ -42,7 +42,17 @@ export function NetworkSyncListener() {
     });
 
     const unsubDb = subscribeLocalDB((store) => {
-      if (!store || store === "sales" || store === "payments" || store === "customers" || store === "products" || store === "meta") {
+      if (
+        !store ||
+        store === "sales" ||
+        store === "payments" ||
+        store === "expenses" ||
+        store === "returns" ||
+        store === "cash_handovers" ||
+        store === "customers" ||
+        store === "products" ||
+        store === "meta"
+      ) {
         void refreshPendingStatus();
         if (store !== "meta") {
           if (debounceTimer) clearTimeout(debounceTimer);

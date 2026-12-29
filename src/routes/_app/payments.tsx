@@ -158,7 +158,7 @@ function PaymentsHistoryPage() {
       toast.success("To'lov qo'shildi va saqlandi");
       if (cust) {
         const finalDebt = Math.max(0, prevDebt - amt);
-        const debtCleared = Math.min(prevDebt, amt);
+        const debtCleared = Math.max(0, Math.min(Math.max(0, prevDebt), amt));
         const tgCfg = loadTelegramSettings();
         const tgLink = getLocalCustomerTelegramLink(cust.id);
         const hasTg = tgLink?.linkStatus === "linked" && !!tgLink.telegramChatId;

@@ -299,12 +299,24 @@ function ShiftsPage() {
           <div className="space-y-3">
             <div className="rounded-md bg-muted/40 p-3 text-sm space-y-1">
               <div className="flex justify-between"><span className="text-muted-foreground">Boshlang'ich</span><span className="font-mono">{fmtMoney(closingShift?.opening_cash ?? 0)}</span></div>
-              <div className="flex justify-between"><span className="text-muted-foreground">Naqd kirim</span><span className="font-mono">{fmtMoney(closingLive?.cash ?? 0)}</span></div>
-              <div className="flex justify-between font-semibold"><span>Kutilayotgan kassa</span><span className="font-mono">{fmtMoney(expectedCash)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Naqd kirim</span><span className="font-mono">{fmtMoney(closingLive?.grossCash ?? closingLive?.cash ?? 0)}</span></div>
+              {(closingLive?.expenses ?? 0) > 0 && (
+                <div className="flex justify-between text-amber-600 dark:text-amber-400">
+                  <span>Rasxodlar</span>
+                  <span className="font-mono">-{fmtMoney(closingLive?.expenses ?? 0)}</span>
+                </div>
+              )}
+              {(closingLive?.cashRefunds ?? 0) > 0 && (
+                <div className="flex justify-between text-rose-600 dark:text-rose-400">
+                  <span>Naqd vozvrat</span>
+                  <span className="font-mono">-{fmtMoney(closingLive?.cashRefunds ?? 0)}</span>
+                </div>
+              )}
+              <div className="flex justify-between font-semibold border-t pt-1"><span>Kutilayotgan kassa</span><span className="font-mono">{fmtMoney(expectedCash)}</span></div>
             </div>
             <div className="space-y-1.5"><Label>Haqiqiy kassada *</Label><MoneyInput showWords value={closingCash} onValueChange={setClosingCash} /></div>
             <div className="space-y-1.5"><Label>Izoh</Label><Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ixtiyoriy" /></div>
-            {closingCash !== "" && (
+            {closingCash !== "" && Number.isFinite(Number(closingCash)) && (
               <div className={cn("rounded-md p-2.5 text-sm flex justify-between", Number(closingCash) - expectedCash < 0 ? "bg-destructive/10 text-destructive" : "bg-success/10 text-success")}>
                 <span>Farq</span><span className="font-mono font-semibold">{fmtMoney(Number(closingCash) - expectedCash)}</span>
               </div>
@@ -312,7 +324,7 @@ function ShiftsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCloseDlg(false)}>Bekor</Button>
-            <Button variant="destructive" onClick={() => closeShift.mutate()} disabled={closeShift.isPending || closingCash === ""}>Yopish</Button>
+            <Button variant="destructive" onClick={() => closeShift.mutate()} disabled={closeShift.isPending || closingCash === "" || !Number.isFinite(Number(closingCash))}>Yopish</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

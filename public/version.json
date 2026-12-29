@@ -1,10 +1,10 @@
 {
-  "versionCode": 51,
-  "versionName": "3.0.0",
+  "versionCode": 52,
+  "versionName": "3.0.1",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v3.0.0 (APK #51) — Rasxodlar (O'zim vs Ishxona), Vozvrat, Kunlik Marshrut & Yangi Print:\n- Rasxodlar bo'limi va POS'dan tezkor rasxod: 🏢 Ishxona uchun (benzin, gaz, remont — budjetdan) va 👤 O'zim uchun (ishchi shaxsiy hisobidan) alohida ajratildi\n- Kunlik grafik & print/PDF tepasida Sana va Xodim ismi katta qilib chiqadi, pastda esa naqd tushumdan rasxodlar ayrilib tayyor topshiriladigan pul avtomatik hisoblanadi\n- Mijozlardan qisman/to'liq Vozvrat (qarzdan ayirish yoki naqd qaytarish + Boshliqqa Telegram xabari) hamda Bugungi qarzdorlar / Bugun kirilmagan do'konlar xaritasi (Google Maps + Yandex) qo'shildi",
+  "releaseNotes": "SavdoPro v3.0.1 (APK #52) — Chuqur Audit & Barqarorlik Yangilanishi:\n- OTA 'Darhol yangilash' bosilganda qorayib qolish (black screen) xatosi to'liq bartaraf etildi\n- Rasxodlar, Vozvratlar va Qarz va'da sanalari qurilmalar va Boshliq paneli o'rtasida to'liq sinxronlanadi\n- Mijoz kartasi, Smena, Kassa, Kunlik Grafik, Hisobotlar (sof foyda) va Android Print/SMS/Ovozli bildirishnomalaridagi barcha hisob-kitob va xatolar tuzatildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

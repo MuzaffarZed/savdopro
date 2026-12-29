@@ -52,7 +52,7 @@ function LoginPage() {
       <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,_oklch(0.65_0.22_255_/_0.15),_transparent_50%)]" />
       <div className="w-full max-w-sm space-y-4">
         <div className="mb-4 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg" style={{ background: "var(--gradient-primary)" }}>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary shadow-sm">
             <Box className="h-5 w-5 text-primary-foreground" strokeWidth={2.5} />
           </div>
           <div>

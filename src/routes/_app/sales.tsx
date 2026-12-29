@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useChildMatches } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -30,7 +30,13 @@ import {
   updateLocalSalePayment,
 } from "@/lib/local-db";
 
-export const Route = createFileRoute("/_app/sales")({ component: SalesPage });
+function SalesRouteView() {
+  const childMatches = useChildMatches();
+  if (childMatches.length > 0) return <Outlet />;
+  return <SalesPage />;
+}
+
+export const Route = createFileRoute("/_app/sales")({ component: SalesRouteView });
 
 type SaleRow = {
   id: string;
@@ -393,20 +399,24 @@ function SalesPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>To'lov usuli</Label>
-                <Select value={eMethod} onValueChange={setEMethod}>
+                <Select value={eMethod} onValueChange={(v) => { setEMethod(v); if (v === "debt") setEAmount("0"); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="cash">Naqd</SelectItem>
                     <SelectItem value="click">Click</SelectItem>
+                    <SelectItem value="split">Bo'lib to'lash</SelectItem>
                     <SelectItem value="debt">Qarz</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label>To'langan summa</Label>
-                <MoneyInput showWords value={eAmount} onValueChange={setEAmount} />
+                <MoneyInput showWords value={eMethod === "debt" ? "0" : eAmount} disabled={eMethod === "debt"} onValueChange={setEAmount} />
                 <div className="text-[11px] text-muted-foreground">
-                  Yangi qarz: <span className="font-mono">{fmtMoney(Math.max(editSale.total_sale - Number(eAmount || 0), 0))}</span>
+                  Yangi qarz:{" "}
+                  <span className="font-mono">
+                    {fmtMoney(eMethod === "debt" ? editSale.total_sale : Math.max(editSale.total_sale - Number(eAmount || 0), 0))}
+                  </span>
                 </div>
               </div>
             </div>

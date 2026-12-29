@@ -278,23 +278,26 @@ function SaleDetail() {
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1.5">
                 <Label className="text-xs">To'lov turi</Label>
-                <Select value={eMethod} onValueChange={setEMethod}>
+                <Select value={eMethod} onValueChange={(v) => { setEMethod(v); if (v === "debt") setEAmount("0"); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="cash">Naqd</SelectItem>
                     <SelectItem value="click">Click</SelectItem>
+                    <SelectItem value="split">Bo'lib to'lash</SelectItem>
                     <SelectItem value="debt">Qarz</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs">To'langan summa</Label>
-                <MoneyInput showWords value={eAmount} onValueChange={setEAmount} />
+                <MoneyInput showWords value={eMethod === "debt" ? "0" : eAmount} disabled={eMethod === "debt"} onValueChange={setEAmount} />
               </div>
             </div>
             <div className="rounded-md border bg-muted/20 p-2 text-xs flex items-center justify-between">
               <span className="text-muted-foreground">Yangi qarz</span>
-              <span className="font-mono font-semibold">{fmtMoney(Math.max(Number(sale.total_sale) - Number(eAmount || 0), 0))}</span>
+              <span className="font-mono font-semibold">
+                {fmtMoney(eMethod === "debt" ? Number(sale.total_sale) : Math.max(Number(sale.total_sale) - Number(eAmount || 0), 0))}
+              </span>
             </div>
           </div>
           <DialogFooter>

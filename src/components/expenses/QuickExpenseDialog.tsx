@@ -107,7 +107,7 @@ export function QuickExpenseDialog({
                   : "border-border bg-muted/30 hover:border-amber-500/40"
               )}
             >
-              <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-amber-400">
+              <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-amber-600 dark:text-amber-400">
                 <Building2 className="h-4 w-4 shrink-0" />
                 Ishxona uchun
               </div>
@@ -126,7 +126,7 @@ export function QuickExpenseDialog({
                   : "border-border bg-muted/30 hover:border-sky-500/40"
               )}
             >
-              <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-sky-400">
+              <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-sky-600 dark:text-sky-400">
                 <User className="h-4 w-4 shrink-0" />
                 O'zim uchun
               </div>

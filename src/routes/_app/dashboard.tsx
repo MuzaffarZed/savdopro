@@ -36,7 +36,9 @@ import {
   getPOSCatalog,
   listLocalBranches,
   listLocalCustomers,
+  listLocalExpenses,
   listLocalPayments,
+  listLocalReturns,
   listLocalSales,
 } from "@/lib/local-db";
 import { saveExportBlob } from "@/lib/native-bridge";
@@ -71,6 +73,16 @@ function DashboardPage() {
   const { data: todayPayments = [] } = useQuery({
     queryKey: ["dash-payments-today", today],
     queryFn: () => listLocalPayments({ fromTs: todayFrom, toTs: todayTo }),
+  });
+
+  const { data: todayExpenses = [] } = useQuery({
+    queryKey: ["dash-expenses-today", today],
+    queryFn: () => listLocalExpenses({ fromTs: todayFrom, toTs: todayTo }),
+  });
+
+  const { data: todayReturns = [] } = useQuery({
+    queryKey: ["dash-returns-today", today],
+    queryFn: () => listLocalReturns({ fromTs: todayFrom, toTs: todayTo }),
   });
 
   const { data: customers = [] } = useQuery({
@@ -117,39 +129,71 @@ function DashboardPage() {
 
   const kpi = useMemo(() => {
     const rev = todaySales.reduce((s, x) => s + Number(x.total_sale || 0), 0);
-    const profit = todaySales.reduce((s, x) => s + Number(x.profit || 0), 0);
+    const grossProfit = todaySales.reduce((s, x) => s + Number(x.profit || 0), 0);
+    const companyExp = todayExpenses
+      .filter((e) => e.scope === "company")
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const personalExp = todayExpenses
+      .filter((e) => e.scope === "personal")
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const totalReturns = todayReturns.reduce((s, r) => s + Number(r.total_return || 0), 0);
+    const cashRefunds = todayReturns
+      .filter((r) => r.refund_method === "cash_refund")
+      .reduce((s, r) => s + Number(r.total_return || 0), 0);
+
+    const netRev = rev - totalReturns;
+    const profit = grossProfit - companyExp;
     const yRev = yestSales.reduce((s, x) => s + Number(x.total_sale || 0), 0);
 
     let cash = 0;
     let click = 0;
     for (const p of todayPayments) {
-      if (p.method === "cash") cash += Number(p.amount || 0);
-      else if (p.method === "click") click += Number(p.amount || 0);
+      if (p.method === "click") click += Number(p.amount || 0);
+      else cash += Number(p.amount || 0);
     }
+    const netCashReady = cash - companyExp - personalExp - cashRefunds;
 
     const totalDebt = customers
       .filter((c) => c.balance > 0)
       .reduce((s, c) => s + Number(c.balance || 0), 0);
     const debtorCount = customers.filter((c) => c.balance > 0).length;
+    const dueTodayCount = customers.filter(
+      (c) => Number(c.balance) > 0 && c.debt_promise_date && c.debt_promise_date <= today
+    ).length;
 
-    const deltaPct = yRev > 0 ? Math.round(((rev - yRev) / yRev) * 100) : null;
+    const deltaPct = yRev > 0 ? Math.round(((netRev - yRev) / yRev) * 100) : null;
 
-    return { rev, profit, count: todaySales.length, cash, click, totalDebt, debtorCount, deltaPct };
-  }, [todaySales, yestSales, todayPayments, customers]);
+    return {
+      rev: netRev,
+      grossRev: rev,
+      profit,
+      companyExp,
+      totalReturns,
+      count: todaySales.length,
+      cash,
+      netCashReady,
+      click,
+      totalDebt,
+      debtorCount,
+      dueTodayCount,
+      deltaPct,
+    };
+  }, [todaySales, yestSales, todayPayments, todayExpenses, todayReturns, customers, today]);
 
   const hourlyChart = useMemo(() => {
-    const buckets = Array.from({ length: 24 }, (_, h) => ({
-      hour: `${String(h).padStart(2, "0")}:00`,
-      total: 0,
-    }));
+    const order = Array.from({ length: 24 }, (_, idx) => (idx + 2) % 24); // Business day 02:00 -> 01:00
+    const bucketMap = new Map<number, { hour: string; total: number }>();
+    for (const h of order) {
+      bucketMap.set(h, { hour: `${String(h).padStart(2, "0")}:00`, total: 0 });
+    }
     for (const s of todaySales) {
       const hr = new Date(s.created_at).getHours();
-      if (hr >= 0 && hr < 24) {
-        buckets[hr].total += Number(s.total_sale || 0);
-      }
+      const b = bucketMap.get(hr);
+      if (b) b.total += Number(s.total_sale || 0);
     }
-    const activeHours = buckets.filter((b, idx) => b.total > 0 || (idx >= 8 && idx <= 21));
-    return activeHours.length > 0 ? activeHours : buckets.slice(8, 21);
+    const ordered = order.map((h) => bucketMap.get(h)!);
+    const activeHours = ordered.filter((b, idx) => b.total > 0 || (idx >= 6 && idx <= 19));
+    return activeHours.length > 0 ? activeHours : ordered.slice(6, 19);
   }, [todaySales]);
 
   // Sold products today + global sold/pinned/chart views
@@ -250,30 +294,30 @@ function DashboardPage() {
         <StatCard
           label="Bugungi tushum"
           value={fmtMoney(kpi.rev)}
-          hint={`${kpi.count} ta sotuv${kpi.deltaPct !== null ? ` · kecha: ${kpi.deltaPct >= 0 ? "+" : ""}${kpi.deltaPct}%` : ""}`}
+          hint={`${kpi.count} ta sotuv${kpi.totalReturns > 0 ? ` · vozvrat -${fmtMoney(kpi.totalReturns)}` : ""}${kpi.deltaPct !== null ? ` · kecha: ${kpi.deltaPct >= 0 ? "+" : ""}${kpi.deltaPct}%` : ""}`}
           icon={<TrendingUp className="h-4 w-4" />}
           accent="primary"
         />
         <StatCard
-          label="Bugungi foyda"
+          label="Bugungi sof foyda"
           value={fmtMoney(kpi.profit)}
-          hint="Sof foyda (sotuv - tannarx)"
+          hint={kpi.companyExp > 0 ? `Ishxona rasxodi -${fmtMoney(kpi.companyExp)} ayrilgan` : "Sotuv - tannarx"}
           icon={<Wallet className="h-4 w-4" />}
           accent="success"
         />
         <StatCard
           label="Kassa tushumi (Naqd + Click)"
-          value={fmtMoney(kpi.cash + kpi.click)}
-          hint={`Naqd: ${fmtMoney(kpi.cash)} · Click: ${fmtMoney(kpi.click)}`}
+          value={fmtMoney(kpi.netCashReady + kpi.click)}
+          hint={`Tayyor naqd: ${fmtMoney(kpi.netCashReady)} · Click: ${fmtMoney(kpi.click)}`}
           icon={<ShoppingCart className="h-4 w-4" />}
           accent="cyan"
         />
         <StatCard
           label="Mijozlar qarzi"
           value={fmtMoney(kpi.totalDebt)}
-          hint={`${kpi.debtorCount} ta qarzdor mijoz`}
+          hint={`${kpi.debtorCount} ta qarzdor${kpi.dueTodayCount > 0 ? ` · ${kpi.dueTodayCount} ta va'da bugun!` : ""}`}
           icon={<Users className="h-4 w-4" />}
-          accent={kpi.totalDebt > 0 ? "warning" : "primary"}
+          accent={kpi.dueTodayCount > 0 ? "destructive" : kpi.totalDebt > 0 ? "warning" : "primary"}
         />
       </div>
 

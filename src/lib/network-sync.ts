@@ -12,19 +12,28 @@ import { localDateISO } from "./format";
 import {
   applySyncedCatalogFromServer,
   buildCustomerSyncKey,
+  buildExpenseSyncKey,
+  buildHandoverSyncKey,
   buildProductSyncKey,
+  buildReturnSyncKey,
   compareProductsOrder,
   getSyncNetworkConfig,
   getSyncOutboxPayload,
+  listLocalCashHandovers,
   listLocalCustomers,
+  listLocalExpenses,
   listLocalPayments,
   listLocalProducts,
+  listLocalReturns,
   listLocalSales,
   markSyncKeysDone,
   saveSyncNetworkConfig,
+  type LocalCashHandover,
   type LocalCustomer,
+  type LocalExpense,
   type LocalPayment,
   type LocalProduct,
+  type LocalReturn,
   type LocalSale,
   type SyncNetworkConfig,
 } from "./local-db";
@@ -90,12 +99,20 @@ export interface NetworkOverviewPayload {
   workers: NetworkWorkerSummary[];
   sales: Array<LocalSale & { worker_id: string; worker_name: string }>;
   payments: Array<LocalPayment & { worker_id: string; worker_name: string }>;
+  expenses: LocalExpense[];
+  returns: LocalReturn[];
+  cashHandovers: LocalCashHandover[];
   customers: Array<LocalCustomer & { visitedByWorkers?: string[]; totalPurchased?: number; totalPaid?: number; visitsCount?: number }>;
   products: LocalProduct[];
   hourlyChart: Array<{ hour: string; total: number; count: number }>;
   productSummary: Array<{ name: string; unit: string; qty: number; sum: number }>;
   deletedProductIds?: string[];
   deletedCustomerIds?: string[];
+  rolledBackSaleIds?: string[];
+  deletedPaymentIds?: string[];
+  deletedExpenseIds?: string[];
+  deletedReturnIds?: string[];
+  deletedHandoverIds?: string[];
 }
 
 export interface SyncLiveState {
@@ -137,9 +154,9 @@ function emitState(patch: Partial<SyncLiveState>) {
 
 function getAppVersionSafe(): string {
   try {
-    return getNativeBridge()?.getVersionName?.() || "2.5.0";
+    return getNativeBridge()?.getVersionName?.() || "3.0.0";
   } catch {
-    return "2.5.0";
+    return "3.0.0";
   }
 }
 
@@ -272,9 +289,8 @@ export async function pushLocalChangesToNetwork(options?: {
   if (inFlightPush) return inFlightPush;
 
   inFlightPush = (async () => {
-    const { config, products, customers, sales, payments, pendingCount } = await getSyncOutboxPayload(
-      Boolean(options?.forceAll)
-    );
+    const { config, products, customers, sales, payments, expenses, returns, cashHandovers, pendingCount } =
+      await getSyncOutboxPayload(Boolean(options?.forceAll));
 
     if (!config.enabled) {
       await refreshPendingStatus();
@@ -309,10 +325,14 @@ export async function pushLocalChangesToNetwork(options?: {
         bProducts: LocalProduct[],
         bCustomers: LocalCustomer[],
         bSales: LocalSale[],
-        bPayments: LocalPayment[]
+        bPayments: LocalPayment[],
+        bExpenses: LocalExpense[],
+        bReturns: LocalReturn[],
+        bHandovers: LocalCashHandover[]
       ) => {
         let acceptedSales: string[] = [];
         let acceptedPayments: string[] = [];
+        let extrasSupportedByCloud = true;
 
         if (config.mode === "supabase") {
           let { data, error } = await (supabase.rpc as unknown as (
@@ -328,10 +348,34 @@ export async function pushLocalChangesToNetwork(options?: {
               _sales: bSales,
               _payments: bPayments,
               _password_hash: config.channelPasswordHash ?? null,
+              _expenses: bExpenses,
+              _returns: bReturns,
+              _cash_handovers: bHandovers,
             }
           );
-          if (error && (error.message || "").includes("Could not find the function") && !config.channelPasswordHash) {
+          if (error && (error.message || "").includes("Could not find the function")) {
+            extrasSupportedByCloud = false;
             const retry = await (supabase.rpc as unknown as (
+              fn: string,
+              args: Record<string, unknown>
+            ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
+              "sp_sync_push",
+              {
+                _network_code: config.networkCode,
+                _worker: workerMeta,
+                _products: bProducts,
+                _customers: bCustomers,
+                _sales: bSales,
+                _payments: bPayments,
+                ...(config.channelPasswordHash ? { _password_hash: config.channelPasswordHash } : {}),
+              }
+            );
+            data = retry.data;
+            error = retry.error;
+          }
+          if (error && (error.message || "").includes("Could not find the function") && !config.channelPasswordHash) {
+            extrasSupportedByCloud = false;
+            const retryLegacy = await (supabase.rpc as unknown as (
               fn: string,
               args: Record<string, unknown>
             ) => Promise<{ data: { acceptedSales?: string[]; acceptedPayments?: string[] } | null; error: { message: string } | null }>)(
@@ -345,8 +389,8 @@ export async function pushLocalChangesToNetwork(options?: {
                 _payments: bPayments,
               }
             );
-            data = retry.data;
-            error = retry.error;
+            data = retryLegacy.data;
+            error = retryLegacy.error;
           }
           if (error) throw new Error(error.message);
           acceptedSales = data?.acceptedSales ?? bSales.map((s) => s.idempotency_key || s.id);
@@ -367,6 +411,9 @@ export async function pushLocalChangesToNetwork(options?: {
                 customers: bCustomers,
                 sales: bSales,
                 payments: bPayments,
+                expenses: bExpenses,
+                returns: bReturns,
+                cashHandovers: bHandovers,
               }),
             },
             15000
@@ -391,6 +438,11 @@ export async function pushLocalChangesToNetwork(options?: {
             keysToMark.push(`pay:${key}:${p.amount}:${p.method}:${p.deleted_at || "a"}`);
           }
         }
+        if (extrasSupportedByCloud) {
+          for (const e of bExpenses) keysToMark.push(buildExpenseSyncKey(e));
+          for (const r of bReturns) keysToMark.push(buildReturnSyncKey(r));
+          for (const h of bHandovers) keysToMark.push(buildHandoverSyncKey(h));
+        }
         await markSyncKeysDone(keysToMark);
       };
 
@@ -399,7 +451,10 @@ export async function pushLocalChangesToNetwork(options?: {
         Math.ceil(products.length / CHUNK),
         Math.ceil(customers.length / CHUNK),
         Math.ceil(sales.length / CHUNK),
-        Math.ceil(payments.length / CHUNK)
+        Math.ceil(payments.length / CHUNK),
+        Math.ceil(expenses.length / CHUNK),
+        Math.ceil(returns.length / CHUNK),
+        Math.ceil(cashHandovers.length / CHUNK)
       );
 
       for (let i = 0; i < maxSteps; i++) {
@@ -407,9 +462,20 @@ export async function pushLocalChangesToNetwork(options?: {
         const bc = customers.slice(i * CHUNK, (i + 1) * CHUNK);
         const bs = sales.slice(i * CHUNK, (i + 1) * CHUNK);
         const bpay = payments.slice(i * CHUNK, (i + 1) * CHUNK);
-        // On first step always send heartbeat even if all arrays empty
-        if (i === 0 || bp.length > 0 || bc.length > 0 || bs.length > 0 || bpay.length > 0) {
-          await sendBatch(bp, bc, bs, bpay);
+        const bexp = expenses.slice(i * CHUNK, (i + 1) * CHUNK);
+        const bret = returns.slice(i * CHUNK, (i + 1) * CHUNK);
+        const bhand = cashHandovers.slice(i * CHUNK, (i + 1) * CHUNK);
+        if (
+          i === 0 ||
+          bp.length > 0 ||
+          bc.length > 0 ||
+          bs.length > 0 ||
+          bpay.length > 0 ||
+          bexp.length > 0 ||
+          bret.length > 0 ||
+          bhand.length > 0
+        ) {
+          await sendBatch(bp, bc, bs, bpay, bexp, bret, bhand);
         }
       }
 
@@ -468,8 +534,16 @@ export async function pullCatalogFromNetwork(opts?: { skipPush?: boolean }): Pro
   let customers: Partial<LocalCustomer>[] = [];
   let sales: Partial<LocalSale>[] = [];
   let payments: Partial<LocalPayment>[] = [];
+  let expenses: Partial<LocalExpense>[] = [];
+  let returns: Partial<LocalReturn>[] = [];
+  let cashHandovers: Partial<LocalCashHandover>[] = [];
   let deletedProductIds: string[] = [];
   let deletedCustomerIds: string[] = [];
+  let rolledBackSaleIds: string[] = [];
+  let deletedPaymentIds: string[] = [];
+  let deletedExpenseIds: string[] = [];
+  let deletedReturnIds: string[] = [];
+  let deletedHandoverIds: string[] = [];
 
   if (cfg.mode === "supabase") {
     const overview = await fetchNetworkOverview({ date: "all", workerId: "all", preferServer: true });
@@ -477,8 +551,16 @@ export async function pullCatalogFromNetwork(opts?: { skipPush?: boolean }): Pro
     customers = overview.customers;
     sales = overview.sales || [];
     payments = overview.payments || [];
+    expenses = overview.expenses || [];
+    returns = overview.returns || [];
+    cashHandovers = overview.cashHandovers || [];
     deletedProductIds = overview.deletedProductIds || [];
     deletedCustomerIds = overview.deletedCustomerIds || [];
+    rolledBackSaleIds = overview.rolledBackSaleIds || [];
+    deletedPaymentIds = overview.deletedPaymentIds || [];
+    deletedExpenseIds = overview.deletedExpenseIds || [];
+    deletedReturnIds = overview.deletedReturnIds || [];
+    deletedHandoverIds = overview.deletedHandoverIds || [];
   } else {
     const [catRes, ovRes] = await Promise.all([
       fetchJsonWithTimeout(
@@ -496,6 +578,9 @@ export async function pullCatalogFromNetwork(opts?: { skipPush?: boolean }): Pro
     customers = Array.isArray(catRes.customers) ? catRes.customers : [];
     sales = Array.isArray(ovRes?.sales) ? ovRes.sales : [];
     payments = Array.isArray(ovRes?.payments) ? ovRes.payments : [];
+    expenses = Array.isArray(ovRes?.expenses) ? ovRes.expenses : [];
+    returns = Array.isArray(ovRes?.returns) ? ovRes.returns : [];
+    cashHandovers = Array.isArray(ovRes?.cashHandovers) ? ovRes.cashHandovers : [];
     deletedProductIds = Array.isArray(catRes.deletedProductIds)
       ? catRes.deletedProductIds
       : Array.isArray(ovRes?.deletedProductIds)
@@ -506,6 +591,11 @@ export async function pullCatalogFromNetwork(opts?: { skipPush?: boolean }): Pro
       : Array.isArray(ovRes?.deletedCustomerIds)
         ? ovRes.deletedCustomerIds
         : [];
+    rolledBackSaleIds = Array.isArray(ovRes?.rolledBackSaleIds) ? ovRes.rolledBackSaleIds : [];
+    deletedPaymentIds = Array.isArray(ovRes?.deletedPaymentIds) ? ovRes.deletedPaymentIds : [];
+    deletedExpenseIds = Array.isArray(ovRes?.deletedExpenseIds) ? ovRes.deletedExpenseIds : [];
+    deletedReturnIds = Array.isArray(ovRes?.deletedReturnIds) ? ovRes.deletedReturnIds : [];
+    deletedHandoverIds = Array.isArray(ovRes?.deletedHandoverIds) ? ovRes.deletedHandoverIds : [];
   }
 
   const merged = await applySyncedCatalogFromServer({
@@ -513,8 +603,16 @@ export async function pullCatalogFromNetwork(opts?: { skipPush?: boolean }): Pro
     customers,
     sales,
     payments,
+    expenses,
+    returns,
+    cashHandovers,
     deletedProductIds,
     deletedCustomerIds,
+    rolledBackSaleIds,
+    deletedPaymentIds,
+    deletedExpenseIds,
+    deletedReturnIds,
+    deletedHandoverIds,
     syncCustomerBalances: true,
     onlyWorkerId: cfg.workerRole === "boss" ? null : cfg.workerId,
     onlyDeviceId: cfg.workerRole === "boss" ? null : cfg.deviceId,
@@ -530,6 +628,9 @@ function buildOverviewFromRecords(params: {
   rawWorkers: Array<Partial<NetworkWorkerSummary>>;
   rawSales: Array<LocalSale & { worker_id?: string | null; worker_name?: string | null }>;
   rawPayments: Array<LocalPayment & { worker_id?: string | null; worker_name?: string | null }>;
+  rawExpenses: LocalExpense[];
+  rawReturns: LocalReturn[];
+  rawHandovers: LocalCashHandover[];
   rawCustomers: LocalCustomer[];
   rawProducts: LocalProduct[];
   date: string; // YYYY-MM-DD or "all"
@@ -638,9 +739,23 @@ function buildOverviewFromRecords(params: {
     .map(({ _visited, ...rest }) => ({ ...rest, customersVisited: _visited.size }))
     .sort((a, b) => b.totalSales - a.totalSales || a.workerName.localeCompare(b.workerName));
 
+  const activeExpenses = params.rawExpenses.filter((e) => !e.deleted_at);
+  const activeReturns = params.rawReturns.filter((r) => !r.deleted_at);
+  const activeHandovers = params.rawHandovers.filter((h) => !h.deleted_at);
+
+  const dateExpenses = filterDate && filterDate !== "all" ? activeExpenses.filter((e) => sameLocalDay(e.created_at)) : activeExpenses;
+  const dateReturns = filterDate && filterDate !== "all" ? activeReturns.filter((r) => sameLocalDay(r.created_at)) : activeReturns;
+  const dateHandovers = filterDate && filterDate !== "all" ? activeHandovers.filter((h) => sameLocalDay(h.created_at)) : activeHandovers;
+
   const scopedSales = params.workerId === "all" ? dateSales : dateSales.filter((s) => s.worker_id === params.workerId);
   const scopedPayments =
     params.workerId === "all" ? datePayments : datePayments.filter((p) => p.worker_id === params.workerId);
+  const scopedExpenses =
+    params.workerId === "all" ? dateExpenses : dateExpenses.filter((e) => e.worker_id === params.workerId);
+  const scopedReturns =
+    params.workerId === "all" ? dateReturns : dateReturns.filter((r) => r.worker_id === params.workerId);
+  const scopedHandovers =
+    params.workerId === "all" ? dateHandovers : dateHandovers.filter((h) => h.worker_id === params.workerId);
 
   const hourlyChart = Array.from({ length: 24 }, (_, hour) => ({
     hour: `${String(hour).padStart(2, "0")}:00`,
@@ -683,9 +798,14 @@ function buildOverviewFromRecords(params: {
     );
   }
   for (const p of normalizedPayments) {
-    if (!p.customer_id || p.sale_id) continue;
+    if (!p.customer_id || p.sale_id || p.deleted_at) continue;
     const prevBal = custBalanceMap.get(p.customer_id) ?? 0;
     custBalanceMap.set(p.customer_id, roundMoney(prevBal - Number(p.amount || 0)));
+  }
+  for (const r of activeReturns) {
+    if (!r.customer_id || r.refund_method !== "debt_reduce") continue;
+    const prevBal = custBalanceMap.get(r.customer_id) ?? 0;
+    custBalanceMap.set(r.customer_id, roundMoney(prevBal - Number(r.total_return || 0)));
   }
 
   const customers = params.rawCustomers.map((c) => ({
@@ -701,6 +821,9 @@ function buildOverviewFromRecords(params: {
     workers,
     sales: scopedSales,
     payments: scopedPayments,
+    expenses: scopedExpenses,
+    returns: scopedReturns,
+    cashHandovers: scopedHandovers,
     customers,
     products: [...params.rawProducts].sort(compareProductsOrder),
     hourlyChart,
@@ -974,8 +1097,16 @@ export async function fetchNetworkOverview(opts: {
           customers?: LocalCustomer[];
           sales?: LocalSale[];
           payments?: LocalPayment[];
+          expenses?: LocalExpense[];
+          returns?: LocalReturn[];
+          cashHandovers?: LocalCashHandover[];
           deletedProductIds?: string[];
           deletedCustomerIds?: string[];
+          rolledBackSaleIds?: string[];
+          deletedPaymentIds?: string[];
+          deletedExpenseIds?: string[];
+          deletedReturnIds?: string[];
+          deletedHandoverIds?: string[];
         } | null;
         error: { message: string } | null;
       }>)("sp_sync_overview", {
@@ -996,8 +1127,16 @@ export async function fetchNetworkOverview(opts: {
             customers?: LocalCustomer[];
             sales?: LocalSale[];
             payments?: LocalPayment[];
+            expenses?: LocalExpense[];
+            returns?: LocalReturn[];
+            cashHandovers?: LocalCashHandover[];
             deletedProductIds?: string[];
             deletedCustomerIds?: string[];
+            rolledBackSaleIds?: string[];
+            deletedPaymentIds?: string[];
+            deletedExpenseIds?: string[];
+            deletedReturnIds?: string[];
+            deletedHandoverIds?: string[];
           } | null;
           error: { message: string } | null;
         }>)("sp_sync_overview", { _network_code: cfg.networkCode });
@@ -1011,6 +1150,9 @@ export async function fetchNetworkOverview(opts: {
         rawWorkers: data?.workers ?? [],
         rawSales: data?.sales ?? [],
         rawPayments: data?.payments ?? [],
+        rawExpenses: data?.expenses ?? [],
+        rawReturns: data?.returns ?? [],
+        rawHandovers: data?.cashHandovers ?? [],
         rawCustomers: data?.customers ?? [],
         rawProducts: data?.products ?? [],
         date: opts.date,
@@ -1022,6 +1164,11 @@ export async function fetchNetworkOverview(opts: {
         authLogs: Array.isArray(data?.authLogs) ? data!.authLogs : [],
         deletedProductIds: Array.isArray(data?.deletedProductIds) ? data!.deletedProductIds : [],
         deletedCustomerIds: Array.isArray(data?.deletedCustomerIds) ? data!.deletedCustomerIds : [],
+        rolledBackSaleIds: Array.isArray(data?.rolledBackSaleIds) ? data!.rolledBackSaleIds : [],
+        deletedPaymentIds: Array.isArray(data?.deletedPaymentIds) ? data!.deletedPaymentIds : [],
+        deletedExpenseIds: Array.isArray(data?.deletedExpenseIds) ? data!.deletedExpenseIds : [],
+        deletedReturnIds: Array.isArray(data?.deletedReturnIds) ? data!.deletedReturnIds : [],
+        deletedHandoverIds: Array.isArray(data?.deletedHandoverIds) ? data!.deletedHandoverIds : [],
       };
     }
 
@@ -1042,20 +1189,31 @@ export async function fetchNetworkOverview(opts: {
         workers: Array.isArray(res.workers) ? res.workers : [],
         sales: Array.isArray(res.sales) ? res.sales : [],
         payments: Array.isArray(res.payments) ? res.payments : [],
+        expenses: Array.isArray(res.expenses) ? res.expenses : [],
+        returns: Array.isArray(res.returns) ? res.returns : [],
+        cashHandovers: Array.isArray(res.cashHandovers) ? res.cashHandovers : [],
         customers: Array.isArray(res.customers) ? res.customers : [],
         products: Array.isArray(res.products) ? res.products : [],
         hourlyChart: Array.isArray(res.hourlyChart) ? res.hourlyChart : [],
         productSummary: Array.isArray(res.productSummary) ? res.productSummary : [],
         deletedProductIds: Array.isArray(res.deletedProductIds) ? res.deletedProductIds : [],
         deletedCustomerIds: Array.isArray(res.deletedCustomerIds) ? res.deletedCustomerIds : [],
+        rolledBackSaleIds: Array.isArray(res.rolledBackSaleIds) ? res.rolledBackSaleIds : [],
+        deletedPaymentIds: Array.isArray(res.deletedPaymentIds) ? res.deletedPaymentIds : [],
+        deletedExpenseIds: Array.isArray(res.deletedExpenseIds) ? res.deletedExpenseIds : [],
+        deletedReturnIds: Array.isArray(res.deletedReturnIds) ? res.deletedReturnIds : [],
+        deletedHandoverIds: Array.isArray(res.deletedHandoverIds) ? res.deletedHandoverIds : [],
       };
     }
   }
 
   // Fallback seamlessly to local device DB (also lets single-device owners view Boss dashboard cleanly!)
-  const [sales, payments, customers, products] = await Promise.all([
+  const [sales, payments, expenses, returns, cashHandovers, customers, products] = await Promise.all([
     listLocalSales({ includeRolledBack: false }),
     listLocalPayments(),
+    listLocalExpenses(),
+    listLocalReturns(),
+    listLocalCashHandovers(),
     listLocalCustomers(),
     listLocalProducts(),
   ]);
@@ -1076,6 +1234,9 @@ export async function fetchNetworkOverview(opts: {
     ],
     rawSales: sales as unknown as LocalSale[],
     rawPayments: payments as unknown as LocalPayment[],
+    rawExpenses: expenses,
+    rawReturns: returns,
+    rawHandovers: cashHandovers,
     rawCustomers: customers,
     rawProducts: products,
     date: opts.date,

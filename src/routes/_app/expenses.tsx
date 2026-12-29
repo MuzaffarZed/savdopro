@@ -140,8 +140,8 @@ function ExpensesPage() {
           />
         </div>
 
-        {/* Scope filter */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {/* Scope filter — wraps cleanly on 390px mobile without touching/clipping edges */}
+        <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: "all", label: `Barchasi (${expenses.length})` },
             {
@@ -191,8 +191,8 @@ function ExpensesPage() {
                         className={cn(
                           "text-[10px]",
                           exp.scope === "company"
-                            ? "border-amber-500/40 bg-amber-500/12 text-amber-400"
-                            : "border-sky-500/40 bg-sky-500/12 text-sky-400"
+                            ? "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                            : "border-sky-500/40 bg-sky-500/12 text-sky-600 dark:text-sky-400"
                         )}
                       >
                         {exp.scope === "company" ? "🏢 Ishxona" : "👤 O'zim uchun"}
@@ -211,7 +211,9 @@ function ExpensesPage() {
                     <span
                       className={cn(
                         "font-mono font-bold text-sm tabular-nums",
-                        exp.scope === "company" ? "text-amber-400" : "text-sky-400"
+                        exp.scope === "company"
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-sky-600 dark:text-sky-400"
                       )}
                     >
                       -{fmtMoney(exp.amount)}

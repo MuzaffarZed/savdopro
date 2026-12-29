@@ -96,11 +96,16 @@ CREATE TABLE IF NOT EXISTS public.sp_sync_customers (
   PRIMARY KEY (network_code, id)
 );
 
+ALTER TABLE public.sp_sync_products
+  ADD COLUMN IF NOT EXISTS price_updated_at TIMESTAMPTZ;
+
 ALTER TABLE public.sp_sync_customers
   ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS image_url TEXT,
   ADD COLUMN IF NOT EXISTS credit_limit NUMERIC NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS debt_promise_date TEXT,
+  ADD COLUMN IF NOT EXISTS debt_promise_note TEXT,
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 CREATE TABLE IF NOT EXISTS public.sp_sync_sales (
@@ -332,8 +337,68 @@ BEGIN
 END;
 $$;
 
--- Sotuv, to'lov, tovar va mijoz (rasm + GPS bilan) yuborish RPC (Kanal paroli tekshiruvi bilan)
+CREATE TABLE IF NOT EXISTS public.sp_sync_expenses (
+  network_code TEXT NOT NULL REFERENCES public.sp_networks(code) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL,
+  id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'company',
+  category TEXT NOT NULL DEFAULT 'Rasxod',
+  amount NUMERIC NOT NULL DEFAULT 0,
+  note TEXT,
+  worker_id TEXT NOT NULL DEFAULT 'local-owner',
+  worker_name TEXT NOT NULL DEFAULT 'Ishchi',
+  branch_id TEXT,
+  shift_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (network_code, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS public.sp_sync_returns (
+  network_code TEXT NOT NULL REFERENCES public.sp_networks(code) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL,
+  id TEXT NOT NULL,
+  customer_id TEXT,
+  customer_name TEXT,
+  refund_method TEXT NOT NULL DEFAULT 'debt_reduce',
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  total_return NUMERIC NOT NULL DEFAULT 0,
+  note TEXT,
+  worker_id TEXT NOT NULL DEFAULT 'local-owner',
+  worker_name TEXT NOT NULL DEFAULT 'Ishchi',
+  warehouse_id TEXT,
+  branch_id TEXT,
+  shift_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (network_code, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS public.sp_sync_cash_handovers (
+  network_code TEXT NOT NULL REFERENCES public.sp_networks(code) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL,
+  id TEXT NOT NULL,
+  worker_id TEXT NOT NULL DEFAULT 'local-owner',
+  worker_name TEXT NOT NULL DEFAULT 'Ishchi',
+  amount NUMERIC NOT NULL DEFAULT 0,
+  handover_type TEXT NOT NULL DEFAULT 'cash',
+  note TEXT,
+  confirmed_by TEXT DEFAULT 'Boshliq',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (network_code, idempotency_key)
+);
+
+ALTER TABLE public.sp_sync_expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sp_sync_returns ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sp_sync_cash_handovers ENABLE ROW LEVEL SECURITY;
+
+-- Sotuv, to'lov, rasxod, vozvrat, tovar va mijoz yuborish RPC
 DROP FUNCTION IF EXISTS public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB);
+DROP FUNCTION IF EXISTS public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB, TEXT);
 CREATE OR REPLACE FUNCTION public.sp_sync_push(
   _network_code TEXT,
   _worker JSONB,
@@ -341,7 +406,10 @@ CREATE OR REPLACE FUNCTION public.sp_sync_push(
   _customers JSONB DEFAULT '[]'::jsonb,
   _sales JSONB DEFAULT '[]'::jsonb,
   _payments JSONB DEFAULT '[]'::jsonb,
-  _password_hash TEXT DEFAULT NULL
+  _password_hash TEXT DEFAULT NULL,
+  _expenses JSONB DEFAULT '[]'::jsonb,
+  _returns JSONB DEFAULT '[]'::jsonb,
+  _cash_handovers JSONB DEFAULT '[]'::jsonb
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -394,7 +462,7 @@ BEGIN
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(_products)
   LOOP
-    INSERT INTO public.sp_sync_products (network_code, id, name, category, unit, sell_price, cost_price, pinned, in_chart, sort_order, updated_at, deleted_at)
+    INSERT INTO public.sp_sync_products (network_code, id, name, category, unit, sell_price, cost_price, pinned, in_chart, sort_order, updated_at, price_updated_at, deleted_at)
     VALUES (
       _network_code,
       v_item->>'id',
@@ -407,18 +475,20 @@ BEGIN
       COALESCE((v_item->>'in_chart')::boolean, true),
       (v_item->>'sort_order')::int,
       COALESCE((v_item->>'updated_at')::timestamptz, now()),
+      (v_item->>'price_updated_at')::timestamptz,
       (v_item->>'deleted_at')::timestamptz
     )
     ON CONFLICT (network_code, id) DO UPDATE SET
       name = EXCLUDED.name,
       category = EXCLUDED.category,
       unit = EXCLUDED.unit,
-      sell_price = EXCLUDED.sell_price,
-      cost_price = EXCLUDED.cost_price,
+      sell_price = CASE WHEN EXCLUDED.updated_at >= sp_sync_products.updated_at THEN EXCLUDED.sell_price ELSE sp_sync_products.sell_price END,
+      cost_price = CASE WHEN EXCLUDED.updated_at >= sp_sync_products.updated_at THEN EXCLUDED.cost_price ELSE sp_sync_products.cost_price END,
       pinned = EXCLUDED.pinned,
       in_chart = EXCLUDED.in_chart,
       sort_order = EXCLUDED.sort_order,
-      updated_at = EXCLUDED.updated_at,
+      updated_at = GREATEST(EXCLUDED.updated_at, sp_sync_products.updated_at),
+      price_updated_at = COALESCE(EXCLUDED.price_updated_at, sp_sync_products.price_updated_at),
       deleted_at = COALESCE(EXCLUDED.deleted_at, sp_sync_products.deleted_at);
   END LOOP;
 
@@ -426,7 +496,7 @@ BEGIN
   LOOP
     INSERT INTO public.sp_sync_customers (
       network_code, id, name, phone, address, latitude, longitude, image_url, credit_limit,
-      opening_balance, pinned, created_by, worker_name, created_at, updated_at, deleted_at
+      debt_promise_date, debt_promise_note, opening_balance, pinned, created_by, worker_name, created_at, updated_at, deleted_at
     )
     VALUES (
       _network_code,
@@ -438,6 +508,8 @@ BEGIN
       CASE WHEN v_item->>'longitude' IS NOT NULL AND v_item->>'longitude' <> '' THEN (v_item->>'longitude')::double precision ELSE NULL END,
       NULLIF(v_item->>'image_url', ''),
       COALESCE((v_item->>'credit_limit')::numeric, 0),
+      NULLIF(v_item->>'debt_promise_date', ''),
+      NULLIF(v_item->>'debt_promise_note', ''),
       COALESCE((v_item->>'opening_balance')::numeric, 0),
       COALESCE((v_item->>'pinned')::boolean, false),
       v_item->>'created_by',
@@ -453,7 +525,9 @@ BEGIN
       latitude = COALESCE(EXCLUDED.latitude, sp_sync_customers.latitude),
       longitude = COALESCE(EXCLUDED.longitude, sp_sync_customers.longitude),
       image_url = COALESCE(EXCLUDED.image_url, sp_sync_customers.image_url),
-      credit_limit = CASE WHEN EXCLUDED.credit_limit > 0 THEN EXCLUDED.credit_limit ELSE sp_sync_customers.credit_limit END,
+      credit_limit = EXCLUDED.credit_limit,
+      debt_promise_date = EXCLUDED.debt_promise_date,
+      debt_promise_note = EXCLUDED.debt_promise_note,
       opening_balance = EXCLUDED.opening_balance,
       pinned = EXCLUDED.pinned,
       updated_at = COALESCE(EXCLUDED.updated_at, now()),
@@ -495,7 +569,13 @@ BEGIN
     )
     ON CONFLICT (network_code, idempotency_key) DO UPDATE SET
       status = EXCLUDED.status,
+      customer_id = EXCLUDED.customer_id,
+      customer_name = EXCLUDED.customer_name,
+      subtotal = EXCLUDED.subtotal,
+      discount_amount = EXCLUDED.discount_amount,
       total_sale = EXCLUDED.total_sale,
+      total_cost = EXCLUDED.total_cost,
+      profit = EXCLUDED.profit,
       amount_paid = EXCLUDED.amount_paid,
       remaining_debt = EXCLUDED.remaining_debt,
       payment_method = EXCLUDED.payment_method,
@@ -536,6 +616,95 @@ BEGIN
       deleted_at = EXCLUDED.deleted_at,
       synced_at = now();
     v_accepted_payments := v_accepted_payments || jsonb_build_array(COALESCE(v_item->>'idempotency_key', v_item->>'id'));
+  END LOOP;
+
+  FOR v_item IN SELECT * FROM jsonb_array_elements(COALESCE(_expenses, '[]'::jsonb))
+  LOOP
+    INSERT INTO public.sp_sync_expenses (
+      network_code, idempotency_key, id, scope, category, amount, note,
+      worker_id, worker_name, branch_id, shift_id, created_at, deleted_at
+    )
+    VALUES (
+      _network_code,
+      COALESCE(v_item->>'idempotency_key', v_item->>'id'),
+      v_item->>'id',
+      COALESCE(v_item->>'scope', 'company'),
+      COALESCE(v_item->>'category', 'Rasxod'),
+      COALESCE((v_item->>'amount')::numeric, 0),
+      v_item->>'note',
+      COALESCE(v_item->>'worker_id', v_worker_id),
+      COALESCE(v_item->>'worker_name', v_worker_name),
+      v_item->>'branch_id',
+      v_item->>'shift_id',
+      COALESCE((v_item->>'created_at')::timestamptz, now()),
+      (v_item->>'deleted_at')::timestamptz
+    )
+    ON CONFLICT (network_code, idempotency_key) DO UPDATE SET
+      scope = EXCLUDED.scope,
+      category = EXCLUDED.category,
+      amount = EXCLUDED.amount,
+      note = EXCLUDED.note,
+      deleted_at = COALESCE(EXCLUDED.deleted_at, sp_sync_expenses.deleted_at),
+      synced_at = now();
+  END LOOP;
+
+  FOR v_item IN SELECT * FROM jsonb_array_elements(COALESCE(_returns, '[]'::jsonb))
+  LOOP
+    INSERT INTO public.sp_sync_returns (
+      network_code, idempotency_key, id, customer_id, customer_name, refund_method,
+      items, total_return, note, worker_id, worker_name, warehouse_id, branch_id, shift_id, created_at, deleted_at
+    )
+    VALUES (
+      _network_code,
+      COALESCE(v_item->>'idempotency_key', v_item->>'id'),
+      v_item->>'id',
+      v_item->>'customer_id',
+      v_item->>'customer_name',
+      COALESCE(v_item->>'refund_method', 'debt_reduce'),
+      COALESCE(v_item->'items', '[]'::jsonb),
+      COALESCE((v_item->>'total_return')::numeric, 0),
+      v_item->>'note',
+      COALESCE(v_item->>'worker_id', v_worker_id),
+      COALESCE(v_item->>'worker_name', v_worker_name),
+      v_item->>'warehouse_id',
+      v_item->>'branch_id',
+      v_item->>'shift_id',
+      COALESCE((v_item->>'created_at')::timestamptz, now()),
+      (v_item->>'deleted_at')::timestamptz
+    )
+    ON CONFLICT (network_code, idempotency_key) DO UPDATE SET
+      refund_method = EXCLUDED.refund_method,
+      items = EXCLUDED.items,
+      total_return = EXCLUDED.total_return,
+      note = EXCLUDED.note,
+      deleted_at = COALESCE(EXCLUDED.deleted_at, sp_sync_returns.deleted_at),
+      synced_at = now();
+  END LOOP;
+
+  FOR v_item IN SELECT * FROM jsonb_array_elements(COALESCE(_cash_handovers, '[]'::jsonb))
+  LOOP
+    INSERT INTO public.sp_sync_cash_handovers (
+      network_code, idempotency_key, id, worker_id, worker_name, amount, handover_type,
+      note, confirmed_by, created_at, deleted_at
+    )
+    VALUES (
+      _network_code,
+      COALESCE(v_item->>'idempotency_key', v_item->>'id'),
+      v_item->>'id',
+      COALESCE(v_item->>'worker_id', v_worker_id),
+      COALESCE(v_item->>'worker_name', v_worker_name),
+      COALESCE((v_item->>'amount')::numeric, 0),
+      COALESCE(v_item->>'handover_type', 'cash'),
+      v_item->>'note',
+      COALESCE(v_item->>'confirmed_by', 'Boshliq'),
+      COALESCE((v_item->>'created_at')::timestamptz, now()),
+      (v_item->>'deleted_at')::timestamptz
+    )
+    ON CONFLICT (network_code, idempotency_key) DO UPDATE SET
+      amount = EXCLUDED.amount,
+      note = EXCLUDED.note,
+      deleted_at = COALESCE(EXCLUDED.deleted_at, sp_sync_cash_handovers.deleted_at),
+      synced_at = now();
   END LOOP;
 
   RETURN jsonb_build_object(
@@ -583,8 +752,16 @@ BEGIN
     'customers', COALESCE((SELECT jsonb_agg(row_to_json(c)) FROM public.sp_sync_customers c WHERE c.network_code = v_code AND c.deleted_at IS NULL), '[]'::jsonb),
     'deletedProductIds', COALESCE((SELECT jsonb_agg(p.id) FROM public.sp_sync_products p WHERE p.network_code = v_code AND p.deleted_at IS NOT NULL), '[]'::jsonb),
     'deletedCustomerIds', COALESCE((SELECT jsonb_agg(c.id) FROM public.sp_sync_customers c WHERE c.network_code = v_code AND c.deleted_at IS NOT NULL), '[]'::jsonb),
+    'rolledBackSaleIds', COALESCE((SELECT jsonb_agg(s.id) FROM public.sp_sync_sales s WHERE s.network_code = v_code AND s.status = 'rolled_back'), '[]'::jsonb),
+    'deletedPaymentIds', COALESCE((SELECT jsonb_agg(pay.id) FROM public.sp_sync_payments pay WHERE pay.network_code = v_code AND pay.deleted_at IS NOT NULL), '[]'::jsonb),
+    'deletedExpenseIds', COALESCE((SELECT jsonb_agg(e.id) FROM public.sp_sync_expenses e WHERE e.network_code = v_code AND e.deleted_at IS NOT NULL), '[]'::jsonb),
+    'deletedReturnIds', COALESCE((SELECT jsonb_agg(r.id) FROM public.sp_sync_returns r WHERE r.network_code = v_code AND r.deleted_at IS NOT NULL), '[]'::jsonb),
+    'deletedHandoverIds', COALESCE((SELECT jsonb_agg(h.id) FROM public.sp_sync_cash_handovers h WHERE h.network_code = v_code AND h.deleted_at IS NOT NULL), '[]'::jsonb),
     'sales', COALESCE((SELECT jsonb_agg(row_to_json(s) ORDER BY s.created_at DESC) FROM public.sp_sync_sales s WHERE s.network_code = v_code AND s.status <> 'rolled_back'), '[]'::jsonb),
-    'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = v_code AND pay.deleted_at IS NULL), '[]'::jsonb)
+    'payments', COALESCE((SELECT jsonb_agg(row_to_json(pay) ORDER BY pay.created_at DESC) FROM public.sp_sync_payments pay WHERE pay.network_code = v_code AND pay.deleted_at IS NULL), '[]'::jsonb),
+    'expenses', COALESCE((SELECT jsonb_agg(row_to_json(e) ORDER BY e.created_at DESC) FROM public.sp_sync_expenses e WHERE e.network_code = v_code AND e.deleted_at IS NULL), '[]'::jsonb),
+    'returns', COALESCE((SELECT jsonb_agg(row_to_json(r) ORDER BY r.created_at DESC) FROM public.sp_sync_returns r WHERE r.network_code = v_code AND r.deleted_at IS NULL), '[]'::jsonb),
+    'cashHandovers', COALESCE((SELECT jsonb_agg(row_to_json(h) ORDER BY h.created_at DESC) FROM public.sp_sync_cash_handovers h WHERE h.network_code = v_code AND h.deleted_at IS NULL), '[]'::jsonb)
   );
 END;
 $$;
@@ -822,7 +999,7 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.sp_network_register_or_verify(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sp_sync_push(TEXT, JSONB, JSONB, JSONB, JSONB, JSONB, TEXT, JSONB, JSONB, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_sync_overview(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_super_admin_overview(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sp_tg_sync_state(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, JSONB) TO anon, authenticated;

@@ -312,6 +312,8 @@ export interface LocalCashHandover {
   note: string | null;
   confirmed_by: string;
   created_at: string;
+  deleted_at?: string | null;
+  idempotency_key?: string;
 }
 
 export interface LocalExpense {
@@ -323,6 +325,7 @@ export interface LocalExpense {
   worker_id: string;
   worker_name: string;
   branch_id?: string | null;
+  shift_id?: string | null;
   created_at: string;
   deleted_at?: string | null;
   idempotency_key: string;
@@ -349,6 +352,8 @@ export interface LocalReturn {
   worker_name: string;
   warehouse_id: string | null;
   branch_id: string | null;
+  shift_id?: string | null;
+  batch_ids?: string[];
   created_at: string;
   deleted_at?: string | null;
   idempotency_key: string;
@@ -1541,8 +1546,14 @@ export async function recalcCustomerBalance(customerId: string, existingDb?: IDB
   });
   const newBal = roundMoney(localLedgerBal + safeNumber(cust.external_balance_offset, 0));
 
-  if (cust.balance !== newBal) {
-    await db.put(STORES.customers, { ...cust, balance: newBal });
+  if (cust.balance !== newBal || (newBal <= 0 && cust.debt_promise_date)) {
+    const patch: Partial<LocalCustomer> = { balance: newBal };
+    if (newBal <= 0 && cust.debt_promise_date) {
+      patch.debt_promise_date = null;
+      patch.debt_promise_note = null;
+      patch.updated_at = new Date().toISOString();
+    }
+    await db.put(STORES.customers, { ...cust, ...patch });
     notifyChange(STORES.customers);
   }
   return newBal;
@@ -1581,22 +1592,33 @@ export async function getLocalActiveShift(warehouseId?: string): Promise<LocalSh
 
 export async function computeShiftLiveStats(shiftId: string, existingDb?: IDBPDatabase) {
   const db = existingDb ?? (await ensureLocalDB());
-  const [allSales, allPayments] = await Promise.all([
+  const [allSales, allPayments, allExpenses, allReturns] = await Promise.all([
     db.getAll(STORES.sales) as Promise<LocalSale[]>,
     db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+    db.getAll(STORES.expenses) as Promise<LocalExpense[]>,
+    db.getAll(STORES.returns) as Promise<LocalReturn[]>,
   ]);
-  const sales = allSales.filter((s) => s.shift_id === shiftId && s.status === "completed");
-  const debtPays = allPayments.filter((p) => p.shift_id === shiftId && !p.sale_id);
+  const sales = allSales.filter((s) => s.shift_id === shiftId && s.status === "completed" && !s.deleted_at);
+  const debtPays = allPayments.filter((p) => p.shift_id === shiftId && !p.sale_id && !p.deleted_at);
+  const shiftExpenses = allExpenses.filter((e) => e.shift_id === shiftId && !e.deleted_at);
+  const shiftCashRefunds = allReturns.filter(
+    (r) => r.shift_id === shiftId && r.refund_method === "cash_refund" && !r.deleted_at
+  );
 
   const cashFromSales = sales.reduce((acc, s) => acc + safeNumber(s.cash_paid, s.payment_method === "cash" ? s.amount_paid : 0), 0);
   const clickFromSales = sales.reduce((acc, s) => acc + safeNumber(s.click_paid, s.payment_method === "click" ? s.amount_paid : 0), 0);
   const cashFromDebt = debtPays.filter((p) => p.method === "cash").reduce((acc, p) => acc + safeNumber(p.amount, 0), 0);
   const clickFromDebt = debtPays.filter((p) => p.method === "click").reduce((acc, p) => acc + safeNumber(p.amount, 0), 0);
+  const expensesTotal = shiftExpenses.reduce((acc, e) => acc + safeNumber(e.amount, 0), 0);
+  const cashRefundsTotal = shiftCashRefunds.reduce((acc, r) => acc + safeNumber(r.total_return, 0), 0);
 
   return {
     count: sales.length,
     sales: sales.reduce((acc, s) => acc + safeNumber(s.total_sale, 0), 0),
-    cash: cashFromSales + cashFromDebt,
+    cash: roundMoney(cashFromSales + cashFromDebt - expensesTotal - cashRefundsTotal),
+    grossCash: roundMoney(cashFromSales + cashFromDebt),
+    expenses: roundMoney(expensesTotal),
+    cashRefunds: roundMoney(cashRefundsTotal),
     click: clickFromSales + clickFromDebt,
     debt: sales.reduce((acc, s) => acc + safeNumber(s.remaining_debt, 0), 0),
   };
@@ -2021,10 +2043,13 @@ export async function updateLocalSalePayment(
   };
   await db.put(STORES.sales, next);
 
-  // Replace sale-linked payment rows accurately
+  // Soft-delete replaced sale-linked payment rows so sync propagates removals cleanly
+  const now = new Date().toISOString();
   const allPays = (await db.getAll(STORES.payments)) as LocalPayment[];
   for (const p of allPays) {
-    if (p.sale_id === saleId) await db.delete(STORES.payments, p.id);
+    if (p.sale_id === saleId && !p.deleted_at) {
+      await db.put(STORES.payments, { ...p, deleted_at: now });
+    }
   }
   if (paid > 0) {
     await db.put(STORES.payments, {
@@ -2038,8 +2063,12 @@ export async function updateLocalSalePayment(
       method: paymentMethod,
       note: null,
       created_by: next.created_by,
+      worker_id: next.worker_id ?? null,
+      worker_name: next.cashier_name ?? null,
+      device_id: next.device_id ?? null,
       created_at: next.created_at,
       idempotency_key: `upd-${saleId}-${Date.now()}`,
+      deleted_at: null,
     } satisfies LocalPayment);
   }
 
@@ -2189,15 +2218,18 @@ export async function updateLocalSaleItems(
     }
   }
 
+  const discount = Math.max(0, safeNumber(prev.discount_amount, 0));
+  const finalSale = Math.max(0, roundMoney(totalSale - discount));
+
   const next: LocalSale = {
     ...prev,
     items: nextItems,
     subtotal: totalSale,
-    discount_amount: 0,
-    total_sale: totalSale,
+    discount_amount: discount,
+    total_sale: finalSale,
     total_cost: totalCost,
-    profit: totalSale - totalCost,
-    remaining_debt: Math.max(0, totalSale - prev.amount_paid),
+    profit: finalSale - totalCost,
+    remaining_debt: roundMoney(finalSale - prev.amount_paid),
   };
 
   await db.put(STORES.sales, next);
@@ -3005,7 +3037,19 @@ export function buildProductSyncKey(p: LocalProduct): string {
 }
 
 export function buildCustomerSyncKey(c: LocalCustomer): string {
-  return `cust:${c.id}:${c.updated_at || c.created_at}:${c.name}:${c.phone || ""}:${c.latitude ?? ""}:${c.longitude ?? ""}:${c.image_url?.length ?? 0}:${c.pinned ? 1 : 0}:${c.deleted_at || "a"}`;
+  return `cust:${c.id}:${c.updated_at || c.created_at}:${c.name}:${c.phone || ""}:${c.latitude ?? ""}:${c.longitude ?? ""}:${c.image_url?.length ?? 0}:${c.credit_limit ?? 0}:${c.debt_promise_date || ""}:${c.pinned ? 1 : 0}:${c.deleted_at || "a"}`;
+}
+
+export function buildExpenseSyncKey(e: LocalExpense): string {
+  return `exp:${e.idempotency_key || e.id}:${e.amount}:${e.scope}:${e.deleted_at || "a"}`;
+}
+
+export function buildReturnSyncKey(r: LocalReturn): string {
+  return `ret:${r.idempotency_key || r.id}:${r.total_return}:${r.refund_method}:${r.deleted_at || "a"}`;
+}
+
+export function buildHandoverSyncKey(h: LocalCashHandover): string {
+  return `hand:${h.idempotency_key || h.id}:${h.amount}:${h.handover_type}:${h.deleted_at || "a"}`;
 }
 
 export async function getSyncOutboxPayload(includeAll = false): Promise<{
@@ -3014,17 +3058,24 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
   customers: LocalCustomer[];
   sales: LocalSale[];
   payments: LocalPayment[];
+  expenses: LocalExpense[];
+  returns: LocalReturn[];
+  cashHandovers: LocalCashHandover[];
   pendingCount: number;
 }> {
   const db = await ensureLocalDB();
-  const [config, syncedMap, productsAll, customersAll, salesAll, paymentsAll] = await Promise.all([
-    readSyncConfigInternal(db),
-    getSyncedKeysMap(),
-    db.getAll(STORES.products) as Promise<LocalProduct[]>,
-    db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
-    db.getAll(STORES.sales) as Promise<LocalSale[]>,
-    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
-  ]);
+  const [config, syncedMap, productsAll, customersAll, salesAll, paymentsAll, expensesAll, returnsAll, handoversAll] =
+    await Promise.all([
+      readSyncConfigInternal(db),
+      getSyncedKeysMap(),
+      db.getAll(STORES.products) as Promise<LocalProduct[]>,
+      db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
+      db.getAll(STORES.sales) as Promise<LocalSale[]>,
+      db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+      db.getAll(STORES.expenses) as Promise<LocalExpense[]>,
+      db.getAll(STORES.returns) as Promise<LocalReturn[]>,
+      db.getAll(STORES.cash_handovers) as Promise<LocalCashHandover[]>,
+    ]);
 
   const unsyncedProducts = productsAll.filter((p) => includeAll || !syncedMap[buildProductSyncKey(p)]);
   const unsyncedCustomers = customersAll.filter((c) => includeAll || !syncedMap[buildCustomerSyncKey(c)]);
@@ -3046,13 +3097,25 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
     return includeAll || !syncedMap[k];
   });
 
+  const unsyncedExpenses = expensesAll.filter((e) => includeAll || !syncedMap[buildExpenseSyncKey(e)]);
+  const unsyncedReturns = returnsAll.filter((r) => includeAll || !syncedMap[buildReturnSyncKey(r)]);
+  const unsyncedHandovers = handoversAll.filter((h) => includeAll || !syncedMap[buildHandoverSyncKey(h)]);
+
   return {
     config,
     products: unsyncedProducts,
     customers: unsyncedCustomers,
     sales: unsyncedSales,
     payments: [...unsyncedPayments, ...saleLinkedPayments],
-    pendingCount: unsyncedSales.length + unsyncedPayments.length,
+    expenses: unsyncedExpenses,
+    returns: unsyncedReturns,
+    cashHandovers: unsyncedHandovers,
+    pendingCount:
+      unsyncedSales.length +
+      unsyncedPayments.length +
+      unsyncedExpenses.length +
+      unsyncedReturns.length +
+      unsyncedHandovers.length,
   };
 }
 
@@ -3061,8 +3124,16 @@ export async function applySyncedCatalogFromServer(payload: {
   customers?: Partial<LocalCustomer>[];
   sales?: Partial<LocalSale>[];
   payments?: Partial<LocalPayment>[];
+  expenses?: Partial<LocalExpense>[];
+  returns?: Partial<LocalReturn>[];
+  cashHandovers?: Partial<LocalCashHandover>[];
   deletedProductIds?: string[];
   deletedCustomerIds?: string[];
+  rolledBackSaleIds?: string[];
+  deletedPaymentIds?: string[];
+  deletedExpenseIds?: string[];
+  deletedReturnIds?: string[];
+  deletedHandoverIds?: string[];
   syncCustomerBalances?: boolean;
   onlyWorkerId?: string | null;
   onlyDeviceId?: string | null;
@@ -3074,13 +3145,24 @@ export async function applySyncedCatalogFromServer(payload: {
   let salesMerged = 0;
   let paymentsMerged = 0;
 
-  const [existingProducts, existingCustomers, syncedMap, salesAll, paymentsAll, returnsAll] = await Promise.all([
+  const [
+    existingProducts,
+    existingCustomers,
+    syncedMap,
+    salesAll,
+    paymentsAll,
+    returnsAll,
+    expensesAll,
+    handoversAll,
+  ] = await Promise.all([
     db.getAll(STORES.products) as Promise<LocalProduct[]>,
     db.getAll(STORES.customers) as Promise<LocalCustomer[]>,
     getSyncedKeysMap(),
     db.getAll(STORES.sales) as Promise<LocalSale[]>,
     db.getAll(STORES.payments) as Promise<LocalPayment[]>,
     db.getAll(STORES.returns) as Promise<LocalReturn[]>,
+    db.getAll(STORES.expenses) as Promise<LocalExpense[]>,
+    db.getAll(STORES.cash_handovers) as Promise<LocalCashHandover[]>,
   ]);
 
   // Apply remote soft-deletes (tombstones) cleanly across devices
@@ -3105,6 +3187,9 @@ export async function applySyncedCatalogFromServer(payload: {
     if (!syncedMap[buildProductSyncKey(p)]) dirtyProductIds.add(p.id);
   }
   const dirtyCustomerIds = new Set<string>();
+  for (const c of existingCustomers) {
+    if (!syncedMap[buildCustomerSyncKey(c)]) dirtyCustomerIds.add(c.id);
+  }
   for (const s of salesAll) {
     const k = `sale:${s.idempotency_key || s.id}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`;
     if (!syncedMap[k] && s.customer_id) dirtyCustomerIds.add(s.customer_id);
@@ -3112,6 +3197,9 @@ export async function applySyncedCatalogFromServer(payload: {
   for (const p of paymentsAll) {
     const k = `pay:${p.idempotency_key || p.id}:${p.amount}:${p.method}:${p.deleted_at || "a"}`;
     if (!syncedMap[k] && p.customer_id) dirtyCustomerIds.add(p.customer_id);
+  }
+  for (const r of returnsAll) {
+    if (!syncedMap[buildReturnSyncKey(r)] && r.customer_id) dirtyCustomerIds.add(r.customer_id);
   }
 
   const prodById = new Map(existingProducts.map((p) => [p.id, p]));
@@ -3143,6 +3231,7 @@ export async function applySyncedCatalogFromServer(payload: {
           in_chart: rp.in_chart ?? true,
           sort_order: rp.sort_order,
           updated_at: rp.updated_at ?? now,
+          price_updated_at: rp.price_updated_at ?? rp.updated_at ?? now,
           created_at: rp.created_at ?? now,
           deleted_at: rp.deleted_at ?? null,
         };
@@ -3155,25 +3244,43 @@ export async function applySyncedCatalogFromServer(payload: {
         if (dirtyProductIds.has(existing.id)) continue;
         if (existing.updated_at && rp.updated_at && existing.updated_at > rp.updated_at) continue;
 
-        // Safely update price/order/flags if server carries a genuinely newer update
         const nextSell = rp.sell_price !== undefined ? safeNumber(rp.sell_price, existing.sell_price) : existing.sell_price;
         const nextCost = rp.cost_price !== undefined ? safeNumber(rp.cost_price, existing.cost_price) : existing.cost_price;
         const nextOrder = rp.sort_order ?? existing.sort_order;
+        const nextName = rp.name ? rp.name.trim() : existing.name;
+        const nextCategory = rp.category !== undefined ? rp.category : existing.category;
+        const nextUnit = rp.unit !== undefined ? (rp.unit || existing.unit) : existing.unit;
+        const nextPinned = rp.pinned !== undefined ? rp.pinned : existing.pinned;
+        const nextInChart = rp.in_chart !== undefined ? rp.in_chart : existing.in_chart;
+        const metaChanged =
+          nextName !== existing.name ||
+          nextCategory !== existing.category ||
+          nextUnit !== existing.unit ||
+          nextPinned !== existing.pinned ||
+          nextInChart !== existing.in_chart;
+
         if (
           nextSell !== existing.sell_price ||
           nextCost !== existing.cost_price ||
-          nextOrder !== existing.sort_order
+          nextOrder !== existing.sort_order ||
+          metaChanged
         ) {
           const remoteTs = rp.updated_at || now;
           const updated: LocalProduct = {
             ...existing,
+            name: nextName,
+            category: nextCategory,
+            unit: nextUnit,
             sell_price: nextSell,
             cost_price: nextCost,
             sort_order: nextOrder,
-            pinned: rp.pinned !== undefined ? rp.pinned : existing.pinned,
-            in_chart: rp.in_chart !== undefined ? rp.in_chart : existing.in_chart,
+            pinned: nextPinned,
+            in_chart: nextInChart,
             updated_at: remoteTs,
-            price_updated_at: nextSell !== existing.sell_price ? remoteTs : existing.price_updated_at,
+            price_updated_at:
+              nextSell !== existing.sell_price
+                ? rp.price_updated_at || remoteTs
+                : existing.price_updated_at ?? rp.price_updated_at ?? null,
           };
           await db.put(STORES.products, updated);
           if (nextSell !== existing.sell_price) {
@@ -3236,9 +3343,12 @@ export async function applySyncedCatalogFromServer(payload: {
           external_balance_offset: roundMoney(remoteBal - opBal),
           credit_limit: safeNumber(rc.credit_limit, 0),
           pinned: rc.pinned ?? false,
+          debt_promise_date: rc.debt_promise_date ?? null,
+          debt_promise_note: rc.debt_promise_note ?? null,
           created_by: rc.created_by ?? null,
           worker_name: rc.worker_name ?? null,
           created_at: rc.created_at ?? now,
+          updated_at: rc.updated_at ?? now,
           deleted_at: rc.deleted_at ?? null,
         };
         await db.put(STORES.customers, created);
@@ -3257,7 +3367,9 @@ export async function applySyncedCatalogFromServer(payload: {
         const needLng = existing.longitude == null && rc.longitude != null;
         const needImg = !existing.image_url && !!rc.image_url;
         const needLimit = !(existing.credit_limit > 0) && safeNumber(rc.credit_limit, 0) > 0;
+        const needPromise = !existing.debt_promise_date && !!rc.debt_promise_date;
         const remoteNewer =
+          !dirtyCustomerIds.has(existing.id) &&
           !!rc.updated_at &&
           !!existing.updated_at &&
           String(rc.updated_at) > String(existing.updated_at);
@@ -3269,9 +3381,11 @@ export async function applySyncedCatalogFromServer(payload: {
             (rc.latitude ?? null) !== existing.latitude ||
             (rc.longitude ?? null) !== existing.longitude ||
             (rc.image_url ?? null) !== existing.image_url ||
+            (rc.debt_promise_date ?? null) !== (existing.debt_promise_date ?? null) ||
+            (rc.debt_promise_note ?? null) !== (existing.debt_promise_note ?? null) ||
             safeNumber(rc.credit_limit, existing.credit_limit) !== existing.credit_limit);
 
-        if (shouldSyncBal || needPhone || needAddr || needLat || needLng || needImg || needLimit || needRemoteUpdate) {
+        if (shouldSyncBal || needPhone || needAddr || needLat || needLng || needImg || needLimit || needPromise || needRemoteUpdate) {
           const localOnlyBal = computeCustomerBalance({
             opening_balance: existing.opening_balance,
             completedSales: completedSalesByCust.get(existing.id) ?? [],
@@ -3287,6 +3401,12 @@ export async function applySyncedCatalogFromServer(payload: {
             latitude: remoteNewer ? (rc.latitude ?? existing.latitude ?? null) : (existing.latitude ?? rc.latitude ?? null),
             longitude: remoteNewer ? (rc.longitude ?? existing.longitude ?? null) : (existing.longitude ?? rc.longitude ?? null),
             image_url: remoteNewer ? (rc.image_url ?? existing.image_url ?? null) : (existing.image_url ?? rc.image_url ?? null),
+            debt_promise_date: remoteNewer
+              ? (rc.debt_promise_date ?? null)
+              : (existing.debt_promise_date ?? rc.debt_promise_date ?? null),
+            debt_promise_note: remoteNewer
+              ? (rc.debt_promise_note ?? null)
+              : (existing.debt_promise_note ?? rc.debt_promise_note ?? null),
             credit_limit: remoteNewer
               ? safeNumber(rc.credit_limit, existing.credit_limit)
               : existing.credit_limit > 0
@@ -3307,18 +3427,70 @@ export async function applySyncedCatalogFromServer(payload: {
     }
   }
 
-  // Merge synced sales & payments (so opening muzaffarzed.github.io/savdopro/ on PC shows full history)
-  if ((Array.isArray(payload.sales) && payload.sales.length > 0) || (Array.isArray(payload.payments) && payload.payments.length > 0)) {
-    const existingSaleKeys = new Set(
-      salesAll.map((s) => s.idempotency_key || s.id)
-    );
-    const existingSaleIds = new Set(salesAll.map((s) => s.id));
-    const existingPayKeys = new Set(
-      paymentsAll.map((p) => p.idempotency_key || p.id)
-    );
-    const existingPayIds = new Set(paymentsAll.map((p) => p.id));
+  const rolledSaleSet = new Set(payload.rolledBackSaleIds ?? []);
+  const delPaySet = new Set(payload.deletedPaymentIds ?? []);
+  const delExpSet = new Set(payload.deletedExpenseIds ?? []);
+  const delRetSet = new Set(payload.deletedReturnIds ?? []);
+  const delHandSet = new Set(payload.deletedHandoverIds ?? []);
+
+  const hasTxPayload =
+    (Array.isArray(payload.sales) && payload.sales.length > 0) ||
+    (Array.isArray(payload.payments) && payload.payments.length > 0) ||
+    (Array.isArray(payload.expenses) && payload.expenses.length > 0) ||
+    (Array.isArray(payload.returns) && payload.returns.length > 0) ||
+    (Array.isArray(payload.cashHandovers) && payload.cashHandovers.length > 0) ||
+    rolledSaleSet.size > 0 ||
+    delPaySet.size > 0 ||
+    delExpSet.size > 0 ||
+    delRetSet.size > 0 ||
+    delHandSet.size > 0;
+
+  // Merge synced sales, payments, expenses, returns, handovers
+  if (hasTxPayload) {
+    const existingSaleByKey = new Map<string, LocalSale>();
+    const existingSaleById = new Map<string, LocalSale>();
+    for (const s of salesAll) {
+      existingSaleById.set(s.id, s);
+      existingSaleByKey.set(s.idempotency_key || s.id, s);
+    }
+    const existingPayByKey = new Map<string, LocalPayment>();
+    const existingPayById = new Map<string, LocalPayment>();
+    for (const p of paymentsAll) {
+      existingPayById.set(p.id, p);
+      existingPayByKey.set(p.idempotency_key || p.id, p);
+    }
+    const existingExpByKey = new Map(expensesAll.map((e) => [e.idempotency_key || e.id, e]));
+    const existingExpById = new Map(expensesAll.map((e) => [e.id, e]));
+    const existingRetByKey = new Map(returnsAll.map((r) => [r.idempotency_key || r.id, r]));
+    const existingRetById = new Map(returnsAll.map((r) => [r.id, r]));
+    const existingHandById = new Map(handoversAll.map((h) => [h.idempotency_key || h.id, h]));
+
     const newSyncKeys: string[] = [];
     const touchedCustomers = new Set<string>();
+    let expensesMerged = 0;
+    let returnsMerged = 0;
+
+    for (const s of salesAll) {
+      const k = s.idempotency_key || s.id;
+      if ((rolledSaleSet.has(s.id) || rolledSaleSet.has(k)) && s.status !== "rolled_back") {
+        const nextS = { ...s, status: "rolled_back" as const };
+        await db.put(STORES.sales, nextS);
+        newSyncKeys.push(`sale:${k}:rolled_back:${nextS.deleted_at || "a"}:${nextS.total_sale}:${nextS.amount_paid}`);
+        if (nextS.customer_id) touchedCustomers.add(nextS.customer_id);
+        salesMerged += 1;
+      }
+    }
+
+    for (const p of paymentsAll) {
+      const k = p.idempotency_key || p.id;
+      if ((delPaySet.has(p.id) || delPaySet.has(k)) && !p.deleted_at) {
+        const nextP = { ...p, deleted_at: now };
+        await db.put(STORES.payments, nextP);
+        newSyncKeys.push(`pay:${k}:${nextP.amount}:${nextP.method}:${nextP.deleted_at}`);
+        if (nextP.customer_id) touchedCustomers.add(nextP.customer_id);
+        paymentsMerged += 1;
+      }
+    }
 
     if (Array.isArray(payload.sales)) {
       for (const rs of payload.sales) {
@@ -3332,7 +3504,47 @@ export async function applySyncedCatalogFromServer(payload: {
         const sid = String(rs.id || "").trim();
         const idem = String(rs.idempotency_key || sid).trim();
         if (!sid && !idem) continue;
-        if (existingSaleIds.has(sid) || existingSaleKeys.has(idem)) continue;
+        const existing = existingSaleById.get(sid) ?? existingSaleByKey.get(idem);
+        if (existing) {
+          const nextStatus = rs.status === "rolled_back" ? "rolled_back" : existing.status;
+          const nextCustId = rs.customer_id ?? existing.customer_id;
+          const nextCustName = rs.customer_name ?? existing.customer_name;
+          const nextTotal = rs.total_sale !== undefined ? safeNumber(rs.total_sale, existing.total_sale) : existing.total_sale;
+          const nextPaid = rs.amount_paid !== undefined ? safeNumber(rs.amount_paid, existing.amount_paid) : existing.amount_paid;
+          const changed =
+            nextStatus !== existing.status ||
+            nextCustId !== existing.customer_id ||
+            nextTotal !== existing.total_sale ||
+            nextPaid !== existing.amount_paid;
+          const localKey = `sale:${existing.idempotency_key || existing.id}:${existing.status}:${existing.deleted_at || "a"}:${existing.total_sale}:${existing.amount_paid}`;
+          if (changed && syncedMap[localKey]) {
+            const updatedSale: LocalSale = {
+              ...existing,
+              status: nextStatus,
+              customer_id: nextCustId,
+              customer_name: nextCustName,
+              subtotal: rs.subtotal !== undefined ? safeNumber(rs.subtotal, existing.subtotal) : existing.subtotal,
+              discount_amount:
+                rs.discount_amount !== undefined ? safeNumber(rs.discount_amount, existing.discount_amount) : existing.discount_amount,
+              total_sale: nextTotal,
+              amount_paid: nextPaid,
+              remaining_debt:
+                rs.remaining_debt !== undefined ? safeNumber(rs.remaining_debt, existing.remaining_debt) : existing.remaining_debt,
+              cash_paid: rs.cash_paid !== undefined ? safeNumber(rs.cash_paid, existing.cash_paid) : existing.cash_paid,
+              click_paid: rs.click_paid !== undefined ? safeNumber(rs.click_paid, existing.click_paid) : existing.click_paid,
+              payment_method: (rs.payment_method as LocalSale["payment_method"]) || existing.payment_method,
+              deleted_at: rs.deleted_at ?? existing.deleted_at ?? null,
+            };
+            await db.put(STORES.sales, updatedSale);
+            newSyncKeys.push(
+              `sale:${updatedSale.idempotency_key}:${updatedSale.status}:${updatedSale.deleted_at || "a"}:${updatedSale.total_sale}:${updatedSale.amount_paid}`
+            );
+            if (existing.customer_id) touchedCustomers.add(existing.customer_id);
+            if (updatedSale.customer_id) touchedCustomers.add(updatedSale.customer_id);
+            salesMerged += 1;
+          }
+          continue;
+        }
         if (rs.deleted_at) continue;
         const saleObj: LocalSale = {
           id: sid || idem,
@@ -3385,7 +3597,19 @@ export async function applySyncedCatalogFromServer(payload: {
         const pid = String(rp.id || "").trim();
         const idem = String(rp.idempotency_key || pid).trim();
         if (!pid && !idem) continue;
-        if (existingPayIds.has(pid) || existingPayKeys.has(idem)) continue;
+        const existingPay = existingPayById.get(pid) ?? existingPayByKey.get(idem);
+        if (existingPay) {
+          if (rp.deleted_at && !existingPay.deleted_at) {
+            const nextPay = { ...existingPay, deleted_at: rp.deleted_at };
+            await db.put(STORES.payments, nextPay);
+            newSyncKeys.push(
+              `pay:${nextPay.idempotency_key}:${nextPay.amount}:${nextPay.method}:${nextPay.deleted_at || "a"}`
+            );
+            if (nextPay.customer_id) touchedCustomers.add(nextPay.customer_id);
+            paymentsMerged += 1;
+          }
+          continue;
+        }
         if (rp.deleted_at) continue;
         const payObj: LocalPayment = {
           id: pid || idem,
@@ -3414,9 +3638,159 @@ export async function applySyncedCatalogFromServer(payload: {
       }
     }
 
+    if (Array.isArray(payload.expenses)) {
+      for (const re of payload.expenses) {
+        if (payload.onlyWorkerId) {
+          const rwId = re.worker_id || "";
+          if (rwId !== payload.onlyWorkerId) continue;
+        }
+        const eid = String(re.id || "").trim();
+        const idem = String(re.idempotency_key || eid).trim();
+        if (!eid && !idem) continue;
+        const existingExp = existingExpById.get(eid) ?? existingExpByKey.get(idem);
+        if (existingExp) {
+          if (re.deleted_at && !existingExp.deleted_at) {
+            const nextExp = { ...existingExp, deleted_at: re.deleted_at };
+            await db.put(STORES.expenses, nextExp);
+            newSyncKeys.push(buildExpenseSyncKey(nextExp));
+            expensesMerged += 1;
+          }
+          continue;
+        }
+        if (re.deleted_at) continue;
+        const expObj: LocalExpense = {
+          id: eid || idem,
+          scope: re.scope === "personal" ? "personal" : "company",
+          category: re.category || "Rasxod",
+          amount: safeNumber(re.amount, 0),
+          note: re.note ?? null,
+          worker_id: re.worker_id || "local-owner",
+          worker_name: re.worker_name || "Ishchi",
+          branch_id: re.branch_id ?? null,
+          shift_id: re.shift_id ?? null,
+          created_at: re.created_at || now,
+          deleted_at: null,
+          idempotency_key: idem || eid,
+        };
+        await db.put(STORES.expenses, expObj);
+        newSyncKeys.push(buildExpenseSyncKey(expObj));
+        expensesMerged += 1;
+      }
+    }
+
+    for (const e of expensesAll) {
+      const k = e.idempotency_key || e.id;
+      if ((delExpSet.has(e.id) || delExpSet.has(k)) && !e.deleted_at) {
+        const nextE = { ...e, deleted_at: now };
+        await db.put(STORES.expenses, nextE);
+        newSyncKeys.push(buildExpenseSyncKey(nextE));
+        expensesMerged += 1;
+      }
+    }
+
+    if (Array.isArray(payload.returns)) {
+      for (const rr of payload.returns) {
+        if (payload.onlyWorkerId) {
+          const rwId = rr.worker_id || "";
+          if (rwId !== payload.onlyWorkerId) continue;
+        }
+        const rid = String(rr.id || "").trim();
+        const idem = String(rr.idempotency_key || rid).trim();
+        if (!rid && !idem) continue;
+        const existingRet = existingRetById.get(rid) ?? existingRetByKey.get(idem);
+        if (existingRet) {
+          if (rr.deleted_at && !existingRet.deleted_at) {
+            const nextRet = { ...existingRet, deleted_at: rr.deleted_at };
+            await db.put(STORES.returns, nextRet);
+            newSyncKeys.push(buildReturnSyncKey(nextRet));
+            if (nextRet.customer_id) touchedCustomers.add(nextRet.customer_id);
+            returnsMerged += 1;
+          }
+          continue;
+        }
+        if (rr.deleted_at) continue;
+        const retObj: LocalReturn = {
+          id: rid || idem,
+          customer_id: rr.customer_id || "",
+          customer_name: rr.customer_name || "Mijoz",
+          refund_method: rr.refund_method === "cash_refund" ? "cash_refund" : "debt_reduce",
+          items: Array.isArray(rr.items) ? rr.items : [],
+          total_return: safeNumber(rr.total_return, 0),
+          note: rr.note ?? null,
+          worker_id: rr.worker_id || "local-owner",
+          worker_name: rr.worker_name || "Ishchi",
+          warehouse_id: rr.warehouse_id ?? null,
+          branch_id: rr.branch_id ?? null,
+          shift_id: rr.shift_id ?? null,
+          created_at: rr.created_at || now,
+          deleted_at: null,
+          idempotency_key: idem || rid,
+        };
+        await db.put(STORES.returns, retObj);
+        newSyncKeys.push(buildReturnSyncKey(retObj));
+        if (retObj.customer_id) touchedCustomers.add(retObj.customer_id);
+        returnsMerged += 1;
+      }
+    }
+
+    for (const r of returnsAll) {
+      const k = r.idempotency_key || r.id;
+      if ((delRetSet.has(r.id) || delRetSet.has(k)) && !r.deleted_at) {
+        const nextR = { ...r, deleted_at: now };
+        await db.put(STORES.returns, nextR);
+        newSyncKeys.push(buildReturnSyncKey(nextR));
+        if (nextR.customer_id) touchedCustomers.add(nextR.customer_id);
+        returnsMerged += 1;
+      }
+    }
+
+    if (Array.isArray(payload.cashHandovers)) {
+      for (const rh of payload.cashHandovers) {
+        const hid = String(rh.id || "").trim();
+        const idem = String(rh.idempotency_key || hid).trim();
+        if (!hid && !idem) continue;
+        const existingHand = existingHandById.get(idem) ?? handoversAll.find((h) => h.id === hid);
+        if (existingHand) {
+          if (rh.deleted_at && !existingHand.deleted_at) {
+            const nextH = { ...existingHand, deleted_at: rh.deleted_at };
+            await db.put(STORES.cash_handovers, nextH);
+            newSyncKeys.push(buildHandoverSyncKey(nextH));
+          }
+          continue;
+        }
+        if (rh.deleted_at) continue;
+        const handObj: LocalCashHandover = {
+          id: hid || idem,
+          worker_id: rh.worker_id || "local-owner",
+          worker_name: rh.worker_name || "Ishchi",
+          amount: safeNumber(rh.amount, 0),
+          handover_type: rh.handover_type === "click" ? "click" : "cash",
+          note: rh.note ?? null,
+          confirmed_by: rh.confirmed_by || "Boshliq",
+          created_at: rh.created_at || now,
+          deleted_at: null,
+          idempotency_key: idem || hid,
+        };
+        await db.put(STORES.cash_handovers, handObj);
+        newSyncKeys.push(buildHandoverSyncKey(handObj));
+      }
+    }
+
+    for (const h of handoversAll) {
+      const k = h.idempotency_key || h.id;
+      if ((delHandSet.has(h.id) || delHandSet.has(k)) && !h.deleted_at) {
+        const nextH = { ...h, deleted_at: now };
+        await db.put(STORES.cash_handovers, nextH);
+        newSyncKeys.push(buildHandoverSyncKey(nextH));
+      }
+    }
+
     if (newSyncKeys.length > 0) {
       await markSyncKeysDone(newSyncKeys);
     }
+
+    if (expensesMerged > 0) notifyChange(STORES.expenses);
+    if (returnsMerged > 0) notifyChange(STORES.returns);
 
     // Re-align external_balance_offset for customers whose local ledger just absorbed server transactions
     if (touchedCustomers.size > 0) {
@@ -3571,7 +3945,7 @@ export async function updateLocalTelegramOrderStatus(
 export async function listLocalCashHandovers(): Promise<LocalCashHandover[]> {
   const db = await ensureLocalDB();
   const all = (await db.getAll(STORES.cash_handovers)) as LocalCashHandover[];
-  return all.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return all.filter((h) => !h.deleted_at).sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export async function createLocalCashHandover(input: {
@@ -3594,6 +3968,8 @@ export async function createLocalCashHandover(input: {
     note: input.note?.trim() || null,
     confirmed_by: input.confirmed_by?.trim() || "Boshliq",
     created_at: new Date().toISOString(),
+    deleted_at: null,
+    idempotency_key: newIdempotencyKey(),
   };
   await db.put(STORES.cash_handovers, entry);
   await logAudit(db, "cash_handovers", entry.id, "INSERT", null, entry as unknown as Record<string, unknown>);
@@ -3605,7 +3981,7 @@ export async function deleteLocalCashHandover(id: string): Promise<void> {
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.cash_handovers, id)) as LocalCashHandover | undefined;
   if (!prev) return;
-  await db.delete(STORES.cash_handovers, id);
+  await db.put(STORES.cash_handovers, { ...prev, deleted_at: new Date().toISOString() });
   await logAudit(db, "cash_handovers", id, "DELETE", prev as unknown as Record<string, unknown>, null);
   notifyChange(STORES.cash_handovers);
 }
@@ -3616,6 +3992,7 @@ export async function listLocalExpenses(opts?: {
   fromTs?: number;
   toTs?: number;
   workerId?: string;
+  branchId?: string;
   scope?: "company" | "personal" | "all";
 }): Promise<LocalExpense[]> {
   const db = await ensureLocalDB();
@@ -3627,6 +4004,7 @@ export async function listLocalExpenses(opts?: {
       if (opts?.fromTs !== undefined && ms < opts.fromTs) return false;
       if (opts?.toTs !== undefined && ms > opts.toTs) return false;
       if (opts?.workerId && opts.workerId !== "all" && e.worker_id !== opts.workerId) return false;
+      if (opts?.branchId && opts.branchId !== "all" && e.branch_id !== opts.branchId) return false;
       if (opts?.scope && opts.scope !== "all" && e.scope !== opts.scope) return false;
       return true;
     })
@@ -3645,7 +4023,7 @@ export async function createLocalExpense(input: {
   const db = await ensureLocalDB();
   const amt = roundMoney(Math.max(0, input.amount));
   if (amt <= 0) throw new Error("Rasxod summasi 0 dan katta bo'lishi kerak");
-  const syncCfg = await readSyncConfigInternal(db);
+  const [syncCfg, activeShift] = await Promise.all([readSyncConfigInternal(db), getLocalActiveShift()]);
   const now = new Date().toISOString();
   const entry: LocalExpense = {
     id: newIdempotencyKey(),
@@ -3655,12 +4033,14 @@ export async function createLocalExpense(input: {
     note: input.note?.trim() || null,
     worker_id: input.worker_id || syncCfg.workerId || "local-owner",
     worker_name: input.worker_name || syncCfg.workerName || "Muzaffar",
-    branch_id: input.branch_id ?? null,
+    branch_id: input.branch_id ?? activeShift?.branch_id ?? null,
+    shift_id: activeShift?.id ?? null,
     created_at: now,
     deleted_at: null,
     idempotency_key: newIdempotencyKey(),
   };
   await db.put(STORES.expenses, entry);
+  if (entry.shift_id) await recalcShiftStats(entry.shift_id, db);
   await logAudit(
     db,
     "expenses",
@@ -3679,7 +4059,8 @@ export async function deleteLocalExpense(id: string): Promise<void> {
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.expenses, id)) as LocalExpense | undefined;
   if (!prev) return;
-  await db.delete(STORES.expenses, id);
+  await db.put(STORES.expenses, { ...prev, deleted_at: new Date().toISOString() });
+  if (prev.shift_id) await recalcShiftStats(prev.shift_id, db);
   await logAudit(db, "expenses", id, "DELETE", prev as unknown as Record<string, unknown>, null);
   notifyChange(STORES.expenses);
 }
@@ -3691,6 +4072,7 @@ export async function listLocalReturns(opts?: {
   toTs?: number;
   customerId?: string;
   workerId?: string;
+  branchId?: string;
 }): Promise<LocalReturn[]> {
   const db = await ensureLocalDB();
   const all = (await db.getAll(STORES.returns)) as LocalReturn[];
@@ -3702,6 +4084,7 @@ export async function listLocalReturns(opts?: {
       if (opts?.toTs !== undefined && ms > opts.toTs) return false;
       if (opts?.customerId && r.customer_id !== opts.customerId) return false;
       if (opts?.workerId && opts.workerId !== "all" && r.worker_id !== opts.workerId) return false;
+      if (opts?.branchId && opts.branchId !== "all" && r.branch_id !== opts.branchId) return false;
       return true;
     })
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -3719,65 +4102,85 @@ export async function createLocalReturn(input: {
   const cust = await getLocalCustomer(input.customer_id);
   if (!cust) throw new Error("Mijoz topilmadi");
 
-  const validItems: LocalReturnItem[] = [];
-  let totalReturn = 0;
   const now = new Date().toISOString();
-  const whs = await listLocalWarehouses();
-  const whId = input.warehouse_id || whs[0]?.id || null;
+  const [whs, activeShift, syncCfg] = await Promise.all([
+    listLocalWarehouses(),
+    getLocalActiveShift(),
+    readSyncConfigInternal(db),
+  ]);
+  const whId = input.warehouse_id || activeShift?.warehouse_id || whs[0]?.id || null;
+
+  // Prepare and validate BEFORE mutating any products/batches so failed validation stays 100% atomic!
+  const stagedMutations: Array<{
+    prod: LocalProduct;
+    qty: number;
+    item: LocalReturnItem;
+  }> = [];
+  let totalReturn = 0;
 
   for (const raw of input.items) {
     const qty = roundQty(raw.quantity);
     if (qty <= 0) continue;
     const prod = (await db.get(STORES.products, raw.product_id)) as LocalProduct | undefined;
-    if (!prod) continue;
+    if (!prod || prod.deleted_at) continue;
     const unitPrice = Math.max(0, roundMoney(raw.unit_price));
     const totalPrice = Math.round(qty * unitPrice);
     totalReturn += totalPrice;
-    validItems.push({
-      product_id: prod.id,
-      product_name: prod.name,
-      unit: prod.unit || getProductUnit(prod.name, prod.category),
-      quantity: qty,
-      unit_price: unitPrice,
-      total_price: totalPrice,
+    stagedMutations.push({
+      prod,
+      qty,
+      item: {
+        product_id: prod.id,
+        product_name: prod.name,
+        unit: prod.unit || getProductUnit(prod.name, prod.category),
+        quantity: qty,
+        unit_price: unitPrice,
+        total_price: totalPrice,
+      },
     });
+  }
 
+  if (stagedMutations.length === 0 || totalReturn <= 0) {
+    throw new Error("Qaytariladigan kamida 1 ta mahsulot va summani kiriting");
+  }
+
+  const createdBatchIds: string[] = [];
+  for (const m of stagedMutations) {
     await db.put(STORES.products, {
-      ...prod,
-      stock_qty: roundQty(prod.stock_qty + qty),
-      sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - qty)),
+      ...m.prod,
+      stock_qty: roundQty(m.prod.stock_qty + m.qty),
+      sold_qty: Math.max(0, roundQty((m.prod.sold_qty ?? 0) - m.qty)),
       updated_at: now,
     });
     if (whId) {
+      const bid = newIdempotencyKey();
+      createdBatchIds.push(bid);
       await db.put(STORES.batches, {
-        id: newIdempotencyKey(),
-        product_id: prod.id,
+        id: bid,
+        product_id: m.prod.id,
         warehouse_id: whId,
-        quantity: qty,
-        remaining: qty,
-        cost_price: prod.cost_price,
+        quantity: m.qty,
+        remaining: m.qty,
+        cost_price: m.prod.cost_price,
         created_at: now,
       } satisfies LocalBatch);
     }
   }
 
-  if (validItems.length === 0 || totalReturn <= 0) {
-    throw new Error("Qaytariladigan kamida 1 ta mahsulot va summani kiriting");
-  }
-
-  const syncCfg = await readSyncConfigInternal(db);
   const ret: LocalReturn = {
     id: newIdempotencyKey(),
     customer_id: cust.id,
     customer_name: cust.name,
     refund_method: input.refund_method === "cash_refund" ? "cash_refund" : "debt_reduce",
-    items: validItems,
+    items: stagedMutations.map((m) => m.item),
     total_return: roundMoney(totalReturn),
     note: input.note?.trim() || null,
     worker_id: syncCfg.workerId || "local-owner",
     worker_name: syncCfg.workerName || "Muzaffar",
     warehouse_id: whId,
-    branch_id: input.branch_id ?? null,
+    branch_id: input.branch_id ?? cust.branch_id ?? activeShift?.branch_id ?? null,
+    shift_id: activeShift?.id ?? null,
+    batch_ids: createdBatchIds,
     created_at: now,
     deleted_at: null,
     idempotency_key: newIdempotencyKey(),
@@ -3785,6 +4188,7 @@ export async function createLocalReturn(input: {
 
   await db.put(STORES.returns, ret);
   await recalcCustomerBalance(cust.id, db);
+  if (ret.shift_id) await recalcShiftStats(ret.shift_id, db);
   await logAudit(
     db,
     "returns",
@@ -3805,7 +4209,7 @@ export async function createLocalReturn(input: {
 export async function deleteLocalReturn(id: string): Promise<void> {
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.returns, id)) as LocalReturn | undefined;
-  if (!prev) return;
+  if (!prev || prev.deleted_at) return;
   const now = new Date().toISOString();
   for (const it of prev.items) {
     const prod = (await db.get(STORES.products, it.product_id)) as LocalProduct | undefined;
@@ -3818,10 +4222,15 @@ export async function deleteLocalReturn(id: string): Promise<void> {
       });
     }
   }
-  await db.delete(STORES.returns, id);
+  for (const bid of prev.batch_ids ?? []) {
+    await db.delete(STORES.batches, bid);
+  }
+  await db.put(STORES.returns, { ...prev, deleted_at: now });
   await recalcCustomerBalance(prev.customer_id, db);
+  if (prev.shift_id) await recalcShiftStats(prev.shift_id, db);
   await logAudit(db, "returns", id, "DELETE", prev as unknown as Record<string, unknown>, null);
   notifyChange(STORES.returns);
   notifyChange(STORES.products);
+  notifyChange(STORES.batches);
   notifyChange(STORES.customers);
 }
