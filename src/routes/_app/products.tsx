@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -213,11 +214,11 @@ function ProductsPage() {
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="space-y-1.5">
                     <Label>Umumiy sotuv narxi *</Label>
-                    <Input type="number" inputMode="decimal" value={sellPrice} onChange={(e) => setSellPrice(e.target.value)} placeholder="45000" />
+                    <MoneyInput showWords value={sellPrice} onValueChange={setSellPrice} placeholder="45 000" />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Tannarx (ixtiyoriy)</Label>
-                    <Input type="number" inputMode="decimal" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} placeholder="0" />
+                    <MoneyInput showWords value={costPrice} onValueChange={setCostPrice} placeholder="0" />
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
@@ -444,11 +445,11 @@ function ProductsPage() {
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1.5">
                   <Label>Umumiy sotuv narxi *</Label>
-                  <Input type="number" inputMode="decimal" value={editing.sell_price} onChange={(e) => setEditing({ ...editing, sell_price: e.target.value })} />
+                  <MoneyInput showWords value={editing.sell_price} onValueChange={(v) => setEditing({ ...editing, sell_price: v })} />
                 </div>
                 <div className="space-y-1.5">
                   <Label>Tannarx</Label>
-                  <Input type="number" inputMode="decimal" value={editing.cost_price} onChange={(e) => setEditing({ ...editing, cost_price: e.target.value })} />
+                  <MoneyInput showWords value={editing.cost_price} onValueChange={(v) => setEditing({ ...editing, cost_price: v })} />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">

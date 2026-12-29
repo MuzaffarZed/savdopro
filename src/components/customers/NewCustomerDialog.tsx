@@ -4,6 +4,7 @@ import { createLocalCustomer, type LocalCustomer } from "@/lib/local-db";
 import { useFeatureFlags } from "@/lib/feature-settings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -290,10 +291,11 @@ export function NewCustomerDialog({
               )}
               <div className="space-y-1.5">
                 <Label>Boshlang'ich qoldiq</Label>
-                <Input
-                  type="number"
+                <MoneyInput
+                  allowNegative
+                  showWords
                   value={openingBalance}
-                  onChange={(e) => setOpeningBalance(e.target.value)}
+                  onValueChange={setOpeningBalance}
                   placeholder="0"
                 />
                 <p className="text-[11px] text-muted-foreground">
@@ -302,10 +304,10 @@ export function NewCustomerDialog({
               </div>
               <div className="space-y-1.5">
                 <Label>Qarz limiti</Label>
-                <Input
-                  type="number"
+                <MoneyInput
+                  showWords
                   value={creditLimit}
-                  onChange={(e) => setCreditLimit(e.target.value)}
+                  onValueChange={setCreditLimit}
                   placeholder="0 = limitsiz"
                 />
                 <p className="text-[11px] text-muted-foreground">

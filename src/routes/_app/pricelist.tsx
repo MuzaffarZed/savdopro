@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -343,22 +344,18 @@ function PricelistPage() {
                     <div className="mt-2 grid grid-cols-3 gap-1.5">
                       <div>
                         <Label className="text-[10px]">Sotuv narxi</Label>
-                        <Input
-                          type="number"
-                          inputMode="decimal"
+                        <MoneyInput
                           value={batchSell[r.product_id] ?? String(r.sell)}
-                          onChange={(e) => setBatchSell((p) => ({ ...p, [r.product_id]: e.target.value }))}
-                          className="h-9 font-mono font-bold text-primary"
+                          onValueChange={(v) => setBatchSell((p) => ({ ...p, [r.product_id]: v }))}
+                          className="h-9 font-bold text-primary"
                         />
                       </div>
                       <div>
                         <Label className="text-[10px]">Tannarx</Label>
-                        <Input
-                          type="number"
-                          inputMode="decimal"
+                        <MoneyInput
                           value={batchCost[r.product_id] ?? String(Math.round(r.avgCost))}
-                          onChange={(e) => setBatchCost((p) => ({ ...p, [r.product_id]: e.target.value }))}
-                          className="h-9 font-mono"
+                          onValueChange={(v) => setBatchCost((p) => ({ ...p, [r.product_id]: v }))}
+                          className="h-9"
                         />
                       </div>
                       <div>
@@ -377,16 +374,14 @@ function PricelistPage() {
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       <div>
                         <Label className="text-[10px]">Narx (so'm)</Label>
-                        <Input
-                          type="number"
-                          inputMode="decimal"
+                        <MoneyInput
                           value={editPrice}
-                          onChange={(e) => {
-                            setEditPrice(e.target.value);
-                            const p = Number(e.target.value);
+                          onValueChange={(v) => {
+                            setEditPrice(v);
+                            const p = Number(v);
                             if (Number.isFinite(p) && r.avgCost > 0) setEditMarkup(String(Math.round(((p - r.avgCost) / r.avgCost) * 100)));
                           }}
-                          className="h-9 font-mono"
+                          className="h-9"
                         />
                       </div>
                       <div>
@@ -448,12 +443,10 @@ function PricelistPage() {
                       <td className="px-4 py-2 text-right font-mono">{fmtNum(r.sold_qty)}</td>
                       <td className="px-4 py-2 text-right font-mono text-muted-foreground">
                         {batchMode ? (
-                          <Input
-                            type="number"
-                            inputMode="decimal"
+                          <MoneyInput
                             value={batchCost[r.product_id] ?? String(Math.round(r.avgCost))}
-                            onChange={(e) => setBatchCost((p) => ({ ...p, [r.product_id]: e.target.value }))}
-                            className="h-8 w-28 ml-auto font-mono text-right"
+                            onValueChange={(v) => setBatchCost((p) => ({ ...p, [r.product_id]: v }))}
+                            className="h-8 w-28 ml-auto text-right"
                           />
                         ) : (
                           fmtMoney(r.avgCost)
@@ -477,27 +470,24 @@ function PricelistPage() {
                       </td>
                       <td className="px-4 py-2 text-right font-mono font-semibold text-primary">
                         {batchMode ? (
-                          <Input
-                            type="number"
-                            inputMode="decimal"
+                          <MoneyInput
                             value={batchSell[r.product_id] ?? String(r.sell)}
-                            onChange={(e) => setBatchSell((p) => ({ ...p, [r.product_id]: e.target.value }))}
-                            className="h-8 w-32 ml-auto font-mono font-bold text-right"
+                            onValueChange={(v) => setBatchSell((p) => ({ ...p, [r.product_id]: v }))}
+                            className="h-8 w-32 ml-auto font-bold text-right"
                           />
                         ) : isEditing ? (
-                          <Input
-                            type="number"
+                          <MoneyInput
                             value={editPrice}
-                            onChange={(e) => {
-                              setEditPrice(e.target.value);
-                              const p = Number(e.target.value);
+                            onValueChange={(v) => {
+                              setEditPrice(v);
+                              const p = Number(v);
                               if (Number.isFinite(p) && r.avgCost > 0) setEditMarkup(String(Math.round(((p - r.avgCost) / r.avgCost) * 100)));
                             }}
                             onKeyDown={(e) => {
                               if (e.key === "Enter") void saveEdit(r.product_id, r.avgCost, "price");
                               if (e.key === "Escape") cancelEdit();
                             }}
-                            className="h-8 w-28 ml-auto font-mono text-right"
+                            className="h-8 w-28 ml-auto text-right"
                           />
                         ) : (
                           fmtMoney(r.sell)

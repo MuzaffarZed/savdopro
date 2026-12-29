@@ -6,6 +6,7 @@ import { useOpenShifts } from "@/lib/use-active-shift";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -285,7 +286,7 @@ function ShiftsPage() {
               </Select>
             </div>
             <div className="space-y-1.5"><Label>Boshlang'ich naqd</Label>
-              <Input type="number" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} />
+              <MoneyInput showWords value={openingCash} onValueChange={setOpeningCash} />
             </div>
           </div>
           <DialogFooter><Button onClick={() => openShift.mutate()} disabled={openShift.isPending || !warehouseId}>Ochish</Button></DialogFooter>
@@ -301,7 +302,7 @@ function ShiftsPage() {
               <div className="flex justify-between"><span className="text-muted-foreground">Naqd kirim</span><span className="font-mono">{fmtMoney(closingLive?.cash ?? 0)}</span></div>
               <div className="flex justify-between font-semibold"><span>Kutilayotgan kassa</span><span className="font-mono">{fmtMoney(expectedCash)}</span></div>
             </div>
-            <div className="space-y-1.5"><Label>Haqiqiy kassada *</Label><Input type="number" value={closingCash} onChange={(e) => setClosingCash(e.target.value)} /></div>
+            <div className="space-y-1.5"><Label>Haqiqiy kassada *</Label><MoneyInput showWords value={closingCash} onValueChange={setClosingCash} /></div>
             <div className="space-y-1.5"><Label>Izoh</Label><Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ixtiyoriy" /></div>
             {closingCash !== "" && (
               <div className={cn("rounded-md p-2.5 text-sm flex justify-between", Number(closingCash) - expectedCash < 0 ? "bg-destructive/10 text-destructive" : "bg-success/10 text-success")}>

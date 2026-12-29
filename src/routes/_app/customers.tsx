@@ -17,6 +17,7 @@ import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -1879,10 +1880,10 @@ function CustomersPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>Summa</Label>
-                <Input
-                  type="number"
+                <MoneyInput
+                  showWords
                   value={editPay.amount}
-                  onChange={(e) => setEditPay({ ...editPay, amount: e.target.value })}
+                  onValueChange={(v) => setEditPay({ ...editPay, amount: v })}
                 />
               </div>
               <div className="space-y-1.5">
@@ -1946,14 +1947,42 @@ function CustomersPage() {
                   {fmtMoney(Math.abs(payCustomer.balance))}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 items-start">
                 <div className="space-y-1.5">
                   <Label>Summa *</Label>
-                  <Input
-                    type="number"
+                  <MoneyInput
+                    showWords
                     value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
+                    onValueChange={setPayAmount}
+                    placeholder="510 000"
                   />
+                  {payCustomer.balance > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPayAmount(String(Math.round(payCustomer.balance)))}
+                        className="px-1.5 py-0.5 rounded border border-border/70 bg-muted/40 hover:bg-primary/15 text-[10px] font-medium"
+                      >
+                        To'liq
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayAmount(String(Math.round(payCustomer.balance / 2)))}
+                        className="px-1.5 py-0.5 rounded border border-border/70 bg-muted/40 hover:bg-primary/15 text-[10px] font-medium"
+                      >
+                        50%
+                      </button>
+                      {payAmount !== "" && (
+                        <button
+                          type="button"
+                          onClick={() => setPayAmount("")}
+                          className="px-1.5 py-0.5 rounded border border-border/70 bg-muted/40 hover:bg-destructive/15 text-[10px] text-muted-foreground hover:text-destructive"
+                        >
+                          Tozalash
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label>Usul</Label>
@@ -1988,7 +2017,7 @@ function CustomersPage() {
                     {(history ?? []).map((h) => (
                       <div key={h.id} className="px-3 py-1.5 flex justify-between">
                         <span className="text-muted-foreground">
-                          {fmtDate(h.created_at)} · {h.method}
+                          {fmtDate(h.created_at)} · {h.method === "click" ? "Click" : "Naqd"}
                         </span>
                         <span className="font-mono">{fmtMoney(h.amount)}</span>
                       </div>
@@ -2152,11 +2181,11 @@ function CustomersPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>Qarz limiti</Label>
-                <Input
-                  type="number"
+                <MoneyInput
+                  showWords
                   value={editCustomer.creditLimit}
-                  onChange={(e) =>
-                    setEditCustomer({ ...editCustomer, creditLimit: e.target.value })
+                  onValueChange={(v) =>
+                    setEditCustomer({ ...editCustomer, creditLimit: v })
                   }
                   placeholder="0 = limitsiz"
                 />
@@ -2167,10 +2196,11 @@ function CustomersPage() {
               {isSuperAdmin && (
                 <div className="space-y-1.5">
                   <Label>Boshlang'ich qarz (ochilish)</Label>
-                  <Input
-                    type="number"
+                  <MoneyInput
+                    allowNegative
+                    showWords
                     value={editCustomer.balance}
-                    onChange={(e) => setEditCustomer({ ...editCustomer, balance: e.target.value })}
+                    onValueChange={(v) => setEditCustomer({ ...editCustomer, balance: v })}
                   />
                   <p className="text-[11px] text-muted-foreground">
                     Joriy balans = Boshlang'ich qarz + sotuvlar − to'lovlar (avtomatik qayta hisoblanadi).

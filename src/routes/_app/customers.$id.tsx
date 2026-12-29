@@ -5,6 +5,7 @@ import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -550,7 +551,7 @@ function CustomerDetail() {
               </div>
             )}
             <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1.5"><Label>Summa *</Label><Input type="number" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} /></div>
+              <div className="space-y-1.5"><Label>Summa *</Label><MoneyInput showWords value={payAmount} onValueChange={setPayAmount} placeholder="510 000" /></div>
               <div className="space-y-1.5"><Label>Usul</Label>
                 <Select value={payMethod} onValueChange={(v) => setPayMethod(v as "cash" | "click")}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -575,7 +576,7 @@ function CustomerDetail() {
               <div className="rounded-md bg-muted/50 border p-2.5 text-xs text-muted-foreground">
                 Saqlangach mijoz qarz qoldig'i avtomatik qayta hisoblanadi.
               </div>
-              <div className="space-y-1.5"><Label>Summa</Label><Input type="number" value={editPay.amount} onChange={(e) => setEditPay({ ...editPay, amount: e.target.value })} /></div>
+              <div className="space-y-1.5"><Label>Summa</Label><MoneyInput showWords value={editPay.amount} onValueChange={(v) => setEditPay({ ...editPay, amount: v })} /></div>
               <div className="space-y-1.5"><Label>Izoh</Label><Input value={editPay.note} onChange={(e) => setEditPay({ ...editPay, note: e.target.value })} /></div>
             </div>
           )}
@@ -622,7 +623,7 @@ function CustomerDetail() {
               {isSuperAdmin && (
                 <div className="space-y-1.5">
                   <Label>Joriy qarz balansi</Label>
-                  <Input type="number" value={editCustomer.balance} onChange={(e) => setEditCustomer({ ...editCustomer, balance: e.target.value })} />
+                  <MoneyInput allowNegative showWords value={editCustomer.balance} onValueChange={(v) => setEditCustomer({ ...editCustomer, balance: v })} />
                   <p className="text-[11px] text-muted-foreground">Diqqat: balansni qo'lda o'zgartirish boshlang'ich qoldiqni ham yangilaydi.</p>
                 </div>
               )}

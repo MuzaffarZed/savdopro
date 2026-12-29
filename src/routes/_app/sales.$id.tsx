@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -288,7 +289,7 @@ function SaleDetail() {
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs">To'langan summa</Label>
-                <Input type="number" inputMode="decimal" value={eAmount} onChange={(e) => setEAmount(e.target.value)} />
+                <MoneyInput showWords value={eAmount} onValueChange={setEAmount} />
               </div>
             </div>
             <div className="rounded-md border bg-muted/20 p-2 text-xs flex items-center justify-between">
@@ -346,7 +347,7 @@ function SaleDetail() {
                 </div>
                 <div className="col-span-3 space-y-1">
                   <Label className="text-[10px]">Narx</Label>
-                  <Input className="h-8 text-xs" type="number" value={it.sell_price} onChange={(e) => setEItems((arr) => arr.map((x, i) => i === idx ? { ...x, sell_price: e.target.value } : x))} />
+                  <MoneyInput className="h-8 text-xs" value={it.sell_price} onValueChange={(v) => setEItems((arr) => arr.map((x, i) => i === idx ? { ...x, sell_price: v } : x))} />
                 </div>
                 <div className="col-span-1">
                   <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => setEItems((arr) => arr.filter((_, i) => i !== idx))}><X className="h-3.5 w-3.5" /></Button>

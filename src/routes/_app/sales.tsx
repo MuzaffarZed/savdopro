@@ -12,6 +12,7 @@ import { format } from "date-fns";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -403,7 +404,7 @@ function SalesPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>To'langan summa</Label>
-                <Input type="number" value={eAmount} onChange={(e) => setEAmount(e.target.value)} />
+                <MoneyInput showWords value={eAmount} onValueChange={setEAmount} />
                 <div className="text-[11px] text-muted-foreground">
                   Yangi qarz: <span className="font-mono">{fmtMoney(Math.max(editSale.total_sale - Number(eAmount || 0), 0))}</span>
                 </div>
@@ -463,7 +464,7 @@ function SalesPage() {
                 </div>
                 <div className="col-span-3 space-y-1">
                   <Label className="text-[10px]">Narx</Label>
-                  <Input className="h-8 text-xs" type="number" value={it.sell_price} onChange={(e) => setEItems((arr) => arr.map((x, i) => i === idx ? { ...x, sell_price: e.target.value } : x))} />
+                  <MoneyInput className="h-8 text-xs" value={it.sell_price} onValueChange={(v) => setEItems((arr) => arr.map((x, i) => i === idx ? { ...x, sell_price: v } : x))} />
                 </div>
                 <div className="col-span-1 flex justify-end">
                   <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" onClick={() => setEItems((arr) => arr.filter((_, i) => i !== idx))}>

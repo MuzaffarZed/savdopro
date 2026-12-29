@@ -42,6 +42,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { StatCard } from "@/components/layout/StatCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -837,12 +838,12 @@ function BossMonitorPage() {
                     ))}
                   </SelectContent>
                 </Select>
-                <Input
-                  type="number"
+                <MoneyInput
+                  showWords
                   placeholder="Topshirilgan summa (so'm)"
                   value={handoverAmount}
-                  onChange={(e) => setHandoverAmount(e.target.value)}
-                  className="h-9 text-xs font-mono"
+                  onValueChange={setHandoverAmount}
+                  className="h-9 text-xs"
                 />
                 <Input
                   placeholder="Izoh (ixtiyoriy)"

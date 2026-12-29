@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -118,7 +119,7 @@ function PurchasesPage() {
                     <div className="space-y-1.5"><Label>Miqdor ({unitLabel}) *</Label><Input type="number" step="0.001" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></div>
                   );
                 })()}
-                <div className="space-y-1.5"><Label>Tannarx *</Label><Input type="number" step="0.01" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} /></div>
+                <div className="space-y-1.5"><Label>Tannarx *</Label><MoneyInput showWords value={costPrice} onValueChange={setCostPrice} /></div>
               </div>
               <div className="space-y-1.5"><Label>Izoh</Label><Input value={note} onChange={(e) => setNote(e.target.value)} /></div>
               {quantity && costPrice && <div className="rounded-md bg-accent/50 px-3 py-2 text-sm">Jami: <span className="font-semibold">{fmtMoney(Number(quantity) * Number(costPrice))}</span></div>}
@@ -216,7 +217,7 @@ function PurchasesPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5"><Label>Miqdor *</Label><Input type="number" step="0.001" value={editing.quantity} onChange={(e) => setEditing({ ...editing, quantity: e.target.value })} /></div>
-                <div className="space-y-1.5"><Label>Tannarx *</Label><Input type="number" step="0.01" value={editing.cost_price} onChange={(e) => setEditing({ ...editing, cost_price: e.target.value })} /></div>
+                <div className="space-y-1.5"><Label>Tannarx *</Label><MoneyInput showWords value={editing.cost_price} onValueChange={(v) => setEditing({ ...editing, cost_price: v })} /></div>
               </div>
               <div className="space-y-1.5"><Label>Izoh</Label><Input value={editing.note} onChange={(e) => setEditing({ ...editing, note: e.target.value })} /></div>
               {editing.quantity && editing.cost_price && <div className="rounded-md bg-accent/50 px-3 py-2 text-sm">Jami: <span className="font-semibold">{fmtMoney(Number(editing.quantity) * Number(editing.cost_price))}</span></div>}

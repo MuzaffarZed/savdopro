@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -502,12 +503,12 @@ function PaymentsHistoryPage() {
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Summa (so'm)</Label>
-              <Input
-                type="number"
+              <MoneyInput
+                showWords
                 value={newAmount}
-                onChange={(e) => setNewAmount(e.target.value)}
-                placeholder="100000"
-                className="h-9 font-mono"
+                onValueChange={setNewAmount}
+                placeholder="100 000"
+                className="h-9"
               />
             </div>
             <div className="space-y-1.5">
@@ -564,11 +565,11 @@ function PaymentsHistoryPage() {
           <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <Label className="text-xs">Summa (so'm)</Label>
-              <Input
-                type="number"
+              <MoneyInput
+                showWords
                 value={editAmount}
-                onChange={(e) => setEditAmount(e.target.value)}
-                className="h-9 font-mono"
+                onValueChange={setEditAmount}
+                className="h-9"
               />
             </div>
             <div className="space-y-1.5">

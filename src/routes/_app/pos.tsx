@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -2194,9 +2195,8 @@ function CartItemRow({
               </button>
             )}
           </div>
-          <Input
-            type="text"
-            inputMode="decimal"
+          <MoneyInput
+            allowCalc
             value={priceDraft}
             onFocus={() => setFocusedField("price")}
             onBlur={() => {
@@ -2207,15 +2207,14 @@ function CartItemRow({
               setPriceDraft(String(safe));
               onUpdate({ sell_price: safe, custom_total: undefined });
             }}
-            onChange={(e) => {
-              const raw = e.target.value;
+            onValueChange={(raw) => {
               setPriceDraft(raw);
               const evaluated = evaluateCalcExpression(raw);
               if (evaluated !== null && Number.isFinite(evaluated)) {
                 onUpdate({ sell_price: Math.max(0, Math.round(evaluated)), custom_total: undefined });
               }
             }}
-            className="h-7 font-mono text-xs text-right px-2"
+            className="h-7 text-xs text-right px-2"
           />
         </div>
 
@@ -2226,9 +2225,8 @@ function CartItemRow({
               <span className="text-[9px] text-amber-400 font-semibold">Erkin jami</span>
             )}
           </div>
-          <Input
-            type="text"
-            inputMode="decimal"
+          <MoneyInput
+            allowCalc
             value={totalDraft}
             onFocus={() => setFocusedField("total")}
             onBlur={() => {
@@ -2240,8 +2238,7 @@ function CartItemRow({
               setTotalDraft(String(safeTotal));
               onUpdate({ custom_total: safeTotal, sell_price: unitP });
             }}
-            onChange={(e) => {
-              const raw = e.target.value;
+            onValueChange={(raw) => {
               setTotalDraft(raw);
               const evaluated = evaluateCalcExpression(raw);
               if (evaluated !== null && Number.isFinite(evaluated)) {
@@ -2250,7 +2247,7 @@ function CartItemRow({
                 onUpdate({ custom_total: safeTotal, sell_price: unitP });
               }
             }}
-            className="h-7 font-mono text-xs font-bold text-primary text-right px-2"
+            className="h-7 text-xs font-bold text-primary text-right px-2"
           />
         </div>
       </div>
@@ -2657,13 +2654,13 @@ function CartPanel(props: {
                       Qolgani
                     </button>
                   </div>
-                  <Input
-                    type="text"
-                    inputMode="decimal"
+                  <MoneyInput
+                    allowCalc
+                    showWords
                     placeholder="0"
                     value={cashSplitInput}
-                    onChange={(e) => setCashSplitInput(e.target.value)}
-                    className="h-8 text-xs font-mono"
+                    onValueChange={setCashSplitInput}
+                    className="h-8 text-xs"
                   />
                 </div>
                 <div>
@@ -2680,31 +2677,32 @@ function CartPanel(props: {
                       Qolgani
                     </button>
                   </div>
-                  <Input
-                    type="text"
-                    inputMode="decimal"
+                  <MoneyInput
+                    allowCalc
+                    showWords
                     placeholder="0"
                     value={clickSplitInput}
-                    onChange={(e) => setClickSplitInput(e.target.value)}
-                    className="h-8 text-xs font-mono"
+                    onValueChange={setClickSplitInput}
+                    className="h-8 text-xs"
                   />
                 </div>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="text"
-                  inputMode="decimal"
+              <div className="flex items-start gap-1.5">
+                <MoneyInput
+                  allowCalc
+                  showWords
+                  wrapperClassName="flex-1"
                   placeholder="To'landi (bo'sh = to'liq)"
                   value={paidInput}
-                  onChange={(e) => setPaidInput(e.target.value)}
+                  onValueChange={setPaidInput}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && paidInput.trim()) {
                       const v = evaluateCalcExpression(paidInput);
                       if (v !== null) setPaidInput(String(Math.max(0, Math.round(v))));
                     }
                   }}
-                  className="h-8 text-xs font-mono flex-1"
+                  className="h-8 text-xs"
                 />
                 {paidInput !== "0" && (
                   <Button
@@ -2747,12 +2745,11 @@ function CartPanel(props: {
             {/* Compact 1-row Discount + Note */}
             <div className="flex items-center gap-1.5">
               <div className="flex items-center rounded-lg border bg-background overflow-hidden w-[132px] shrink-0">
-                <Input
-                  type="number"
+                <MoneyInput
                   placeholder="Chegirma"
                   value={discountInput}
-                  onChange={(e) => setDiscountInput(e.target.value)}
-                  className="h-7 text-[11px] font-mono border-0 px-2 focus-visible:ring-0"
+                  onValueChange={setDiscountInput}
+                  className="h-7 text-[11px] border-0 px-2 focus-visible:ring-0"
                 />
                 <button
                   type="button"
@@ -3000,20 +2997,20 @@ function QuickAddProductDialog({
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <Label className="text-xs">Sotuv narxi (so'm)</Label>
-              <Input
-                type="number"
+              <MoneyInput
+                showWords
                 value={sellPrice}
-                onChange={(e) => setSellPrice(e.target.value)}
-                placeholder="225000"
+                onValueChange={setSellPrice}
+                placeholder="225 000"
               />
             </div>
             <div>
               <Label className="text-xs">Tannarxi (ixtiyoriy)</Label>
-              <Input
-                type="number"
+              <MoneyInput
+                showWords
                 value={costPrice}
-                onChange={(e) => setCostPrice(e.target.value)}
-                placeholder="200000"
+                onValueChange={setCostPrice}
+                placeholder="200 000"
               />
             </div>
           </div>
@@ -3190,21 +3187,18 @@ function QuickEditProductDialog({
           <div className="grid grid-cols-3 gap-2">
             <div>
               <Label className="text-xs">Sotuv narxi</Label>
-              <Input
-                type="number"
+              <MoneyInput
                 value={sellPrice}
-                onChange={(e) => setSellPrice(e.target.value)}
+                onValueChange={setSellPrice}
                 autoFocus
-                className="font-mono font-bold"
+                className="font-bold"
               />
             </div>
             <div>
               <Label className="text-xs">Tannarxi</Label>
-              <Input
-                type="number"
+              <MoneyInput
                 value={costPrice}
-                onChange={(e) => setCostPrice(e.target.value)}
-                className="font-mono"
+                onValueChange={setCostPrice}
               />
             </div>
             <div>

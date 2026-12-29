@@ -1,10 +1,10 @@
 {
-  "versionCode": 47,
-  "versionName": "2.7.9",
+  "versionCode": 48,
+  "versionName": "2.8.0",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.7.9 (APK #47) — Barcha Rasm Formatlari (HEIC/AVIF/WebP/RAW) + To'liq Qirqilmasdan Ko'rinadigan Rasmlar:\n- Android ImageDecoder + EXIF orientatsiya to'g'irlash dvigateli qo'shildi: Samsung S22 Ultra / iPhone HEIC, HEIF, AVIF, WebP, BMP, TIFF va barcha rasm formatlari avtomatik to'g'ri JPEG ga aylantirilib qabul qilinadi\n- POS kartalar, ro'yxat, Mahsulotlar va yuklash oynasida rasmlar endi kesilmasdan (object-contain) to'liq chetidan-chetigacha tiniq ko'rinadi",
+  "releaseNotes": "SavdoPro v2.8.0 (APK #48) — Barcha Pul Maydonlarida Minglik Joy Ajratish (510 000) + O'zbekcha Summa Izohi:\n- Kassa (POS), Mijozga to'lov (510 000), To'lovlar, Mahsulotlar, Narxnoma, Xaridlar, Smena va Boshliq inkasso maydonlarida summalar endi avtomatik uch xonadan joy tashlab ko'rinadi (1 500 000, 510 000, 13 000)\n- Asosiy to'lov va summa maydonlari ostida '= 510 ming so'm' / '= 1 mln 500 ming so'm' ko'rinishida jonli o'zbekcha o'qilishi va 1 bosishli To'liq / 50% / Tozalash tugmalari qo'shildi\n- Oxirgi to'lovlarda 'cash' o'rniga toza o'zbekcha 'Naqd' / 'Click' yozuvi chiqadi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { fmtDate, fmtMoney, fmtNum, getProductUnit } from "@/lib/format";
@@ -286,10 +287,11 @@ export function UnassignedSalesRepair({ compact = false, className }: Unassigned
             </div>
             <div>
               <Label className="text-xs">Boshlang'ich qarzi (ixtiyoriy)</Label>
-              <Input
-                type="number"
+              <MoneyInput
+                allowNegative
+                showWords
                 value={newOpening}
-                onChange={(e) => setNewOpening(e.target.value)}
+                onValueChange={setNewOpening}
                 placeholder="0"
                 className="text-base"
               />

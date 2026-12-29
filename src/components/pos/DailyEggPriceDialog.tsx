@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { usePricelist, upsertOverride } from "@/lib/use-pricelist";
@@ -260,12 +261,11 @@ export function DailyEggPriceDialog({
                 <div className="text-[11px] text-muted-foreground">Eng kattasi</div>
               </div>
               <div className="flex items-center gap-1.5 w-36 shrink-0">
-                <Input
-                  type="number"
+                <MoneyInput
                   value={d1Price}
-                  onChange={(e) => setD1Price(e.target.value)}
-                  placeholder="43000"
-                  className="h-8 text-right font-mono font-bold text-xs"
+                  onValueChange={setD1Price}
+                  placeholder="43 000"
+                  className="h-8 text-right font-bold text-xs"
                 />
                 <span className="text-xs text-muted-foreground shrink-0">so'm</span>
               </div>
@@ -281,12 +281,11 @@ export function DailyEggPriceDialog({
                 <div className="text-[11px] text-muted-foreground">O'rtachasi</div>
               </div>
               <div className="flex items-center gap-1.5 w-36 shrink-0">
-                <Input
-                  type="number"
+                <MoneyInput
                   value={d2Price}
-                  onChange={(e) => setD2Price(e.target.value)}
-                  placeholder="42000"
-                  className="h-8 text-right font-mono font-bold text-xs"
+                  onValueChange={setD2Price}
+                  placeholder="42 000"
+                  className="h-8 text-right font-bold text-xs"
                 />
                 <span className="text-xs text-muted-foreground shrink-0">so'm</span>
               </div>
@@ -302,12 +301,11 @@ export function DailyEggPriceDialog({
                 <div className="text-[11px] text-muted-foreground">Eng kichigi</div>
               </div>
               <div className="flex items-center gap-1.5 w-36 shrink-0">
-                <Input
-                  type="number"
+                <MoneyInput
                   value={d3Price}
-                  onChange={(e) => setD3Price(e.target.value)}
-                  placeholder="41000"
-                  className="h-8 text-right font-mono font-bold text-xs"
+                  onValueChange={setD3Price}
+                  placeholder="41 000"
+                  className="h-8 text-right font-bold text-xs"
                 />
                 <span className="text-xs text-muted-foreground shrink-0">so'm</span>
               </div>
