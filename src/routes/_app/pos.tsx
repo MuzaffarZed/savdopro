@@ -1548,7 +1548,7 @@ function POSPage() {
                           <img
                             src={item.image_url}
                             alt={item.name}
-                            className="h-28 w-full rounded-lg object-contain bg-slate-950/60 p-1 border border-border/50"
+                            className="h-28 w-full rounded-lg object-contain bg-white/95 dark:bg-slate-900/75 p-1 border border-border/60"
                           />
                         )}
                         <div className="font-semibold text-[13px] leading-snug line-clamp-2 break-words">
@@ -1646,7 +1646,7 @@ function POSPage() {
                           <img
                             src={item.image_url}
                             alt={item.name}
-                            className="h-12 w-12 rounded-lg object-contain bg-slate-950/60 p-0.5 border border-border/60 shrink-0"
+                            className="h-12 w-12 rounded-lg object-contain bg-white/95 dark:bg-slate-900/75 p-0.5 border border-border/60 shrink-0"
                           />
                         )}
                         <div className="min-w-0 flex-1">
@@ -2081,7 +2081,7 @@ function CartItemRow({
   const priceChangedFromCatalog = Math.round(item.sell_price) !== Math.round(item.catalog_sell_price);
 
   return (
-    <div className="rounded-xl border bg-background/60 p-2.5 space-y-2">
+    <div className="rounded-xl border border-border bg-muted/30 dark:bg-background/60 p-2.5 space-y-2">
       {/* Row 1: Name + delete */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">

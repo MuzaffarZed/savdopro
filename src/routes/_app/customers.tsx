@@ -2121,7 +2121,7 @@ function CustomersPage() {
                     src={editCustomer.imageUrl}
                     alt=""
                     onClick={() => setPreviewImage(editCustomer.imageUrl)}
-                    className="h-40 w-full object-contain bg-slate-950/60 p-1 rounded-md border cursor-zoom-in"
+                    className="h-40 w-full object-contain bg-muted/40 dark:bg-slate-900/75 p-1 rounded-md border cursor-zoom-in"
                   />
                 )}
                 <input

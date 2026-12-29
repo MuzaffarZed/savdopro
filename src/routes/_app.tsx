@@ -28,6 +28,8 @@ import {
   Wallet,
   Lock,
   Settings,
+  Sun,
+  Moon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,7 @@ import {
   checkForFastUpdateNow,
 } from "@/lib/ota-client";
 import { useFeatureFlags } from "@/lib/feature-settings";
+import { toggleThemeMode, useThemeConfig } from "@/lib/theme";
 import { toast } from "sonner";
 
 const BackupAndImportDialog = lazy(() =>
@@ -80,28 +83,40 @@ export const Route = createFileRoute("/_app")({
   component: AppLayout,
 });
 
-const NAV: { to: string; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { to: "/pos", label: "POS — Sotuv", icon: ScanBarcode },
-  { to: "/boss", label: "Boshliq nazorati", icon: Crown },
-  { to: "/dashboard", label: "Boshqaruv paneli", icon: LayoutDashboard },
-  { to: "/products", label: "Mahsulotlar", icon: Package },
-  { to: "/pricelist", label: "Narxnoma", icon: Tag },
-  { to: "/customers", label: "Mijozlar", icon: Users },
-  { to: "/payments", label: "To'lovlar tarixi", icon: Wallet },
-  { to: "/sales", label: "Sotuvlar", icon: ShoppingCart },
-  { to: "/daily-report", label: "Kunlik jadval (Grafik)", icon: CalendarDays },
-  { to: "/reports", label: "Hisobotlar", icon: FileBarChart },
-  { to: "/tarmoq", label: "Tarmoq & Yangilanish", icon: Wifi },
-  { to: "/shifts", label: "Smena (Kassa)", icon: Clock },
-  { to: "/inventory", label: "Astatka (Qoldiqlar)", icon: Boxes },
-  { to: "/purchases", label: "Xaridlar (Kirim)", icon: Warehouse },
-  { to: "/transfers", label: "Transferlar", icon: ArrowRightLeft },
-  { to: "/damages", label: "Brak (Defekt)", icon: AlertTriangle },
-  { to: "/warehouses", label: "Skladlar", icon: Warehouse },
-  { to: "/branches", label: "Filiallar", icon: Building2 },
-  { to: "/telegram-notifications", label: "Telegram bot", icon: Bot },
-  { to: "/audit", label: "Audit jurnal", icon: History },
-  { to: "/settings", label: "Sozlamalar", icon: Settings },
+type NavGroupId = "sales" | "catalog" | "warehouse" | "control";
+
+const NAV_GROUPS: Array<{ id: NavGroupId; label: string }> = [
+  { id: "sales", label: "Asosiy va Savdo" },
+  { id: "catalog", label: "Katalog va Narx" },
+  { id: "warehouse", label: "Ombor va Kirim" },
+  { id: "control", label: "Nazorat va Tizim" },
+];
+
+const NAV: { to: string; label: string; group: NavGroupId; icon: React.ComponentType<{ className?: string }> }[] = [
+  { to: "/pos", label: "POS — Sotuv", group: "sales", icon: ScanBarcode },
+  { to: "/dashboard", label: "Boshqaruv paneli", group: "sales", icon: LayoutDashboard },
+  { to: "/customers", label: "Mijozlar", group: "sales", icon: Users },
+  { to: "/sales", label: "Sotuvlar", group: "sales", icon: ShoppingCart },
+  { to: "/payments", label: "To'lovlar tarixi", group: "sales", icon: Wallet },
+
+  { to: "/products", label: "Mahsulotlar", group: "catalog", icon: Package },
+  { to: "/pricelist", label: "Narxnoma", group: "catalog", icon: Tag },
+  { to: "/daily-report", label: "Kunlik jadval (Grafik)", group: "catalog", icon: CalendarDays },
+
+  { to: "/inventory", label: "Astatka (Qoldiqlar)", group: "warehouse", icon: Boxes },
+  { to: "/purchases", label: "Xaridlar (Kirim)", group: "warehouse", icon: Warehouse },
+  { to: "/transfers", label: "Transferlar", group: "warehouse", icon: ArrowRightLeft },
+  { to: "/damages", label: "Brak (Defekt)", group: "warehouse", icon: AlertTriangle },
+  { to: "/warehouses", label: "Skladlar", group: "warehouse", icon: Warehouse },
+  { to: "/branches", label: "Filiallar", group: "warehouse", icon: Building2 },
+  { to: "/shifts", label: "Smena (Kassa)", group: "warehouse", icon: Clock },
+
+  { to: "/boss", label: "Boshliq nazorati", group: "control", icon: Crown },
+  { to: "/reports", label: "Hisobotlar", group: "control", icon: FileBarChart },
+  { to: "/telegram-notifications", label: "Telegram bot", group: "control", icon: Bot },
+  { to: "/tarmoq", label: "Tarmoq & Yangilanish", group: "control", icon: Wifi },
+  { to: "/audit", label: "Audit jurnal", group: "control", icon: History },
+  { to: "/settings", label: "Sozlamalar", group: "control", icon: Settings },
 ];
 
 const SECONDARY_WAREHOUSE_ROUTES = new Set([
@@ -118,6 +133,7 @@ const SECONDARY_WAREHOUSE_ROUTES = new Set([
 function AppLayout() {
   const { loading, profile } = useAuth();
   const features = useFeatureFlags();
+  const themeCfg = useThemeConfig();
   const visibleNav = features.sidebarHideUnused
     ? NAV.filter((item) => !SECONDARY_WAREHOUSE_ROUTES.has(item.to))
     : NAV;
@@ -223,7 +239,7 @@ function AppLayout() {
   return (
     <div className="flex min-h-screen w-full bg-background">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r bg-sidebar">
+      <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r bg-sidebar">
         <div className="flex h-14 items-center gap-2.5 border-b px-4">
           <img
             src={`${import.meta.env.BASE_URL}savdopro_logo.png`}
@@ -236,41 +252,49 @@ function AppLayout() {
           <div className="text-sm font-semibold tracking-tight">SavdoPro</div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-2">
-          <div className="mb-2 px-2 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Mustaqil Tizim
-          </div>
-          {visibleNav.map((item) => {
-            const active = pathname === item.to || pathname.startsWith(item.to + "/");
-            const Icon = item.icon;
+        <nav className="flex-1 overflow-y-auto p-2 space-y-3">
+          {NAV_GROUPS.map((grp) => {
+            const grpItems = visibleNav.filter((item) => item.group === grp.id);
+            if (grpItems.length === 0) return null;
             return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={cn(
-                  "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors",
-                  active
-                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                    : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground"
-                )}
-              >
-                <Icon className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "")} />
-                {item.label}
-              </Link>
+              <div key={grp.id} className="space-y-0.5">
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                  {grp.label}
+                </div>
+                {grpItems.map((item) => {
+                  const active = pathname === item.to || pathname.startsWith(item.to + "/");
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors",
+                        active
+                          ? "bg-primary/12 text-primary font-semibold border border-primary/20"
+                          : "text-sidebar-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground border border-transparent"
+                      )}
+                    >
+                      <Icon className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "")} />
+                      <span className="truncate">{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
             );
           })}
           <button
             type="button"
             onClick={() => setBackupOpen(true)}
-            className="mt-1 w-full flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-emerald-400 hover:bg-emerald-500/10 transition-colors"
           >
             <Database className="h-4 w-4 shrink-0" />
             Baza & Zaxira (Import)
           </button>
         </nav>
 
-        <div className="border-t p-3 space-y-2">
-          <div className="flex items-center gap-2.5">
+        <div className="border-t p-2.5 space-y-2">
+          <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold uppercase">
               {(profile?.name ?? "M").slice(0, 2)}
             </div>
@@ -301,39 +325,56 @@ function AppLayout() {
                         : "Mustaqil rejim"}
               </Link>
             </div>
-            {(hasPinLock || !isAndroidNativeApp()) && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              {(hasPinLock || !isAndroidNativeApp()) && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7"
+                  onClick={() => {
+                    lockWebPinSession();
+                    setPinLocked(true);
+                  }}
+                  title="Ekranni PIN bilan qulflash"
+                >
+                  <Lock className={cn("h-3.5 w-3.5", hasPinLock ? "text-amber-400" : "text-muted-foreground")} />
+                </Button>
+              )}
               <Button
                 size="icon"
                 variant="ghost"
+                className="h-7 w-7"
                 onClick={() => {
-                  lockWebPinSession();
-                  setPinLocked(true);
+                  const next = toggleThemeMode();
+                  toast.success(next.mode === "light" ? "☀️ Kunduzgi tema yoqildi" : "🌙 Tungi tema yoqildi", { duration: 1100 });
                 }}
-                title="Ekranni PIN bilan qulflash"
+                title={themeCfg.mode === "light" ? "Tungi temaga o'tish" : "Kunduzgi (quyosh) temaga o'tish"}
               >
-                <Lock className={cn("h-4 w-4", hasPinLock ? "text-amber-400" : "text-muted-foreground")} />
+                {themeCfg.mode === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5 text-amber-400" />}
               </Button>
-            )}
-            <Button
-              size="icon"
-              variant="ghost"
-              asChild
-              title="Sozlamalar (Funksiyalarni yoqish/o'chirish)"
-            >
-              <Link to="/settings">
-                <Settings className="h-4 w-4" />
-              </Link>
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              onClick={() => {
-                void checkForFastUpdateNow().then((r) => toast.info(r.message));
-              }}
-              title="Yangilanishni tekshirish"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                asChild
+                title="Sozlamalar (Funksiyalarni yoqish/o'chirish)"
+              >
+                <Link to="/settings">
+                  <Settings className="h-3.5 w-3.5" />
+                </Link>
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                onClick={() => {
+                  void checkForFastUpdateNow().then((r) => toast.info(r.message));
+                }}
+                title="Yangilanishni tekshirish"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+            </div>
           </div>
           <div className="pt-0.5 text-[9px] text-muted-foreground/45 text-center font-mono select-none">
             v{APP_VERSION_NAME} · Dasturchi: MuzaffarZed
@@ -386,6 +427,18 @@ function AppLayout() {
             <Button
               size="icon"
               variant="ghost"
+              className="h-8 w-8"
+              onClick={() => {
+                const next = toggleThemeMode();
+                toast.success(next.mode === "light" ? "☀️ Kunduzgi tema" : "🌙 Tungi tema", { duration: 1100 });
+              }}
+              aria-label="Kunduzgi yoki Tungi temaga o'tish"
+            >
+              {themeCfg.mode === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4 text-amber-400" />}
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
               className="h-8 w-8 text-sky-400"
               onClick={() => {
                 void checkForFastUpdateNow().then((r) => toast.info(r.message));
@@ -422,23 +475,38 @@ function AppLayout() {
 
         {/* Mobile slide-down menu */}
         {mobileOpen && (
-          <div className="lg:hidden border-b bg-sidebar max-h-[72vh] overflow-y-auto z-40">
-            <nav className="p-2 grid grid-cols-2 gap-1">
-              {visibleNav.map((item) => {
-                const active = pathname === item.to || pathname.startsWith(item.to + "/");
-                const Icon = item.icon;
+          <div className="lg:hidden border-b bg-sidebar max-h-[75vh] overflow-y-auto z-40">
+            <nav className="p-2.5 space-y-3">
+              {NAV_GROUPS.map((grp) => {
+                const grpItems = visibleNav.filter((item) => item.group === grp.id);
+                if (grpItems.length === 0) return null;
                 return (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    className={cn(
-                      "flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium",
-                      active ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground hover:bg-sidebar-accent/60"
-                    )}
-                  >
-                    <Icon className={cn("h-4 w-4 shrink-0", active && "text-primary")} />
-                    <span className="truncate">{item.label}</span>
-                  </Link>
+                  <div key={grp.id} className="space-y-1">
+                    <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {grp.label}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {grpItems.map((item) => {
+                        const active = pathname === item.to || pathname.startsWith(item.to + "/");
+                        const Icon = item.icon;
+                        return (
+                          <Link
+                            key={item.to}
+                            to={item.to}
+                            className={cn(
+                              "flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium",
+                              active
+                                ? "bg-primary/12 text-primary font-semibold border border-primary/25"
+                                : "text-sidebar-foreground hover:bg-sidebar-accent/60 border border-transparent"
+                            )}
+                          >
+                            <Icon className={cn("h-4 w-4 shrink-0", active && "text-primary")} />
+                            <span className="truncate">{item.label}</span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
               <button
@@ -447,17 +515,17 @@ function AppLayout() {
                   setMobileOpen(false);
                   setBackupOpen(true);
                 }}
-                className="flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-emerald-400 bg-emerald-500/10"
+                className="w-full flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25"
               >
                 <Database className="h-4 w-4 shrink-0" />
-                <span className="truncate">Baza & Zaxira</span>
+                <span>Baza & Zaxira (Import)</span>
               </button>
             </nav>
           </div>
         )}
 
         {/* Mobile bottom nav */}
-        <nav className="lg:hidden order-last fixed bottom-0 left-0 right-0 z-30 flex border-t bg-sidebar safe-nav-bottom">
+        <nav className="lg:hidden order-last fixed bottom-0 left-0 right-0 z-30 flex gap-1 border-t bg-sidebar px-1.5 pt-1 safe-nav-bottom">
           {[
             NAV.find((i) => i.to === "/dashboard"),
             NAV.find((i) => i.to === "/pos"),
@@ -474,7 +542,10 @@ function AppLayout() {
                 <Link
                   key={item.to}
                   to={item.to}
-                  className={cn("flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px]", active ? "text-primary font-medium" : "text-muted-foreground")}
+                  className={cn(
+                    "flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[46px] text-[10px] transition-colors",
+                    active ? "bg-primary/12 text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
+                  )}
                 >
                   <Icon className="h-4 w-4" />
                   <span className="truncate">{item.label.split(" ")[0]}</span>

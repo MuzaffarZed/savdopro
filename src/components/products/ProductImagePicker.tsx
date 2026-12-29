@@ -38,7 +38,7 @@ export function ProductImagePicker({
     <div className="space-y-1.5">
       <Label className="text-xs">Mahsulot rasmi (Bot va Kassa uchun)</Label>
       {value && (
-        <div className="relative rounded-lg border border-border/70 overflow-hidden bg-slate-950/60 p-1">
+        <div className="relative rounded-lg border border-border/70 overflow-hidden bg-white/95 dark:bg-slate-900/75 p-1">
           <img
             src={value}
             alt="Mahsulot rasmi"

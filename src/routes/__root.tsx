@@ -8,6 +8,7 @@ import { TelegramBotSyncListener } from "@/components/layout/TelegramBotSyncList
 import { useEffect, useState } from "react";
 import { getNativeBridge } from "@/lib/native-bridge";
 import { exportFullBackup, restoreFullBackup, type SavdoProBackupBundle } from "@/lib/local-db";
+import { useThemeConfig } from "@/lib/theme";
 
 function NotFoundComponent() {
   return (
@@ -63,9 +64,14 @@ export const Route = createRootRoute({
 
 function RootShell({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="uz" className="dark">
+    <html lang="uz" className="dark" data-accent="emerald" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var r=localStorage.getItem("savdopro_theme_v1");var c=r?JSON.parse(r):{};var m=c.mode==="light"?"light":"dark";var a=c.accent==="cobalt"?"cobalt":"emerald";var d=document.documentElement;d.classList.remove("dark","light");d.classList.add(m);d.setAttribute("data-accent",a);d.style.colorScheme=m;var mt=document.querySelector('meta[name="theme-color"]');if(mt)mt.setAttribute("content",m==="light"?"#F4F6F8":"#10131A");}catch(e){}})();`,
+          }}
+        />
       </head>
       <body>
         {children}
@@ -77,6 +83,7 @@ function RootShell({ children }: { children: React.ReactNode }) {
 
 function RootComponent() {
   const [mounted, setMounted] = useState(false);
+  const themeCfg = useThemeConfig();
   const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, refetchOnWindowFocus: false, retry: false } } }));
 
   useEffect(() => {
@@ -140,7 +147,7 @@ function RootComponent() {
             <Outlet />
             <TelegramBotSyncListener />
             <PwaInstallPrompt />
-            <Toaster richColors theme="dark" position="top-right" />
+            <Toaster richColors theme={themeCfg.mode} position="top-right" />
           </>
         ) : (
           <div className="flex min-h-screen items-center justify-center bg-background">

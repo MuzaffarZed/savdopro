@@ -16,6 +16,9 @@ import {
   Sparkles,
   Users,
   Wifi,
+  Sun,
+  Moon,
+  Palette,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -29,6 +32,12 @@ import {
   type FeaturePresetId,
   type SavdoProFeatureFlags,
 } from "@/lib/feature-settings";
+import {
+  saveThemeConfig,
+  useThemeConfig,
+  type ThemeAccent,
+  type ThemeMode,
+} from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/settings")({
@@ -69,6 +78,7 @@ const GROUPS: Array<{
 
 function SettingsPage() {
   const flags = useFeatureFlags();
+  const themeCfg = useThemeConfig();
   const [search, setSearch] = useState("");
 
   const enabledCount = useMemo(
@@ -122,6 +132,105 @@ function SettingsPage() {
       />
 
       <div className="p-3 lg:p-6 pb-24 lg:pb-8 max-w-5xl mx-auto space-y-5">
+        {/* Ko'rinish va Tema (Kunduzgi Bozor / Tungi Grafit + Rang) */}
+        <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-8 rounded-lg bg-primary/12 border border-primary/25 flex items-center justify-center shrink-0">
+                <Palette className="h-4 w-4 text-primary" />
+              </div>
+              <div>
+                <div className="text-sm font-semibold">Tema va Ko'rinish (Savdo Terminal)</div>
+                <div className="text-[11px] text-muted-foreground">
+                  Ko'chada quyoshda "Kunduzgi", ombor/kechki smenada "Tungi" rejimdan foydalaning
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: "emerald", label: "Zumrad Savdo", dot: "bg-emerald-500" },
+                  { id: "cobalt", label: "Kobalt Klassik", dot: "bg-blue-500" },
+                ] as Array<{ id: ThemeAccent; label: string; dot: string }>
+              ).map((ac) => (
+                <button
+                  key={ac.id}
+                  type="button"
+                  onClick={() => {
+                    saveThemeConfig({ accent: ac.id });
+                    toast.success(`Urg'u rangi: ${ac.label}`);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-[0.97]",
+                    themeCfg.accent === ac.id
+                      ? "border-primary bg-primary/12 text-primary font-semibold"
+                      : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <span className={cn("h-2.5 w-2.5 rounded-full", ac.dot)} />
+                  {ac.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {(
+              [
+                {
+                  id: "light",
+                  title: "Kunduzgi Bozor (Quyosh rejimi)",
+                  desc: "Tiniq oq-qaymoq fon — quyosh nurida va mahsulot rasmlari bilan ko'chada aniq ko'rinadi",
+                  icon: Sun,
+                },
+                {
+                  id: "dark",
+                  title: "Tungi Grafit (Kassa rejimi)",
+                  desc: "Ko'zni charchatmaydigan toza grafit-qora fon va tez ishlovchi terminal kartalar",
+                  icon: Moon,
+                },
+              ] as Array<{ id: ThemeMode; title: string; desc: string; icon: React.ComponentType<{ className?: string }> }>
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = themeCfg.mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    saveThemeConfig({ mode: opt.id });
+                    toast.success(opt.id === "light" ? "☀️ Kunduzgi tema yoqildi" : "🌙 Tungi tema yoqildi");
+                  }}
+                  className={cn(
+                    "rounded-xl border p-3.5 text-left transition-colors active:scale-[0.98] flex items-start gap-3",
+                    active
+                      ? "border-primary bg-primary/10 ring-1 ring-primary/30"
+                      : "border-border bg-muted/25 hover:border-primary/40"
+                  )}
+                >
+                  <div
+                    className={cn(
+                      "h-9 w-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5",
+                      opt.id === "light"
+                        ? "bg-amber-500/15 border-amber-500/30 text-amber-500"
+                        : "bg-slate-500/15 border-slate-500/30 text-sky-400"
+                    )}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm">{opt.title}</span>
+                      {active && <Badge className="text-[10px]">Faol</Badge>}
+                    </div>
+                    <p className="mt-1 text-[11px] text-muted-foreground leading-snug">{opt.desc}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Tezkor rejimlar (Presets) */}
         <div className="space-y-2">
           <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">

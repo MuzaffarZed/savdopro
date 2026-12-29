@@ -49,23 +49,15 @@ export function StatCard({ label, value, hint, icon, accent = "primary", classNa
   return (
     <div
       className={cn(
-        "relative overflow-hidden rounded-xl border border-white/[0.08] bg-card p-4 transition-colors duration-150 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/30",
+        "relative overflow-hidden rounded-xl border border-border bg-card p-4 shadow-xs transition-[transform,border-color,box-shadow] duration-150 ease-out hover:-translate-y-0.5 hover:shadow-md",
         current.border,
         className
       )}
     >
-      {/* Ambient background light */}
-      <div
-        className={cn(
-          "pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-gradient-to-br opacity-60 blur-2xl",
-          current.glow
-        )}
-      />
-
-      <div className="relative flex items-center justify-between">
-        <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground/90">{label}</div>
+      <div className="relative flex items-center justify-between gap-2">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</div>
         {icon && (
-          <div className={cn("flex h-8 w-8 items-center justify-center rounded-lg border shadow-sm", current.iconBg)}>
+          <div className={cn("flex h-8 w-8 items-center justify-center rounded-lg border", current.iconBg)}>
             {icon}
           </div>
         )}

@@ -1,10 +1,10 @@
 {
-  "versionCode": 49,
-  "versionName": "2.8.1",
+  "versionCode": 50,
+  "versionName": "2.9.0",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.8.1 (APK #49) — Mahsulot Narxi Joyiga Qaytib Qolishining Oldi Olindi + Minglik Joy Ajratish:\n- Endi mahsulot narxini (masalan 1k paket) o'zgartirganingizda orqa fondagi sinxronizatsiya yoki mijozning eski narxi uni qaytadan eski qiymatga tushirib yubormaydi\n- Savatda narx o'zgarganda aniq 'Doimiy saqlash' tugmasi chiqadi va bosilishi bilan darhol bazaga ham, bulutga ham muhrlanadi\n- Barcha pul maydonlarida minglik ajratish (510 000, 1 500 000) va o'zbekcha summa izohi ishlaydi",
+  "releaseNotes": "SavdoPro v2.9.0 (APK #50) — Kunduzgi Bozor + Savdo Terminal Dizayni & Narx Qotirish:\n- Yangi 1 bosishda almashadigan Kunduzgi (Quyoshda tiniq oq) va Tungi Grafit (blursiz tezkor) temalar hamda Zumrad / Kobalt rang tanlovi\n- Yon menyu va mobil menyu 4 ta mantiqiy guruhga ajratildi (Savdo, Katalog, Ombor, Nazorat)\n- Mahsulot narxini (1k paket va barcha tovarlar) o'zgartirganda orqa fon sinxi yoki eski mijoz narxi uni qaytarib yuborishi to'liq tuzatildi, Savat ichida aniq 'Doimiy saqlash' tugmasi qo'shildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }
