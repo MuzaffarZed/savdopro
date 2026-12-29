@@ -63,6 +63,8 @@ export interface LocalProduct {
   pinned: boolean; // ⭐ Belgilangan
   in_chart: boolean; // 📊 Grafikdagilar
   sort_order?: number; // Foydalanuvchi qo'lda qotirgan ketma-ketlik
+  updated_at?: string | null;
+  price_updated_at?: string | null;
   created_at: string;
   deleted_at: string | null;
 }
@@ -880,7 +882,12 @@ export async function upsertLocalOverride(productId: string, ov: { markup?: numb
   if (ov.price !== undefined) {
     const prod = (await db.get(STORES.products, productId)) as LocalProduct | undefined;
     if (prod) {
-      await db.put(STORES.products, { ...prod, sell_price: roundMoney(ov.price) });
+      await db.put(STORES.products, {
+        ...prod,
+        sell_price: roundMoney(ov.price),
+        updated_at: entry.updated_at,
+        price_updated_at: entry.updated_at,
+      });
       notifyChange(STORES.products);
     }
   }
@@ -968,6 +975,8 @@ export async function createLocalProduct(input: {
     pinned: input.pinned ?? true, // New user-created products default pinned for quick access
     in_chart: input.in_chart ?? true,
     sort_order: typeof input.sort_order === "number" ? input.sort_order : maxOrder + 1,
+    updated_at: now,
+    price_updated_at: now,
     created_at: now,
     deleted_at: null,
   };
@@ -1020,6 +1029,7 @@ export async function updateLocalProduct(
   const db = await ensureLocalDB();
   const prev = (await db.get(STORES.products, id)) as LocalProduct | undefined;
   if (!prev) throw new Error("Mahsulot topilmadi");
+  const now = new Date().toISOString();
   const nextStock =
     patch.stock_qty !== undefined ? roundQty(Math.max(0, safeNumber(patch.stock_qty, 0))) : prev.stock_qty;
   const next: LocalProduct = {
@@ -1032,6 +1042,8 @@ export async function updateLocalProduct(
     sell_price: patch.sell_price !== undefined ? Math.max(0, roundMoney(patch.sell_price)) : prev.sell_price,
     cost_price: patch.cost_price !== undefined ? Math.max(0, roundMoney(patch.cost_price)) : prev.cost_price,
     stock_qty: nextStock,
+    updated_at: now,
+    price_updated_at: patch.sell_price !== undefined ? now : prev.price_updated_at,
   };
   await db.put(STORES.products, next);
   if (patch.stock_qty !== undefined) {
@@ -1085,12 +1097,13 @@ export async function reorderLocalProducts(orderedIds: string[]): Promise<void> 
     finalIds.push(p.id);
   }
 
+  const now = new Date().toISOString();
   for (let i = 0; i < finalIds.length; i++) {
     const prod = byId.get(finalIds[i]);
     if (!prod) continue;
     const nextOrder = i + 1;
     if (prod.sort_order !== nextOrder) {
-      await db.put(STORES.products, { ...prod, sort_order: nextOrder });
+      await db.put(STORES.products, { ...prod, sort_order: nextOrder, updated_at: now });
     }
   }
 
@@ -1132,6 +1145,8 @@ export async function batchUpdateLocalPrices(
       sell_price: nextSell,
       cost_price: nextCost,
       stock_qty: nextStock,
+      updated_at: now,
+      price_updated_at: prev.sell_price !== nextSell ? now : prev.price_updated_at,
     });
     if (prev.sell_price !== nextSell) {
       await db.put(STORES.overrides, {
@@ -1343,10 +1358,21 @@ export async function getCustomerLastPrice(customerId: string, productId: string
 export async function getAllCustomerLastPrices(customerId: string): Promise<Record<string, number>> {
   if (!customerId || customerId === "walkin") return {};
   const db = await ensureLocalDB();
-  const all = (await db.getAll(STORES.customer_prices)) as LocalCustomerProductPrice[];
+  const [all, products] = await Promise.all([
+    db.getAll(STORES.customer_prices) as Promise<LocalCustomerProductPrice[]>,
+    db.getAll(STORES.products) as Promise<LocalProduct[]>,
+  ]);
+  const prodById = new Map(products.map((p) => [p.id, p]));
   const out: Record<string, number> = {};
   for (const r of all) {
-    if (r.customer_id === customerId) out[r.product_id] = r.sell_price;
+    if (r.customer_id !== customerId) continue;
+    const prod = prodById.get(r.product_id);
+    // Agar mahsulotning asosiy narxi mijozga oxirgi sotuvdan KEYIN yangilangan bo'lsa,
+    // eski mijoz narxi yangi umumiy narxni qaytarib yubormasligi uchun tashlab ketiladi!
+    if (prod?.price_updated_at && (!r.updated_at || prod.price_updated_at > r.updated_at)) {
+      continue;
+    }
+    out[r.product_id] = r.sell_price;
   }
   return out;
 }
@@ -2914,7 +2940,7 @@ export async function clearSyncedKeysMap(): Promise<void> {
 }
 
 export function buildProductSyncKey(p: LocalProduct): string {
-  return `prod:${p.id}:${p.name}:${p.sell_price}:${p.cost_price}:${p.sort_order ?? ""}:${p.pinned ? 1 : 0}:${p.in_chart ? 1 : 0}:${p.deleted_at || "a"}`;
+  return `prod:${p.id}:${p.updated_at || p.created_at || ""}:${p.name}:${p.sell_price}:${p.cost_price}:${p.sort_order ?? ""}:${p.pinned ? 1 : 0}:${p.in_chart ? 1 : 0}:${p.deleted_at || "a"}`;
 }
 
 export function buildCustomerSyncKey(c: LocalCustomer): string {
@@ -2970,7 +2996,7 @@ export async function getSyncOutboxPayload(includeAll = false): Promise<{
 }
 
 export async function applySyncedCatalogFromServer(payload: {
-  products?: Array<Partial<LocalProduct> & { updated_at?: string }>;
+  products?: Array<Partial<LocalProduct> & { updated_at?: string | null }>;
   customers?: Partial<LocalCustomer>[];
   sales?: Partial<LocalSale>[];
   payments?: Partial<LocalPayment>[];
@@ -3011,7 +3037,11 @@ export async function applySyncedCatalogFromServer(payload: {
     }
   }
 
-  // Identify customers that still have un-pushed offline sales/payments so we never clobber unsynced local debt!
+  // Identify local un-pushed products & customers so server pull never clobbers fresh local edits!
+  const dirtyProductIds = new Set<string>();
+  for (const p of existingProducts) {
+    if (!syncedMap[buildProductSyncKey(p)]) dirtyProductIds.add(p.id);
+  }
   const dirtyCustomerIds = new Set<string>();
   for (const s of salesAll) {
     const k = `sale:${s.idempotency_key || s.id}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`;
@@ -3050,6 +3080,7 @@ export async function applySyncedCatalogFromServer(payload: {
           pinned: rp.pinned ?? true,
           in_chart: rp.in_chart ?? true,
           sort_order: rp.sort_order,
+          updated_at: rp.updated_at ?? now,
           created_at: rp.created_at ?? now,
           deleted_at: rp.deleted_at ?? null,
         };
@@ -3058,7 +3089,11 @@ export async function applySyncedCatalogFromServer(payload: {
         prodByName.set(norm, created);
         productsMerged += 1;
       } else {
-        // Safely update price/order/flags if server carries an updated price/sort order
+        // Hech qachon hali bulutga chiqmagan mahalliy narx/tovar o'zgarishini serverdagi eski narx bilan ustidan yozmaymiz!
+        if (dirtyProductIds.has(existing.id)) continue;
+        if (existing.updated_at && rp.updated_at && existing.updated_at > rp.updated_at) continue;
+
+        // Safely update price/order/flags if server carries a genuinely newer update
         const nextSell = rp.sell_price !== undefined ? safeNumber(rp.sell_price, existing.sell_price) : existing.sell_price;
         const nextCost = rp.cost_price !== undefined ? safeNumber(rp.cost_price, existing.cost_price) : existing.cost_price;
         const nextOrder = rp.sort_order ?? existing.sort_order;
@@ -3067,20 +3102,25 @@ export async function applySyncedCatalogFromServer(payload: {
           nextCost !== existing.cost_price ||
           nextOrder !== existing.sort_order
         ) {
-          const updated = {
+          const remoteTs = rp.updated_at || now;
+          const updated: LocalProduct = {
             ...existing,
             sell_price: nextSell,
             cost_price: nextCost,
             sort_order: nextOrder,
             pinned: rp.pinned !== undefined ? rp.pinned : existing.pinned,
             in_chart: rp.in_chart !== undefined ? rp.in_chart : existing.in_chart,
+            updated_at: remoteTs,
+            price_updated_at: nextSell !== existing.sell_price ? remoteTs : existing.price_updated_at,
           };
           await db.put(STORES.products, updated);
-          await db.put(STORES.overrides, {
-            product_id: existing.id,
-            price: nextSell,
-            updated_at: now,
-          } satisfies LocalPricelistOverride);
+          if (nextSell !== existing.sell_price) {
+            await db.put(STORES.overrides, {
+              product_id: existing.id,
+              price: nextSell,
+              updated_at: remoteTs,
+            } satisfies LocalPricelistOverride);
+          }
           productsMerged += 1;
         }
       }

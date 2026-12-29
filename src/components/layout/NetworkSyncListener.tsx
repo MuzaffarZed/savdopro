@@ -28,9 +28,9 @@ export function NetworkSyncListener() {
       await refreshPendingStatus();
       if (!cfg.enabled || !cfg.networkCode || !cfg.autoSync) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
-      await pushLocalChangesToNetwork({ silent: true });
-      if (alsoPull) {
-        await pullCatalogFromNetwork().catch(() => null);
+      const pushRes = await pushLocalChangesToNetwork({ silent: true });
+      if (alsoPull && pushRes.ok) {
+        await pullCatalogFromNetwork({ skipPush: true }).catch(() => null);
       }
     };
 

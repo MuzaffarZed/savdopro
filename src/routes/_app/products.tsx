@@ -23,6 +23,7 @@ import {
   reorderLocalProducts,
   type LocalProduct,
 } from "@/lib/local-db";
+import { pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/products")({ component: ProductsPage });
@@ -93,6 +94,7 @@ function ProductsPage() {
       setPinned(true);
       setInChart(true);
       void qc.invalidateQueries();
+      void pushLocalChangesToNetwork({ silent: true });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -128,6 +130,7 @@ function ProductsPage() {
       toast.success("Mahsulot va umumiy narxi yangilandi");
       setEditing(null);
       void qc.invalidateQueries();
+      void pushLocalChangesToNetwork({ silent: true });
     },
     onError: (e: Error) => toast.error(e.message),
   });

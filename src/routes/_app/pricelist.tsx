@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { usePricelist, setDefaultMarkup, upsertOverride, deleteOverride, deleteAllOverrides } from "@/lib/use-pricelist";
 import { batchUpdateLocalPrices, listLocalProducts } from "@/lib/local-db";
+import { pushLocalChangesToNetwork } from "@/lib/network-sync";
 import { smartSearchMatch } from "@/lib/search-utils";
 
 export const Route = createFileRoute("/_app/pricelist")({ component: PricelistPage });
@@ -136,6 +137,7 @@ function PricelistPage() {
       toast.success(`Umumiy narx saqlandi: ${fmtMoney(p)} (${m}%)`);
     }
     void qc.invalidateQueries();
+    void pushLocalChangesToNetwork({ silent: true });
     cancelEdit();
   };
 
@@ -196,6 +198,7 @@ function PricelistPage() {
     try {
       const count = await batchUpdateLocalPrices(batchChanges);
       await qc.invalidateQueries();
+      void pushLocalChangesToNetwork({ silent: true });
       setBatchMode(false);
       toast.success(`${count} ta mahsulot narxi bittada yangilandi!`);
     } catch (err) {

@@ -1,10 +1,10 @@
 {
-  "versionCode": 48,
-  "versionName": "2.8.0",
+  "versionCode": 49,
+  "versionName": "2.8.1",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.8.0 (APK #48) — Barcha Pul Maydonlarida Minglik Joy Ajratish (510 000) + O'zbekcha Summa Izohi:\n- Kassa (POS), Mijozga to'lov (510 000), To'lovlar, Mahsulotlar, Narxnoma, Xaridlar, Smena va Boshliq inkasso maydonlarida summalar endi avtomatik uch xonadan joy tashlab ko'rinadi (1 500 000, 510 000, 13 000)\n- Asosiy to'lov va summa maydonlari ostida '= 510 ming so'm' / '= 1 mln 500 ming so'm' ko'rinishida jonli o'zbekcha o'qilishi va 1 bosishli To'liq / 50% / Tozalash tugmalari qo'shildi\n- Oxirgi to'lovlarda 'cash' o'rniga toza o'zbekcha 'Naqd' / 'Click' yozuvi chiqadi",
+  "releaseNotes": "SavdoPro v2.8.1 (APK #49) — Mahsulot Narxi Joyiga Qaytib Qolishining Oldi Olindi + Minglik Joy Ajratish:\n- Endi mahsulot narxini (masalan 1k paket) o'zgartirganingizda orqa fondagi sinxronizatsiya yoki mijozning eski narxi uni qaytadan eski qiymatga tushirib yubormaydi\n- Savatda narx o'zgarganda aniq 'Doimiy saqlash' tugmasi chiqadi va bosilishi bilan darhol bazaga ham, bulutga ham muhrlanadi\n- Barcha pul maydonlarida minglik ajratish (510 000, 1 500 000) va o'zbekcha summa izohi ishlaydi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

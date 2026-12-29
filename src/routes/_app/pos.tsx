@@ -990,20 +990,23 @@ function POSPage() {
     }
   };
 
-  const handleSaveLinePriceToCatalog = async (item: CartItem) => {
+  const handleSaveLinePriceToCatalog = async (item: CartItem, explicitPrice?: number) => {
     try {
-      await updateLocalProduct(item.product_id, { sell_price: item.sell_price });
+      const targetPrice = Math.max(0, Math.round(explicitPrice ?? item.sell_price));
+      await updateLocalProduct(item.product_id, { sell_price: targetPrice });
       setCart((prev) =>
         prev.map((c) =>
           c.product_id === item.product_id
-            ? { ...c, catalog_sell_price: item.sell_price }
+            ? { ...c, sell_price: targetPrice, catalog_sell_price: targetPrice, custom_total: undefined }
             : c
         )
       );
       await qc.invalidateQueries({ queryKey: ["pos-catalog"] });
       await qc.invalidateQueries({ queryKey: ["pricelist-overrides"] });
       await qc.invalidateQueries({ queryKey: ["products"] });
-      toast.success(`"${item.name}" asosiy narxi ${fmtMoney(item.sell_price)} qilib saqlandi`);
+      await qc.invalidateQueries({ queryKey: ["customer-last-prices"] });
+      void pushLocalChangesToNetwork({ silent: true });
+      toast.success(`"${item.name}" asosiy narxi ${fmtMoney(targetPrice)} qilib saqlandi`);
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -2048,7 +2051,7 @@ function CartItemRow({
   lastCustomerPrice?: number;
   onUpdate: (patch: Partial<CartItem>) => void;
   onRemove: () => void;
-  onSaveGlobalPrice: () => void;
+  onSaveGlobalPrice: (price: number) => void;
 }) {
   const unit = getProductUnit(item.name, item.category, item.unit);
   const lineTotal = calculateLineTotal({
@@ -2181,17 +2184,22 @@ function CartItemRow({
       {/* Row 3: Unit Price + Line Total override ("umumiy narx yozaolay") */}
       <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/40">
         <div className="space-y-0.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1">
             <label className="text-[10px] text-muted-foreground">Narx (1 {unit})</label>
             {priceChangedFromCatalog && (
               <button
                 type="button"
-                onClick={onSaveGlobalPrice}
-                className="text-[10px] text-emerald-400 hover:underline flex items-center gap-0.5"
-                title="Yangi narxni doimiy saqlash"
+                onClick={() => {
+                  const evaluated = evaluateCalcExpression(priceDraft);
+                  const finalP = Math.max(0, Math.round(evaluated ?? item.sell_price));
+                  setPriceDraft(String(finalP));
+                  onSaveGlobalPrice(finalP);
+                }}
+                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 active:scale-[0.97] flex items-center gap-0.5 transition-colors"
+                title="Yangi narxni mahsulot katalogiga doimiy saqlash"
               >
                 <Save className="h-2.5 w-2.5" />
-                Saqlash
+                Doimiy saqlash
               </button>
             )}
           </div>
@@ -2454,7 +2462,7 @@ function CartPanel(props: {
   financials: ReturnType<typeof calculateSaleFinancials>;
   updateCartItem: (productId: string, patch: Partial<CartItem>) => void;
   removeCartItem: (productId: string) => void;
-  onSaveLinePrice: (item: CartItem) => void;
+  onSaveLinePrice: (item: CartItem, explicitPrice?: number) => void;
   onClear: () => void;
   onHold: () => void;
   onSubmit: () => void;
@@ -2597,7 +2605,7 @@ function CartPanel(props: {
               }
               onUpdate={(patch) => updateCartItem(item.product_id, patch)}
               onRemove={() => removeCartItem(item.product_id)}
-              onSaveGlobalPrice={() => onSaveLinePrice(item)}
+              onSaveGlobalPrice={(p) => onSaveLinePrice(item, p)}
             />
           ))
         )}
@@ -3129,7 +3137,7 @@ function QuickEditProductDialog({
       setInChart(product.in_chart);
       setConfirmingDelete(false);
     }
-  }, [product]);
+  }, [product?.product_id]);
 
   if (!product) return null;
 
@@ -3151,11 +3159,13 @@ function QuickEditProductDialog({
     e.preventDefault();
     setSaving(true);
     try {
+      const parsedSell = evaluateCalcExpression(sellPrice);
+      const parsedCost = evaluateCalcExpression(costPrice);
       const updated = await updateLocalProduct(product.product_id, {
         name: name.trim(),
         category: category.trim() || null,
-        sell_price: safeNumber(sellPrice, product.sell_price),
-        cost_price: safeNumber(costPrice, product.minCost),
+        sell_price: parsedSell !== null ? Math.max(0, Math.round(parsedSell)) : product.sell_price,
+        cost_price: parsedCost !== null ? Math.max(0, Math.round(parsedCost)) : product.minCost,
         stock_qty: Math.max(0, safeNumber(stockQty, product.total)),
         unit,
         image_url: imageUrl,
@@ -3163,6 +3173,7 @@ function QuickEditProductDialog({
         in_chart: inChart,
       });
       await onUpdated(updated);
+      void pushLocalChangesToNetwork({ silent: true });
       toast.success(`"${updated.name}" narxi va sozlamalari saqlandi`);
       onClose();
     } catch (err) {
