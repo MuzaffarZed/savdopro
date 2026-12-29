@@ -465,14 +465,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
           cashSettlement.companyExp -
           cashSettlement.personalExp -
           cashSettlement.cashRefunds;
-        const companyExpBreakdown = cashSettlement.companyItems
-          .slice(0, 6)
-          .map((e) => `${e.category}: ${fmtPlain(e.amount)}`)
-          .join(", ");
-        const personalExpBreakdown = cashSettlement.personalItems
-          .slice(0, 6)
-          .map((e) => `${e.category}: ${fmtPlain(e.amount)}`)
-          .join(", ");
+        const formatExpBreak = (items: typeof cashSettlement.companyItems) =>
+          items
+            .slice(0, 6)
+            .map((e) => `${e.note ? `${e.category} (${e.note})` : e.category}: ${fmtPlain(e.amount)}`)
+            .join(" · ");
+        const companyExpBreakdown = formatExpBreak(cashSettlement.companyItems);
+        const personalExpBreakdown = formatExpBreak(cashSettlement.personalItems);
         const html = `<!doctype html><html><head><meta charset="utf-8"><title>Kunlik hisobot ${escapeHtml(date)}</title><style>
 @page{size:A4 landscape;margin:4mm;}
 body{font-family:Arial,sans-serif;font-size:${productOrder.length >= 22 ? "8px" : "9.5px"};color:#0f172a;margin:0;}
@@ -492,27 +491,51 @@ tbody td.center{text-align:center;}
 tbody td.customer{white-space:nowrap;text-overflow:ellipsis;}
 tbody td.finance:first-of-type,th.finance:first-of-type{border-left:2px solid #0f172a;}
 tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;}
-.notes{margin-top:5px;display:flex;justify-content:space-between;align-items:center;font-size:9px;color:#334155;border:1px solid #cbd5e1;padding:4px 7px;background:#f8fafc;}
-.settlement{margin-top:5px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;border:2px solid #059669;background:#ecfdf5;padding:6px 10px;border-radius:6px;}
-.settlement-items{display:flex;flex-wrap:wrap;gap:14px;font-size:10.5px;color:#0f172a;}
-.settlement-final{font-size:14px;font-weight:800;color:#065f46;background:#ffffff;border:1.5px solid #059669;padding:3px 10px;border-radius:5px;font-variant-numeric:tabular-nums;}
+.notes{margin-top:6px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#0f172a;border:1.5px solid #94a3b8;padding:6px 10px;background:#f8fafc;border-radius:5px;break-inside:avoid;}
+.settlement{margin-top:6px;display:grid;grid-template-columns:1fr 1.15fr 1.15fr 1.35fr;gap:8px;break-inside:avoid;}
+.s-card{border:1.5px solid #94a3b8;background:#f8fafc;border-radius:6px;padding:7px 10px;}
+.s-card.company{border-color:#d97706;background:#fffbeb;}
+.s-card.personal{border-color:#0284c7;background:#f0f9ff;}
+.s-card.final{border:2.5px solid #059669;background:#dcfce7;}
+.s-lbl{font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.03em;color:#475569;margin-bottom:2px;}
+.s-card.company .s-lbl{color:#92400e;}
+.s-card.personal .s-lbl{color:#075985;}
+.s-card.final .s-lbl{color:#065f46;}
+.s-val{font-size:16px;font-weight:900;font-variant-numeric:tabular-nums;color:#0f172a;line-height:1.15;}
+.s-card.company .s-val{color:#b45309;}
+.s-card.personal .s-val{color:#0369a1;}
+.s-card.final .s-val{font-size:20px;color:#064e3b;}
+.s-sub{font-size:10.5px;font-weight:700;color:#334155;margin-top:3px;line-height:1.25;}
 @media print{button{display:none!important}}
 </style></head><body>
 <div class="hdr">
-  <div class="hdr-date">📅 ${escapeHtml(date)}</div>
-  <div class="hdr-worker">👤 Xodim: ${escapeHtml(workerDisplayName)}</div>
+  <div class="hdr-date">Sana: ${escapeHtml(date)}</div>
+  <div class="hdr-worker">Xodim: ${escapeHtml(workerDisplayName)}</div>
   <div class="hdr-meta">${escapeHtml(branchLabel)} · ${rows.length} ta mijoz<br/>Dasturchi: MuzaffarZed</div>
 </div>
 <table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody><tfoot><tr>${footCells}</tr></tfoot></table>
-<div class="notes"><span>Jami sotuv: <b>${escapeHtml(fmtMoney(totals.summa))}</b> · Click: <b>${escapeHtml(fmtMoney(totals.click))}</b> · Bugungi qarz: <b>${escapeHtml(fmtMoney(totals.qarz))}</b> · Hozirgi jami qarz: <b>${escapeHtml(fmtMoney(totals.customerBalance))}</b></span><span>Imzo: ______________</span></div>
+<div class="notes"><span>Jami sotuv: <b>${escapeHtml(fmtMoney(totals.summa))}</b> · Click: <b>${escapeHtml(fmtMoney(totals.click))}</b> · Bugungi qarz: <b>${escapeHtml(fmtMoney(totals.qarz))}</b> · Eski to'lov: <b>${escapeHtml(fmtMoney(totals.eskiQarzTolovi))}</b> · Hozirgi jami qarz: <b>${escapeHtml(fmtMoney(totals.customerBalance))}</b></span><span>Imzo: ______________</span></div>
 <div class="settlement">
-  <div class="settlement-items">
-    <span>💵 Naqd tushum: <b>${escapeHtml(fmtMoney(totals.naqd))}</b></span>
-    <span>🏢 Ishxona rasxodi: <b>-${escapeHtml(fmtMoney(cashSettlement.companyExp))}</b>${companyExpBreakdown ? ` (${escapeHtml(companyExpBreakdown)})` : ""}</span>
-    <span>👤 O'zim uchun: <b>-${escapeHtml(fmtMoney(cashSettlement.personalExp))}</b>${personalExpBreakdown ? ` (${escapeHtml(personalExpBreakdown)})` : ""}</span>
-    ${cashSettlement.cashRefunds > 0 ? `<span>↩️ Naqd vozvrat: <b>-${escapeHtml(fmtMoney(cashSettlement.cashRefunds))}</b></span>` : ""}
+  <div class="s-card">
+    <div class="s-lbl">Naqd tushum</div>
+    <div class="s-val">${escapeHtml(fmtMoney(totals.naqd))}</div>
+    <div class="s-sub">${cashSettlement.cashRefunds > 0 ? `Naqd vozvrat: -${escapeHtml(fmtMoney(cashSettlement.cashRefunds))}` : "Kassaga kirgan naqd pul"}</div>
   </div>
-  <div class="settlement-final">✅ TAYYOR TOPSHIRILADIGAN PUL: ${escapeHtml(fmtMoney(netCashReady))}</div>
+  <div class="s-card company">
+    <div class="s-lbl">Ishxona rasxodi (Budjet)</div>
+    <div class="s-val">${cashSettlement.companyExp > 0 ? `-${escapeHtml(fmtMoney(cashSettlement.companyExp))}` : "0 so'm"}</div>
+    <div class="s-sub">${companyExpBreakdown ? escapeHtml(companyExpBreakdown) : "Kiritilmagan"}</div>
+  </div>
+  <div class="s-card personal">
+    <div class="s-lbl">O'zim uchun (Shaxsiy)</div>
+    <div class="s-val">${cashSettlement.personalExp > 0 ? `-${escapeHtml(fmtMoney(cashSettlement.personalExp))}` : "0 so'm"}</div>
+    <div class="s-sub">${personalExpBreakdown ? escapeHtml(personalExpBreakdown) : "Kiritilmagan"}</div>
+  </div>
+  <div class="s-card final">
+    <div class="s-lbl">Tayyor topshiriladigan pul</div>
+    <div class="s-val">${escapeHtml(fmtMoney(netCashReady))}</div>
+    <div class="s-sub">${escapeHtml(fmtPlain(totals.naqd))} - ${escapeHtml(fmtPlain(cashSettlement.companyExp + cashSettlement.personalExp + cashSettlement.cashRefunds))} = ${escapeHtml(fmtPlain(netCashReady))}</div>
+  </div>
 </div>
 <script>window.onload=function(){try{window.print()}catch(e){}}</script>
 </body></html>`;
@@ -530,6 +553,25 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
           subtitle: `${branchLabel} · ${rows.length} ta mijoz`,
           ledgerHeaderDate: `Sana: ${date}`,
           ledgerWorkerName: workerDisplayName,
+          ledgerSettlement: {
+            naqdTotal: totals.naqd,
+            companyTotal: cashSettlement.companyExp,
+            personalTotal: cashSettlement.personalExp,
+            cashRefundsTotal: cashSettlement.cashRefunds,
+            netCashReady: netCashReadyPdf,
+            companyItems: cashSettlement.companyItems.map((e) => ({
+              category: e.category,
+              amount: e.amount,
+              note: e.note,
+              workerName: e.worker_name,
+            })),
+            personalItems: cashSettlement.personalItems.map((e) => ({
+              category: e.category,
+              amount: e.amount,
+              note: e.note,
+              workerName: e.worker_name,
+            })),
+          },
           ledgerSettlementLines: [
             `Naqd: ${fmtMoney(totals.naqd)}`,
             `Ishxona rasxodi: -${fmtMoney(cashSettlement.companyExp)}`,
@@ -752,10 +794,10 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
                 className={cn(
                   "mt-1 text-xs sm:text-sm font-mono font-semibold tabular-nums",
                   k.tone === "primary" && "text-primary",
-                  k.tone === "success" && "text-emerald-400",
-                  k.tone === "info" && "text-sky-400",
-                  k.tone === "danger" && "text-rose-400",
-                  k.tone === "warning" && "text-amber-400"
+                  k.tone === "success" && "text-emerald-600 dark:text-emerald-400",
+                  k.tone === "info" && "text-sky-600 dark:text-sky-400",
+                  k.tone === "danger" && "text-rose-600 dark:text-rose-400",
+                  k.tone === "warning" && "text-amber-600 dark:text-amber-400"
                 )}
               >
                 {fmtMoney(k.value)}
@@ -765,34 +807,72 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
         </div>
 
         {/* Avtomatik Kassa & Rasxodlar Hisob-kitobi */}
-        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/8 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span className="font-semibold text-foreground">
+        <div className="rounded-xl border border-emerald-500/35 bg-card p-3 sm:p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/60">
+            <span className="text-xs sm:text-sm font-semibold text-foreground">
               👤 Xodim: <b className="text-primary">{workerDisplayName}</b>
             </span>
-            <span className="font-mono">
-              Naqd: <b>{fmtMoney(totals.naqd)}</b>
+            <span className="text-[11px] text-muted-foreground">
+              Kassa va rasxodlar hisob-kitobi
             </span>
-            <span className="font-mono text-amber-600 dark:text-amber-400">
-              Ishxona rasxodi: <b>-{fmtMoney(cashSettlement.companyExp)}</b>
-            </span>
-            <span className="font-mono text-sky-600 dark:text-sky-400">
-              O'zim uchun: <b>-{fmtMoney(cashSettlement.personalExp)}</b>
-            </span>
-            {cashSettlement.cashRefunds > 0 && (
-              <span className="font-mono text-rose-600 dark:text-rose-400">
-                Naqd vozvrat: <b>-{fmtMoney(cashSettlement.cashRefunds)}</b>
-              </span>
-            )}
           </div>
-          <div className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400">
-            Tayyor pul:{" "}
-            {fmtMoney(
-              totals.naqd -
-                cashSettlement.companyExp -
-                cashSettlement.personalExp -
-                cashSettlement.cashRefunds
-            )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Naqd tushum</div>
+              <div className="mt-0.5 text-base sm:text-lg font-mono font-bold tabular-nums text-foreground">
+                {fmtMoney(totals.naqd)}
+              </div>
+              {cashSettlement.cashRefunds > 0 && (
+                <div className="mt-0.5 text-xs font-mono font-semibold text-rose-600 dark:text-rose-400">
+                  Naqd vozvrat: -{fmtMoney(cashSettlement.cashRefunds)}
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/8 px-3 py-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                🏢 Ishxona rasxodi
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-mono font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                {cashSettlement.companyExp > 0 ? `-${fmtMoney(cashSettlement.companyExp)}` : "0 so'm"}
+              </div>
+              {cashSettlement.companyItems.length > 0 && (
+                <div className="mt-1 text-xs font-medium text-foreground/85 leading-snug">
+                  {cashSettlement.companyItems
+                    .slice(0, 4)
+                    .map((e) => `${e.note ? `${e.category} (${e.note})` : e.category}: ${fmtMoney(e.amount)}`)
+                    .join(" · ")}
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border border-sky-500/40 bg-sky-500/8 px-3 py-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300">
+                👤 O'zim uchun
+              </div>
+              <div className="mt-0.5 text-base sm:text-lg font-mono font-bold tabular-nums text-sky-700 dark:text-sky-400">
+                {cashSettlement.personalExp > 0 ? `-${fmtMoney(cashSettlement.personalExp)}` : "0 so'm"}
+              </div>
+              {cashSettlement.personalItems.length > 0 && (
+                <div className="mt-1 text-xs font-medium text-foreground/85 leading-snug">
+                  {cashSettlement.personalItems
+                    .slice(0, 4)
+                    .map((e) => `${e.note ? `${e.category} (${e.note})` : e.category}: ${fmtMoney(e.amount)}`)
+                    .join(" · ")}
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border-2 border-emerald-600/60 bg-emerald-500/12 px-3 py-2 flex flex-col justify-center">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                ✅ Tayyor topshiriladigan pul
+              </div>
+              <div className="mt-0.5 text-lg sm:text-xl font-mono font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {fmtMoney(
+                  totals.naqd -
+                    cashSettlement.companyExp -
+                    cashSettlement.personalExp -
+                    cashSettlement.cashRefunds
+                )}
+              </div>
+            </div>
           </div>
         </div>
 

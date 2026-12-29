@@ -1,10 +1,10 @@
 {
-  "versionCode": 52,
-  "versionName": "3.0.1",
+  "versionCode": 53,
+  "versionName": "3.0.2",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v3.0.1 (APK #52) — Chuqur Audit & Barqarorlik Yangilanishi:\n- OTA 'Darhol yangilash' bosilganda qorayib qolish (black screen) xatosi to'liq bartaraf etildi\n- Rasxodlar, Vozvratlar va Qarz va'da sanalari qurilmalar va Boshliq paneli o'rtasida to'liq sinxronlanadi\n- Mijoz kartasi, Smena, Kassa, Kunlik Grafik, Hisobotlar (sof foyda) va Android Print/SMS/Ovozli bildirishnomalaridagi barcha hisob-kitob va xatolar tuzatildi",
+  "releaseNotes": "SavdoPro v3.0.2 (APK #53):\n- Kunlik hisobot PDF va chop etishda Rasxodlar, tafsilotlari va Tayyor topshiriladigan pul katta va aniq kartalarda chiqarildi (ko'p mijozda ham yo'qolmaydi)\n- Android 13-16 \"Ilovaga ruxsat rad etildi\" (kulrang SMS ruxsati) muammosiga aniq yo'riqnoma, 1-bosishda Ilova bosh sahifasini ochish va ruxsatsiz SMS rejimi qo'shildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

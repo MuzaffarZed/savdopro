@@ -601,7 +601,12 @@ function CustomersPage() {
   const { data: quickPayments } = useQuery({
     queryKey: ["quick-payments", quickId],
     queryFn: async () =>
-      (await listLocalPayments({ customerId: quickId! })).slice(0, 10),
+      (await listLocalPayments({ customerId: quickId! })).slice(0, 20),
+    enabled: !!quickId,
+  });
+  const { data: quickReturns } = useQuery({
+    queryKey: ["quick-returns", quickId],
+    queryFn: async () => await listLocalReturns({ customerId: quickId! }),
     enabled: !!quickId,
   });
 
@@ -1560,42 +1565,70 @@ function CustomersPage() {
                   );
                 })()}
                 {/* Balance + actions */}
-                <div
-                  className={cn(
-                    "rounded-lg border p-2.5 flex items-center justify-between gap-2",
-                    Number(quickCustomer.balance) > 0
-                      ? "border-warning/30 bg-warning/5"
-                      : "bg-muted/30",
-                  )}
-                >
-                  <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      Joriy qarz
-                    </div>
+                {(() => {
+                  const extOffset = Number(quickCustomer.external_balance_offset || 0);
+                  const openBal = Number(quickCustomer.opening_balance || 0);
+                  const retDebtSum = (quickReturns ?? [])
+                    .filter((r) => r.refund_method === "debt_reduce")
+                    .reduce((a, r) => a + Number(r.total_return || 0), 0);
+                  const hasBreakdown =
+                    Math.abs(extOffset) > 0.01 || Math.abs(openBal) > 0.01 || retDebtSum > 0;
+                  return (
                     <div
                       className={cn(
-                        "text-base font-mono font-bold",
+                        "rounded-lg border p-2.5 space-y-1.5",
                         Number(quickCustomer.balance) > 0
-                          ? "text-warning"
-                          : Number(quickCustomer.balance) < 0
-                            ? "text-success"
-                            : "",
+                          ? "border-warning/30 bg-warning/5"
+                          : "bg-muted/30",
                       )}
                     >
-                      {fmtMoney(quickCustomer.balance)}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                            Joriy qarz
+                          </div>
+                          <div
+                            className={cn(
+                              "text-base font-mono font-bold",
+                              Number(quickCustomer.balance) > 0
+                                ? "text-amber-600 dark:text-amber-400"
+                                : Number(quickCustomer.balance) < 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "",
+                            )}
+                          >
+                            {fmtMoney(quickCustomer.balance)}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          className="h-8 px-2.5 text-xs"
+                          onClick={() => {
+                            openPayFor(quickCustomer);
+                            setQuickId(null);
+                          }}
+                        >
+                          <Wallet className="h-3.5 w-3.5" /> To&apos;lov
+                        </Button>
+                      </div>
+                      {hasBreakdown && (
+                        <div className="border-t border-border/50 pt-1.5 text-[10px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+                          {Math.abs(openBal) > 0.01 && <span>Boshlang&apos;ich: {fmtMoney(openBal)}</span>}
+                          {retDebtSum > 0 && (
+                            <span className="text-amber-700 dark:text-amber-300">
+                              Vozvrat: -{fmtMoney(retDebtSum)}
+                            </span>
+                          )}
+                          {Math.abs(extOffset) > 0.01 && (
+                            <span className="text-sky-700 dark:text-sky-300">
+                              Boshqa kassa / tuzatish: {extOffset > 0 ? `+${fmtMoney(extOffset)}` : fmtMoney(extOffset)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                  <Button
-                    size="sm"
-                    className="h-8 px-2.5 text-xs"
-                    onClick={() => {
-                      openPayFor(quickCustomer);
-                      setQuickId(null);
-                    }}
-                  >
-                    <Wallet className="h-3.5 w-3.5" /> To'lov
-                  </Button>
-                </div>
+                  );
+                })()}
 
                 {/* Qarz va'da sanasi */}
                 {features.customersDebtPromise && Number(quickCustomer.balance) > 0 && (
@@ -1709,35 +1742,29 @@ function CustomersPage() {
                 {/* Recent sales — summary + expandable */}
                 {(() => {
                   const sales = quickSales ?? [];
-                  const totalSum = sales.reduce((a, s) => a + Number(s.total_sale || 0), 0);
-                  const totalDebt = sales.reduce((a, s) => a + Number(s.remaining_debt || 0), 0);
-                  const totalQty = sales.reduce((a, s) => {
+                  const completedOnly = sales.filter((s) => s.status !== "rolled_back");
+                  const totalSum = completedOnly.reduce((a, s) => a + Number(s.total_sale || 0), 0);
+                  const totalQty = completedOnly.reduce((a, s) => {
                     const items =
                       (s as unknown as { sale_items?: Array<{ quantity: number }> }).sale_items ??
                       [];
                     return a + items.reduce((b, it) => b + Number(it.quantity || 0), 0);
                   }, 0);
-                  const avgSale = sales.length > 0 ? totalSum / sales.length : 0;
+                  const avgSale = completedOnly.length > 0 ? totalSum / completedOnly.length : 0;
                   return (
                     <div>
-                      <div className="flex items-center justify-between mb-1.5 px-0.5">
+                      <div className="flex items-center justify-between mb-1.5 px-0.5 gap-2">
                         <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                          <ShoppingCart className="h-3 w-3" /> Xaridlar ({sales.length})
+                          <ShoppingCart className="h-3 w-3" /> Xaridlar ({completedOnly.length})
                         </div>
-                        <div className="text-[10px] text-muted-foreground">
-                          Jami:{" "}
+                        <div className="text-[10px] text-muted-foreground text-right">
+                          Jami xarid:{" "}
                           <span className="font-mono font-semibold text-foreground">
                             {fmtMoney(totalSum)}
                           </span>
-                          {totalDebt > 0 && (
-                            <>
-                              {" "}
-                              · <span className="text-warning">{fmtMoney(totalDebt)}</span>
-                            </>
-                          )}
                         </div>
                       </div>
-                      {sales.length > 0 && (
+                      {completedOnly.length > 0 && (
                         <div className="grid grid-cols-3 gap-1.5 mb-2">
                           <div className="rounded-md border bg-muted/30 px-2 py-1.5">
                             <div className="text-[9px] uppercase tracking-wider text-muted-foreground">
@@ -1749,7 +1776,7 @@ function CustomersPage() {
                           </div>
                           <div className="rounded-md border bg-muted/30 px-2 py-1.5">
                             <div className="text-[9px] uppercase tracking-wider text-muted-foreground">
-                              O'rtacha
+                              O&apos;rtacha
                             </div>
                             <div className="text-xs font-mono font-semibold tabular-nums truncate">
                               {fmtMoney(avgSale)}
@@ -1760,7 +1787,7 @@ function CustomersPage() {
                               Sotuvlar
                             </div>
                             <div className="text-xs font-mono font-semibold tabular-nums">
-                              {sales.length}
+                              {completedOnly.length}
                             </div>
                           </div>
                         </div>
@@ -1808,11 +1835,17 @@ function CustomersPage() {
                                   </div>
                                   <div className="flex items-center justify-between gap-2 mt-0.5">
                                     <span className="text-[10px] text-muted-foreground uppercase">
-                                      {s.payment_method ?? "—"} · {items.length} mahsulot (
-                                      {itemCount} dona)
+                                      {Number(s.amount_paid || 0) <= 0 && Number(s.remaining_debt || 0) > 0
+                                        ? "NASIYA (QARZ)"
+                                        : Number(s.remaining_debt || 0) > 0
+                                          ? `QISMAN (${s.payment_method ?? "naqd"})`
+                                          : s.payment_method === "cash"
+                                            ? "NAQD"
+                                            : (s.payment_method ?? "—")}{" "}
+                                      · {items.length} mahsulot ({itemCount} dona)
                                     </span>
                                     {Number(s.remaining_debt) > 0 && (
-                                      <span className="text-[10px] text-warning font-mono shrink-0">
+                                      <span className="text-[10px] text-amber-600 dark:text-amber-400 font-mono shrink-0">
                                         Qarz: {fmtMoney(s.remaining_debt)}
                                       </span>
                                     )}

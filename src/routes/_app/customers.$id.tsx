@@ -473,10 +473,18 @@ function CustomerDetail() {
                       <div className="min-w-0">
                         <div className="text-xs font-medium truncate">{fmtDate(s.created_at)}</div>
                         <div className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1.5 flex-wrap">
-                          <span>{s.payment_method ?? "—"}</span>
+                          <span>
+                            {Number(s.amount_paid || 0) <= 0 && Number(s.remaining_debt || 0) > 0
+                              ? "NASIYA (QARZ)"
+                              : Number(s.remaining_debt || 0) > 0
+                                ? `QISMAN (${s.payment_method ?? "naqd"})`
+                                : s.payment_method === "cash"
+                                  ? "NAQD"
+                                  : (s.payment_method ?? "—")}
+                          </span>
                           <span>·</span>
                           <span>{items.length} mahsulot · {totalQty} dona</span>
-                          {Number(s.remaining_debt) > 0 && <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] text-warning">qarz {fmtMoney(s.remaining_debt)}</span>}
+                          {Number(s.remaining_debt) > 0 && <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] text-amber-600 dark:text-amber-400">qarz {fmtMoney(s.remaining_debt)}</span>}
                           {isRolled && <span className="rounded bg-destructive/15 px-1.5 py-0.5 text-[9px] text-destructive">bekor</span>}
                         </div>
                       </div>

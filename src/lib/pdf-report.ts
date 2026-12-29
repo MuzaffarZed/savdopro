@@ -31,6 +31,23 @@ export interface PdfChart {
   type?: "line" | "bar";
 }
 
+export interface PdfLedgerExpenseLine {
+  category: string;
+  amount: number;
+  note?: string | null;
+  workerName?: string | null;
+}
+
+export interface PdfLedgerSettlement {
+  naqdTotal: number;
+  companyTotal: number;
+  personalTotal: number;
+  cashRefundsTotal?: number;
+  netCashReady: number;
+  companyItems?: PdfLedgerExpenseLine[];
+  personalItems?: PdfLedgerExpenseLine[];
+}
+
 export interface PdfReportOptions {
   title: string;
   subtitle?: string;
@@ -55,6 +72,8 @@ export interface PdfReportOptions {
   ledgerWorkerName?: string;
   /** Auto-calculated cash & expense summary lines at bottom of ledger sheet. */
   ledgerSettlementLines?: string[];
+  /** Structured high-visibility cash & expense settlement panel at bottom of ledger sheet. */
+  ledgerSettlement?: PdfLedgerSettlement;
 }
 
 export function normalizePdfText(val: unknown): string {
@@ -502,43 +521,175 @@ export async function buildPdfDocument(opts: PdfReportOptions) {
     },
   });
 
-  // Compact bottom summary + pen notes box on the last page for ledger layout
-  if (isLedger && opts.kpis && opts.kpis.length > 0) {
+  // High-visibility bottom summary + cash & expense settlement panel on ledger layout
+  if (isLedger && (opts.kpis?.length || opts.ledgerSettlement || opts.ledgerSettlementLines?.length)) {
     const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 0;
-    const neededH = 11.5;
-    if (finalY > 0 && finalY + neededH < pageHeight - 5.5) {
-      const boxY = finalY + 1.8;
-      const boxW = usableWidth;
+    const settlement = opts.ledgerSettlement;
+    const hasKpis = Boolean(opts.kpis && opts.kpis.length > 0);
+    const hasRefunds = Boolean(settlement && (settlement.cashRefundsTotal ?? 0) > 0);
+    const kpiBarH = hasKpis ? 8.2 : 0;
+    const settlementPanelH = settlement
+      ? hasRefunds
+        ? 29.0
+        : 24.5
+      : opts.ledgerSettlementLines?.length
+        ? 11.5
+        : 10.0;
+    const totalNeededH = kpiBarH + (hasKpis ? 2.2 : 0) + settlementPanelH + 2.0;
+
+    let cursorBottomY = finalY + 2.0;
+    if (finalY <= 0 || cursorBottomY + totalNeededH > pageHeight - 6.5) {
+      doc.addPage();
+      const pageCount = doc.getNumberOfPages();
+      doc.setFont("helvetica", "normal").setFontSize(7.2).setTextColor(110);
+      doc.text(generatedAt, marginX, pageHeight - 3.5);
+      doc.text("Dasturchi: MuzaffarZed", pageWidth / 2, pageHeight - 3.5, { align: "center" });
+      doc.text(`${pageCount} / ${pageCount}`, pageWidth - marginX, pageHeight - 3.5, { align: "right" });
+      cursorBottomY = headerHeight + 2.5;
+    }
+
+    const boxW = usableWidth;
+    if (hasKpis && opts.kpis) {
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.22);
-      doc.rect(marginX, boxY, boxW, 6.8, "FD");
+      doc.setLineWidth(0.25);
+      doc.rect(marginX, cursorBottomY, boxW, kpiBarH, "FD");
       const summaryLine = opts.kpis
         .map((k) => `${normalizePdfText(k.label)}: ${normalizePdfText(k.value)}`)
         .join("   |   ");
-      doc.setFont("helvetica", "bold").setFontSize(7).setTextColor(15, 23, 42);
-      doc.text(summaryLine, marginX + 2.5, boxY + 4.5, { maxWidth: boxW - 5 });
+      doc.setFont("helvetica", "bold").setFontSize(8.4).setTextColor(15, 23, 42);
+      doc.text(summaryLine, marginX + 3.0, cursorBottomY + 5.4, { maxWidth: boxW - 6 });
+      cursorBottomY += kpiBarH + 2.2;
+    }
 
-      if (opts.ledgerSettlementLines && opts.ledgerSettlementLines.length > 0 && boxY + 13 < pageHeight - 4.2) {
-        doc.setFillColor(240, 253, 244);
-        doc.setDrawColor(16, 185, 129);
-        doc.setLineWidth(0.25);
-        doc.rect(marginX, boxY + 7.6, boxW, 6.4, "FD");
-        doc.setFont("helvetica", "bold").setFontSize(7.4).setTextColor(6, 78, 59);
+    if (settlement) {
+      const gap = 2.4;
+      const readyCardW = Math.min(78, Math.max(62, boxW * 0.27));
+      const leftZoneW = boxW - readyCardW - gap;
+      const subGap = 2.0;
+      const metricCardW = (leftZoneW - subGap * 2) / 3;
+      const panelH = settlementPanelH;
+
+      const formatExpLines = (items: PdfLedgerExpenseLine[] | undefined, maxW: number): string[] => {
+        if (!items || items.length === 0) return ["Kiritilmagan"];
+        const parts = items.slice(0, 6).map((e) => {
+          const desc = normalizePdfText(e.note ? `${e.category} (${e.note})` : e.category);
+          return `${desc}: ${fmtLedgerMoney(e.amount)}`;
+        });
+        if (items.length > 6) parts.push(`+${items.length - 6} ta`);
+        const wrapped = doc.splitTextToSize(normalizePdfText(parts.join(" · ")), maxW) as string[];
+        return wrapped.slice(0, 2);
+      };
+
+      // 1) Naqd tushum card
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginX, cursorBottomY, metricCardW, panelH, 1.4, 1.4, "FD");
+      doc.setFont("helvetica", "bold").setFontSize(8.2).setTextColor(71, 85, 105);
+      doc.text("NAQD TUSHUM", marginX + 3.0, cursorBottomY + 5.0);
+      doc.setFont("helvetica", "bold").setFontSize(12.5).setTextColor(15, 23, 42);
+      doc.text(normalizePdfText(`${fmtLedgerMoney(settlement.naqdTotal)} so'm`), marginX + 3.0, cursorBottomY + 12.2, {
+        maxWidth: metricCardW - 6,
+      });
+      if (hasRefunds) {
+        doc.setFont("helvetica", "bold").setFontSize(8.4).setTextColor(185, 28, 28);
         doc.text(
-          normalizePdfText(opts.ledgerSettlementLines.join("   |   ")),
-          marginX + 2.5,
-          boxY + 11.9,
-          { maxWidth: boxW - 5 }
+          normalizePdfText(`Naqd vozvrat: -${fmtLedgerMoney(settlement.cashRefundsTotal || 0)} so'm`),
+          marginX + 3.0,
+          cursorBottomY + 18.8,
+          { maxWidth: metricCardW - 6 }
         );
-      } else if (boxY + 12 < pageHeight - 4.5) {
-        doc.setFont("helvetica", "normal").setFontSize(7.2).setTextColor(71, 85, 105);
-        doc.text(
-          "Kassa: ________________      O'zim: ________________      Umumiy: ________________      Imzo: ____________",
-          marginX,
-          boxY + 11.2
-        );
+      } else {
+        doc.setFont("helvetica", "normal").setFontSize(7.8).setTextColor(100, 116, 139);
+        doc.text("Kassaga kirgan naqd pul", marginX + 3.0, cursorBottomY + 18.5, { maxWidth: metricCardW - 6 });
       }
+
+      // 2) Ishxona rasxodi card (amber/warm)
+      const c2X = marginX + metricCardW + subGap;
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(217, 119, 6);
+      doc.setLineWidth(0.42);
+      doc.roundedRect(c2X, cursorBottomY, metricCardW, panelH, 1.4, 1.4, "FD");
+      doc.setFont("helvetica", "bold").setFontSize(8.2).setTextColor(146, 64, 14);
+      doc.text("ISHXONA RASXODI (BUDJET)", c2X + 3.0, cursorBottomY + 5.0, { maxWidth: metricCardW - 6 });
+      doc.setFont("helvetica", "bold").setFontSize(12.8).setTextColor(180, 83, 9);
+      doc.text(
+        normalizePdfText(
+          settlement.companyTotal > 0 ? `-${fmtLedgerMoney(settlement.companyTotal)} so'm` : "0 so'm"
+        ),
+        c2X + 3.0,
+        cursorBottomY + 12.2,
+        { maxWidth: metricCardW - 6 }
+      );
+      doc.setFont("helvetica", "bold").setFontSize(8.0).setTextColor(120, 53, 15);
+      doc.text(formatExpLines(settlement.companyItems, metricCardW - 6), c2X + 3.0, cursorBottomY + 17.6);
+
+      // 3) O'zim uchun (shaxsiy) card (sky)
+      const c3X = c2X + metricCardW + subGap;
+      doc.setFillColor(240, 249, 255);
+      doc.setDrawColor(2, 132, 199);
+      doc.setLineWidth(0.42);
+      doc.roundedRect(c3X, cursorBottomY, metricCardW, panelH, 1.4, 1.4, "FD");
+      doc.setFont("helvetica", "bold").setFontSize(8.2).setTextColor(7, 89, 133);
+      doc.text("O'ZIM UCHUN (SHAXSIY)", c3X + 3.0, cursorBottomY + 5.0, { maxWidth: metricCardW - 6 });
+      doc.setFont("helvetica", "bold").setFontSize(12.8).setTextColor(3, 105, 161);
+      doc.text(
+        normalizePdfText(
+          settlement.personalTotal > 0 ? `-${fmtLedgerMoney(settlement.personalTotal)} so'm` : "0 so'm"
+        ),
+        c3X + 3.0,
+        cursorBottomY + 12.2,
+        { maxWidth: metricCardW - 6 }
+      );
+      doc.setFont("helvetica", "bold").setFontSize(8.0).setTextColor(12, 74, 110);
+      doc.text(formatExpLines(settlement.personalItems, metricCardW - 6), c3X + 3.0, cursorBottomY + 17.6);
+
+      // 4) TAYYOR TOPSHIRILADIGAN PUL highlight card
+      const rX = marginX + leftZoneW + gap;
+      doc.setFillColor(220, 252, 231);
+      doc.setDrawColor(5, 150, 105);
+      doc.setLineWidth(0.6);
+      doc.roundedRect(rX, cursorBottomY, readyCardW, panelH, 1.6, 1.6, "FD");
+      doc.setFont("helvetica", "bold").setFontSize(8.4).setTextColor(6, 95, 70);
+      doc.text("TAYYOR TOPSHIRILADIGAN PUL", rX + 3.2, cursorBottomY + 5.2, { maxWidth: readyCardW - 6.4 });
+      doc.setFont("helvetica", "bold").setFontSize(15.2).setTextColor(6, 78, 59);
+      doc.text(
+        normalizePdfText(`${fmtLedgerMoney(settlement.netCashReady)} so'm`),
+        rX + 3.2,
+        cursorBottomY + 13.8,
+        { maxWidth: readyCardW - 6.4 }
+      );
+      const totalOut =
+        settlement.companyTotal + settlement.personalTotal + (settlement.cashRefundsTotal ?? 0);
+      doc.setFont("helvetica", "bold").setFontSize(7.6).setTextColor(21, 128, 61);
+      doc.text(
+        normalizePdfText(
+          `${fmtLedgerMoney(settlement.naqdTotal)} - ${fmtLedgerMoney(totalOut)} = ${fmtLedgerMoney(settlement.netCashReady)}`
+        ),
+        rX + 3.2,
+        cursorBottomY + 20.5,
+        { maxWidth: readyCardW - 6.4 }
+      );
+    } else if (opts.ledgerSettlementLines && opts.ledgerSettlementLines.length > 0) {
+      doc.setFillColor(240, 253, 244);
+      doc.setDrawColor(16, 185, 129);
+      doc.setLineWidth(0.35);
+      doc.rect(marginX, cursorBottomY, boxW, 9.5, "FD");
+      doc.setFont("helvetica", "bold").setFontSize(9.5).setTextColor(6, 78, 59);
+      doc.text(
+        normalizePdfText(opts.ledgerSettlementLines.join("   |   ")),
+        marginX + 3.0,
+        cursorBottomY + 6.2,
+        { maxWidth: boxW - 6 }
+      );
+    } else {
+      doc.setFont("helvetica", "normal").setFontSize(8.2).setTextColor(71, 85, 105);
+      doc.text(
+        "Kassa: ________________      O'zim: ________________      Umumiy: ________________      Imzo: ____________",
+        marginX,
+        cursorBottomY + 5.5
+      );
     }
   }
 

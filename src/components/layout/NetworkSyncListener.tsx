@@ -7,6 +7,7 @@ import {
   refreshPendingStatus,
 } from "@/lib/network-sync";
 import { isAndroidNativeApp } from "@/lib/native-bridge";
+import { saveNasiyaSettings } from "@/lib/nasiya-notify";
 import { toast } from "sonner";
 
 /**
@@ -67,8 +68,15 @@ export function NetworkSyncListener() {
     const onOffline = () => {
       void refreshPendingStatus();
     };
+    const onSetSmsMode = (ev: Event) => {
+      const mode = (ev as CustomEvent<{ mode?: "auto" | "composer" }>).detail?.mode;
+      if (mode === "auto" || mode === "composer") {
+        saveNasiyaSettings({ deviceSmsMode: mode });
+      }
+    };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    window.addEventListener("savdopro:set-sms-mode", onSetSmsMode);
 
     const interval = setInterval(() => {
       void triggerSync(true);
@@ -80,6 +88,7 @@ export function NetworkSyncListener() {
       unsubDb();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      window.removeEventListener("savdopro:set-sms-mode", onSetSmsMode);
       clearInterval(interval);
     };
   }, []);

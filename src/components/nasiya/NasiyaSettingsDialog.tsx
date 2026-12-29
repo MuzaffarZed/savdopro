@@ -49,7 +49,7 @@ import {
   getNativeSmsDiagnostics,
   hasNativeSmsPermission,
   isAndroidNativeApp,
-  openNativeAppPermissionsSettings,
+  openNativeAppDetailsSettings,
   requestNativeSmsPermission,
   sendDeviceSms,
 } from "@/lib/native-bridge";
@@ -80,6 +80,20 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
         setBotStatus(null);
       }
     }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const refreshDiag = () => setSmsDiag(getNativeSmsDiagnostics());
+    const syncSettings = () => setSettings(loadNasiyaSettings());
+    window.addEventListener("savdopro:sms-permission-changed", refreshDiag);
+    window.addEventListener("savdopro:nasiya-settings-changed", syncSettings);
+    window.addEventListener("focus", refreshDiag);
+    return () => {
+      window.removeEventListener("savdopro:sms-permission-changed", refreshDiag);
+      window.removeEventListener("savdopro:nasiya-settings-changed", syncSettings);
+      window.removeEventListener("focus", refreshDiag);
+    };
   }, [open]);
 
   const update = <K extends keyof NasiyaNotificationSettings>(key: K, value: NasiyaNotificationSettings[K]) => {
@@ -672,33 +686,75 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                   )}
 
                   {isAndroidNativeApp() && (
-                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3.5 space-y-2.5 text-xs">
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/[0.08] p-3.5 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-semibold text-amber-300">
+                        <span className="font-semibold text-amber-700 dark:text-amber-300">
                           Telefon SIM-SMS Holati ({smsDiag?.manufacturer || "Android"} {smsDiag?.model || ""})
                         </span>
-                        <span className={hasNativeSmsPermission() && smsDiag?.appOpsAllowed !== false ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                        <span
+                          className={
+                            hasNativeSmsPermission() && smsDiag?.appOpsAllowed !== false
+                              ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+                              : "text-rose-700 dark:text-rose-400 font-semibold"
+                          }
+                        >
                           {hasNativeSmsPermission()
                             ? smsDiag?.appOpsAllowed === false
                               ? "Tizim cheklovi (AppOps)"
-                              : "Ruxsat bor"
-                            : "Ruxsat yo'q"}
+                              : "Ruxsat bor ✓"
+                            : smsDiag?.restrictedLikely
+                              ? "Cheklangan (Kulrang tugma)"
+                              : "Ruxsat yo'q"}
                         </span>
                       </div>
                       <div className="text-[11px] text-muted-foreground leading-relaxed space-y-1">
                         {smsDiag?.profileLabel && (
                           <div>
-                            • Faol SMS drayveri: <b className="text-sky-300">{smsDiag.profileLabel}</b>
+                            • Faol SMS drayveri:{" "}
+                            <b className="text-sky-700 dark:text-sky-300">{smsDiag.profileLabel}</b>
                           </div>
                         )}
                         <div>
-                          • Faol SIM kartalar: <b>{smsDiag?.activeSimCount ?? "?"}</b> · Asosiy SMS SIM: <b>{smsDiag && smsDiag.defaultSmsSubId >= 0 ? `#${smsDiag.defaultSmsSubId}` : "Avto (SIM 1/2)"}</b>
-                        </div>
-                        <div>
-                          • Android 13-16 / Samsung / Xiaomi da fonda SMS bloklansa: <b>Ilova ma&apos;lumotlari -&gt; yuqori o&apos;ngdagi 3 nuqta (⋮) -&gt; Cheklangan sozlamalarga ruxsat berish</b>ni yoqing yoki yuqoridan &quot;SMS ilovasini ochish&quot; rejimini tanlang.
+                          • Faol SIM kartalar: <b>{smsDiag?.activeSimCount ?? "?"}</b> · Asosiy SMS SIM:{" "}
+                          <b>{smsDiag && smsDiag.defaultSmsSubId >= 0 ? `#${smsDiag.defaultSmsSubId}` : "Avto (SIM 1/2)"}</b>
                         </div>
                       </div>
+
+                      {(!hasNativeSmsPermission() || smsDiag?.appOpsAllowed === false) && (
+                        <div className="rounded-lg border border-rose-500/35 bg-rose-500/[0.08] p-3 space-y-1.5 text-[11px] leading-relaxed">
+                          <div className="font-bold text-rose-700 dark:text-rose-300">
+                            &quot;Ruxsat berish&quot; kulrang bo&apos;lsa (&quot;Ilovaga ruxsat rad etildi&quot;) — 10 soniyada ochish:
+                          </div>
+                          <ol className="list-decimal list-inside space-y-1 text-foreground/90">
+                            <li>
+                              Pastdagi <b>&quot;Ilova bosh sahifasini ochish&quot;</b> tugmasini bosing
+                              {" "}(<i>Ruxsatlar -&gt; SMS ichiga hali kirmang — u yerda 3 nuqta yo&apos;q!</i>)
+                            </li>
+                            <li>
+                              Bosh sahifaning <b>yuqori o&apos;ng burchagidagi ⋮ (3 ta nuqta)</b> ni bosing -&gt;{" "}
+                              <b>&quot;Cheklangan sozlamalarga ruxsat berish&quot;</b> ni tanlang (ekran qulfini kiriting)
+                            </li>
+                            <li>
+                              Shundan keyin <b>Ruxsatlar -&gt; SMS -&gt; Ruxsat berish</b> endi yoniq bo&apos;ladi!
+                            </li>
+                          </ol>
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs border-amber-500/50 text-amber-800 dark:text-amber-200 font-semibold"
+                          onClick={() => {
+                            if (!openNativeAppDetailsSettings()) {
+                              toast.error("Ilova sozlamalarini ochib bo'lmadi");
+                            }
+                          }}
+                        >
+                          1. Ilova bosh sahifasini ochish (⋮ uchun)
+                        </Button>
                         <Button
                           type="button"
                           size="sm"
@@ -709,21 +765,22 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                             setTimeout(() => setSmsDiag(getNativeSmsDiagnostics()), 800);
                           }}
                         >
-                          SMS ruxsatini so'rash
+                          2. SMS ruxsatini so&apos;rash
                         </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-8 text-xs border-amber-500/40 text-amber-300"
-                          onClick={() => {
-                            if (!openNativeAppPermissionsSettings()) {
-                              toast.error("Ilova sozlamalarini ochib bo'lmadi");
-                            }
-                          }}
-                        >
-                          Ilova ruxsatlarini ochish
-                        </Button>
+                        {settings.deviceSmsMode !== "composer" && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs border-sky-500/40 text-sky-700 dark:text-sky-300"
+                            onClick={() => {
+                              update("deviceSmsMode", "composer");
+                              toast.success("SMS ilovasi rejimi yoqildi — ruxsatsiz 100% ishlaydi");
+                            }}
+                          >
+                            SMS ilovasi rejimi (ruxsatsiz)
+                          </Button>
+                        )}
                       </div>
                       <div className="flex gap-2 pt-1">
                         <Input
@@ -738,6 +795,12 @@ export function NasiyaSettingsDialog({ open, onOpenChange }: Props) {
                           className="h-8 text-xs shrink-0"
                           onClick={() => {
                             const autoSilent = settings.deviceSmsMode !== "composer";
+                            if (autoSilent && !hasNativeSmsPermission()) {
+                              requestNativeSmsPermission();
+                              toast.warning("Avval SMS ruxsatini yoqing yoki 'SMS ilovasi rejimi' ni tanlang");
+                              setSmsDiag(getNativeSmsDiagnostics());
+                              return;
+                            }
                             const res = sendDeviceSms(testSmsPhone, "SavdoPro SMS sinov xabari", autoSilent);
                             if (res.ok) {
                               toast.success(

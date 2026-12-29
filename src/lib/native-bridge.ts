@@ -16,6 +16,7 @@ export interface SavdoProNativeBridgeAPI {
   hasSmsPermission?: () => boolean;
   requestSmsPermission?: () => void;
   openAppPermissionsSettings?: () => boolean;
+  openAppDetailsSettings?: () => boolean;
   getSmsDiagnosticsJson?: () => string;
   sendSms?: (phone: string, message: string) => boolean;
   sendSmsDetailed?: (phone: string, message: string) => string;
@@ -154,6 +155,7 @@ export function requestNativeSmsPermission(): void {
 export interface NativeSmsDiagnostics {
   hasSendSms: boolean;
   appOpsAllowed?: boolean;
+  restrictedLikely?: boolean;
   hasPhoneState: boolean;
   defaultSmsSubId: number;
   activeSimCount: number;
@@ -177,6 +179,16 @@ export function getNativeSmsDiagnostics(): NativeSmsDiagnostics | null {
 export function openNativeAppPermissionsSettings(): boolean {
   const bridge = getNativeBridge();
   try {
+    return Boolean(bridge?.openAppPermissionsSettings?.());
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeAppDetailsSettings(): boolean {
+  const bridge = getNativeBridge();
+  try {
+    if (bridge?.openAppDetailsSettings) return Boolean(bridge.openAppDetailsSettings());
     return Boolean(bridge?.openAppPermissionsSettings?.());
   } catch {
     return false;
