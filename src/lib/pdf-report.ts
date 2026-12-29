@@ -49,6 +49,12 @@ export interface PdfReportOptions {
   openAfter?: boolean;
   /** If true, returns the generated jsPDF blob/doc without triggering download (used by automated verification). */
   dryRun?: boolean;
+  /** Prominent date label printed large at top of ledger sheet. */
+  ledgerHeaderDate?: string;
+  /** Prominent worker name printed large at top of ledger sheet. */
+  ledgerWorkerName?: string;
+  /** Auto-calculated cash & expense summary lines at bottom of ledger sheet. */
+  ledgerSettlementLines?: string[];
 }
 
 export function normalizePdfText(val: unknown): string {
@@ -457,15 +463,26 @@ export async function buildPdfDocument(opts: PdfReportOptions) {
     },
     didDrawPage: () => {
       if (isLedger) {
-        doc.setFont("helvetica", "bold").setFontSize(10).setTextColor(15, 23, 42);
-        doc.text(normalizePdfText(opts.title), marginX, 6.8);
-        if (opts.subtitle) {
-          doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(71, 85, 105);
-          doc.text(normalizePdfText(opts.subtitle), pageWidth / 2, 6.8, { align: "center" });
+        if (opts.ledgerHeaderDate || opts.ledgerWorkerName) {
+          doc.setFont("helvetica", "bold").setFontSize(12.5).setTextColor(15, 23, 42);
+          doc.text(normalizePdfText(opts.ledgerHeaderDate || opts.title), marginX, 7.2);
+          if (opts.ledgerWorkerName) {
+            doc.setFont("helvetica", "bold").setFontSize(11.5).setTextColor(15, 23, 42);
+            doc.text(normalizePdfText(`Xodim: ${opts.ledgerWorkerName}`), pageWidth / 2, 7.2, { align: "center" });
+          }
+          doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(90, 100, 115);
+          doc.text(normalizePdfText(opts.subtitle || "Dasturchi: MuzaffarZed"), pageWidth - marginX, 7.2, { align: "right" });
+        } else {
+          doc.setFont("helvetica", "bold").setFontSize(10).setTextColor(15, 23, 42);
+          doc.text(normalizePdfText(opts.title), marginX, 6.8);
+          if (opts.subtitle) {
+            doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(71, 85, 105);
+            doc.text(normalizePdfText(opts.subtitle), pageWidth / 2, 6.8, { align: "center" });
+          }
+          doc.setFont("helvetica", "normal").setFontSize(7).setTextColor(110, 118, 129);
+          doc.text("Dasturchi: MuzaffarZed", pageWidth - marginX, 6.8, { align: "right" });
         }
-        doc.setFont("helvetica", "normal").setFontSize(7).setTextColor(110, 118, 129);
-        doc.text("Dasturchi: MuzaffarZed", pageWidth - marginX, 6.8, { align: "right" });
-        doc.setDrawColor(71, 85, 105).setLineWidth(0.32).line(marginX, 9.0, pageWidth - marginX, 9.0);
+        doc.setDrawColor(71, 85, 105).setLineWidth(0.32).line(marginX, 9.2, pageWidth - marginX, 9.2);
       } else {
         doc.setFont("helvetica", "bold").setFontSize(13).setTextColor(20);
         doc.text(normalizePdfText(opts.title), pageWidth / 2, 11, { align: "center" });
@@ -502,7 +519,19 @@ export async function buildPdfDocument(opts: PdfReportOptions) {
       doc.setFont("helvetica", "bold").setFontSize(7).setTextColor(15, 23, 42);
       doc.text(summaryLine, marginX + 2.5, boxY + 4.5, { maxWidth: boxW - 5 });
 
-      if (boxY + 12 < pageHeight - 4.5) {
+      if (opts.ledgerSettlementLines && opts.ledgerSettlementLines.length > 0 && boxY + 13 < pageHeight - 4.2) {
+        doc.setFillColor(240, 253, 244);
+        doc.setDrawColor(16, 185, 129);
+        doc.setLineWidth(0.25);
+        doc.rect(marginX, boxY + 7.6, boxW, 6.4, "FD");
+        doc.setFont("helvetica", "bold").setFontSize(7.4).setTextColor(6, 78, 59);
+        doc.text(
+          normalizePdfText(opts.ledgerSettlementLines.join("   |   ")),
+          marginX + 2.5,
+          boxY + 11.9,
+          { maxWidth: boxW - 5 }
+        );
+      } else if (boxY + 12 < pageHeight - 4.5) {
         doc.setFont("helvetica", "normal").setFontSize(7.2).setTextColor(71, 85, 105);
         doc.text(
           "Kassa: ________________      O'zim: ________________      Umumiy: ________________      Imzo: ____________",

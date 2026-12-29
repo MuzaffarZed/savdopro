@@ -36,6 +36,10 @@ import {
   Wallet,
   Bot,
   Send,
+  Building2,
+  Receipt,
+  RotateCcw,
+  User,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -50,12 +54,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { fmtDate, fmtMoney, fmtNum, getProductUnit, localDateISO } from "@/lib/format";
 import { useBusinessDayRollover } from "@/lib/use-business-day";
-import { roundQty } from "@/lib/accounting";
+import { dayBoundsMs, roundQty } from "@/lib/accounting";
 import {
   compareProductsOrder,
   createLocalCashHandover,
   deleteLocalCashHandover,
   listLocalCashHandovers,
+  listLocalExpenses,
+  listLocalReturns,
 } from "@/lib/local-db";
 import {
   loadTelegramSettings,
@@ -176,6 +182,21 @@ function BossMonitorPage() {
     queryKey: ["boss-network-overview", date, selectedWorkerId],
     queryFn: () => fetchNetworkOverview({ date, workerId: selectedWorkerId }),
     refetchInterval: 20000,
+  });
+
+  const [expFromMs, expToMs] = useMemo(
+    () => (date && date !== "all" ? dayBoundsMs(date) : [undefined, undefined]),
+    [date]
+  );
+
+  const { data: dayExpenses = [] } = useQuery({
+    queryKey: ["boss-expenses", date],
+    queryFn: () => listLocalExpenses({ fromTs: expFromMs, toTs: expToMs }),
+  });
+
+  const { data: dayReturns = [] } = useQuery({
+    queryKey: ["boss-returns", date],
+    queryFn: () => listLocalReturns({ fromTs: expFromMs, toTs: expToMs }),
   });
 
   const handleForceRefresh = async () => {
@@ -791,7 +812,23 @@ function BossMonitorPage() {
                 const handed = handovers
                   .filter((h) => h.worker_id === w.workerId || h.worker_name === w.workerName)
                   .reduce((s, h) => s + Number(h.amount || 0), 0);
-                const netCashOnHand = w.cashPaid - handed;
+                const wExpenses = dayExpenses.filter(
+                  (e) => e.worker_id === w.workerId || e.worker_name === w.workerName
+                );
+                const companyExp = wExpenses
+                  .filter((e) => e.scope === "company")
+                  .reduce((s, e) => s + Number(e.amount || 0), 0);
+                const personalExp = wExpenses
+                  .filter((e) => e.scope === "personal")
+                  .reduce((s, e) => s + Number(e.amount || 0), 0);
+                const cashRefunds = dayReturns
+                  .filter(
+                    (r) =>
+                      r.refund_method === "cash_refund" &&
+                      (r.worker_id === w.workerId || r.worker_name === w.workerName)
+                  )
+                  .reduce((s, r) => s + Number(r.total_return || 0), 0);
+                const netCashOnHand = w.cashPaid - companyExp - personalExp - cashRefunds - handed;
                 return (
                   <div key={w.workerId} className="rounded-xl border bg-card p-3.5 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between">
@@ -802,12 +839,30 @@ function BossMonitorPage() {
                       <span>Naqd savdo (tanlangan davr):</span>
                       <span className="font-mono text-foreground">{fmtMoney(w.cashPaid)}</span>
                     </div>
+                    {companyExp > 0 && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>🏢 Ishxona rasxodi (Budjet):</span>
+                        <span className="font-mono text-amber-400">-{fmtMoney(companyExp)}</span>
+                      </div>
+                    )}
+                    {personalExp > 0 && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>👤 O'zim uchun (Shaxsiy):</span>
+                        <span className="font-mono text-sky-400">-{fmtMoney(personalExp)}</span>
+                      </div>
+                    )}
+                    {cashRefunds > 0 && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>↩️ Naqd vozvrat:</span>
+                        <span className="font-mono text-rose-400">-{fmtMoney(cashRefunds)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-muted-foreground">
                       <span>Topshirgan puli (jami):</span>
                       <span className="font-mono text-emerald-400">-{fmtMoney(handed)}</span>
                     </div>
                     <div className="flex justify-between font-bold pt-1 border-t">
-                      <span>Qo'lda qolgan:</span>
+                      <span>Qo'lda qolgan tayyor pul:</span>
                       <span className={cn("font-mono", netCashOnHand > 0 ? "text-amber-400" : "text-emerald-400")}>
                         {fmtMoney(netCashOnHand)}
                       </span>
@@ -816,6 +871,73 @@ function BossMonitorPage() {
                 );
               })}
             </div>
+
+            {(dayExpenses.length > 0 || dayReturns.length > 0) && (
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="rounded-xl border bg-card p-3.5 space-y-2">
+                  <div className="text-xs font-semibold flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <Receipt className="h-3.5 w-3.5 text-amber-400" />
+                      Rasxodlar (Ishxona vs Shaxsiy)
+                    </span>
+                    <span className="font-mono text-muted-foreground">{dayExpenses.length} ta</span>
+                  </div>
+                  {dayExpenses.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground py-2">Rasxod yo'q</div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto text-xs">
+                      {dayExpenses.map((e) => (
+                        <div key={e.id} className="flex items-center justify-between gap-2 border-b border-border/40 pb-1">
+                          <div className="min-w-0">
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              {e.scope === "company" ? (
+                                <Building2 className="h-3 w-3 text-amber-400 shrink-0" />
+                              ) : (
+                                <User className="h-3 w-3 text-sky-400 shrink-0" />
+                              )}
+                              {e.category}
+                            </span>
+                            <span className="text-[10px] text-muted-foreground ml-1.5">· {e.worker_name}</span>
+                          </div>
+                          <span className={cn("font-mono font-semibold shrink-0", e.scope === "company" ? "text-amber-400" : "text-sky-400")}>
+                            -{fmtMoney(e.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border bg-card p-3.5 space-y-2">
+                  <div className="text-xs font-semibold flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <RotateCcw className="h-3.5 w-3.5 text-rose-400" />
+                      Vozvratlar (Qaytarilgan tovarlar)
+                    </span>
+                    <span className="font-mono text-muted-foreground">{dayReturns.length} ta</span>
+                  </div>
+                  {dayReturns.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground py-2">Vozvrat yo'q</div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto text-xs">
+                      {dayReturns.map((r) => (
+                        <div key={r.id} className="flex items-center justify-between gap-2 border-b border-border/40 pb-1">
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{r.customer_name}</div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {r.items.length} xil · {r.refund_method === "debt_reduce" ? "Qarzdan ayrildi" : "Naqd qaytarildi"}
+                            </div>
+                          </div>
+                          <span className="font-mono font-semibold text-rose-400 shrink-0">
+                            {fmtMoney(r.total_return)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="rounded-xl border bg-card p-4 space-y-3">
               <div className="text-sm font-semibold flex items-center gap-2">

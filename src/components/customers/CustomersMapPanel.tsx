@@ -34,16 +34,19 @@ function Recenter({ pos }: { pos: { lat: number; lng: number } | null }) {
 
 export function CustomersMapPanel({
   customers,
+  visitedTodayIds,
   onSelectCustomer,
   onPayCustomer,
 }: {
   customers: LocalCustomer[];
+  visitedTodayIds?: Set<string>;
   onSelectCustomer: (id: string) => void;
   onPayCustomer: (c: LocalCustomer) => void;
 }) {
   const [myPos, setMyPos] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [focusPos, setFocusPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [routeMode, setRouteMode] = useState<"all" | "unvisited" | "due_today">("all");
   const todayIso = localDateISO();
 
   const geoCustomers = useMemo(() => {
@@ -61,17 +64,23 @@ export function CustomersMapPanel({
             ? haversineMeters(myPos.lat, myPos.lng, c.latitude, c.longitude)
             : null;
         const bal = Number(c.balance || 0);
+        const visited = visitedTodayIds ? visitedTodayIds.has(c.id) : false;
         const overdue =
           bal > 0 &&
           ((Number(c.credit_limit || 0) > 0 && bal > Number(c.credit_limit)) ||
             Boolean(c.debt_promise_date && c.debt_promise_date <= todayIso));
-        return { c, dist, bal, overdue };
+        return { c, dist, bal, visited, overdue };
+      })
+      .filter((x) => {
+        if (routeMode === "unvisited") return !x.visited;
+        if (routeMode === "due_today") return x.overdue || x.bal > 0;
+        return true;
       })
       .sort((a, b) => {
         if (a.dist !== null && b.dist !== null) return a.dist - b.dist;
         return b.bal - a.bal;
       });
-  }, [customers, myPos, todayIso]);
+  }, [customers, myPos, todayIso, visitedTodayIds, routeMode]);
 
   const initialCenter = useMemo<[number, number]>(() => {
     if (geoCustomers.length > 0) {
@@ -97,18 +106,41 @@ export function CustomersMapPanel({
 
   return (
     <div className="space-y-3">
-      <div className="rounded-xl border border-border/70 bg-card p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <MapPin className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Mijozlar Xaritasi ({geoCustomers.length} ta GPS belgilangan)</span>
-          <span className="text-[11px] text-rose-400">● Muddat/Limit oshgan</span>
-          <span className="text-[11px] text-amber-400">● Qarzda</span>
-          <span className="text-[11px] text-emerald-400">● Qarzsiz</span>
+      <div className="rounded-xl border border-border/70 bg-card p-3 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <MapPin className="h-4 w-4 text-primary" />
+            <span className="font-semibold">Dastafka Xaritasi ({geoCustomers.length} ta do'kon)</span>
+            <span className="text-[11px] text-rose-400">● Bugun undirish</span>
+            <span className="text-[11px] text-sky-400">● Kirilmagan</span>
+            <span className="text-[11px] text-emerald-400">● Kirilgan</span>
+          </div>
+          <Button size="sm" variant="outline" onClick={locateMe} disabled={locating} className="h-8 text-xs gap-1.5">
+            <LocateFixed className="h-3.5 w-3.5 text-sky-400" />
+            {locating ? "Aniqlanmoqda..." : myPos ? "Eng yaqinlarini yangilash" : "Mening joylashuvim"}
+          </Button>
         </div>
-        <Button size="sm" variant="outline" onClick={locateMe} disabled={locating} className="h-8 text-xs gap-1.5">
-          <LocateFixed className="h-3.5 w-3.5 text-sky-400" />
-          {locating ? "Aniqlanmoqda..." : myPos ? "Eng yaqinlarini yangilash" : "Mening joylashuvim"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: "all" as const, label: "Hammasi" },
+            { id: "unvisited" as const, label: "Bugun kirilmaganlar" },
+            { id: "due_today" as const, label: "Bugun pul undirish" },
+          ].map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setRouteMode(m.id)}
+              className={cn(
+                "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                routeMode === m.id
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-muted/30 text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {geoCustomers.length === 0 ? (
@@ -137,8 +169,8 @@ export function CustomersMapPanel({
                   <Popup>Sizning hozirgi joylashuvingiz</Popup>
                 </CircleMarker>
               )}
-              {geoCustomers.map(({ c, bal, overdue }) => {
-                const color = overdue ? "#f43f5e" : bal > 0 ? "#f59e0b" : "#10b981";
+              {geoCustomers.map(({ c, bal, visited, overdue }) => {
+                const color = overdue ? "#f43f5e" : !visited ? "#0ea5e9" : bal > 0 ? "#f59e0b" : "#10b981";
                 return (
                   <CircleMarker
                     key={c.id}
@@ -169,7 +201,15 @@ export function CustomersMapPanel({
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-[11px] text-white"
                           >
-                            Yo'l
+                            Google Maps
+                          </a>
+                          <a
+                            href={`https://yandex.uz/maps/?rtext=~${c.latitude},${c.longitude}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded bg-amber-500 px-2 py-1 text-[11px] text-black font-semibold"
+                          >
+                            Yandex
                           </a>
                           <button
                             type="button"
@@ -237,9 +277,18 @@ export function CustomersMapPanel({
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20"
-                    title="Navigator"
+                    title="Google Maps Navigator"
                   >
                     <Navigation className="h-3.5 w-3.5" />
+                  </a>
+                  <a
+                    href={`https://yandex.uz/maps/?rtext=~${c.latitude},${c.longitude}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-8 px-1.5 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 text-[10px] font-bold"
+                    title="Yandex Navigator"
+                  >
+                    Ya
                   </a>
                   <Button size="icon" variant="outline" className="h-8 w-8" onClick={() => onPayCustomer(c)} title="To'lov">
                     <Wallet className="h-3.5 w-3.5 text-primary" />

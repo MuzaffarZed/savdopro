@@ -295,6 +295,7 @@ export function computeCustomerBalance(params: {
   opening_balance: number;
   completedSales: Array<{ total_sale: number; amount_paid: number; status?: string }>;
   debtOnlyPayments: Array<{ amount: number; sale_id?: string | null }>;
+  debtReduceReturns?: Array<{ total_return: number; refund_method?: string; deleted_at?: string | null }>;
 }): number {
   let bal = safeNumber(params.opening_balance, 0);
   for (const s of params.completedSales) {
@@ -304,6 +305,12 @@ export function computeCustomerBalance(params: {
   for (const p of params.debtOnlyPayments) {
     if (p.sale_id) continue;
     bal -= safeNumber(p.amount, 0);
+  }
+  for (const r of params.debtReduceReturns ?? []) {
+    if (r.deleted_at) continue;
+    if (!r.refund_method || r.refund_method === "debt_reduce") {
+      bal -= safeNumber(r.total_return, 0);
+    }
   }
   return roundMoney(bal);
 }

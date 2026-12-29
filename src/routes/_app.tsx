@@ -30,6 +30,7 @@ import {
   Settings,
   Sun,
   Moon,
+  Receipt,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -76,6 +77,8 @@ const STORE_TO_QUERY_PREFIXES: Record<string, string[]> = {
   audit_logs: ["audit-logs", "transfer-audit"],
   telegram_orders: ["telegram-orders", "pos-catalog"],
   cash_handovers: ["cash-handovers", "boss-overview"],
+  expenses: ["expenses", "daily-report-expenses", "boss-overview", "local-db-stats"],
+  returns: ["returns", "daily-report-returns", "customers", "customer", "pos-catalog", "products", "boss-overview", "local-db-stats"],
   meta: ["sync-config", "local-pricelist", "local-db-stats"],
 };
 
@@ -98,6 +101,7 @@ const NAV: { to: string; label: string; group: NavGroupId; icon: React.Component
   { to: "/customers", label: "Mijozlar", group: "sales", icon: Users },
   { to: "/sales", label: "Sotuvlar", group: "sales", icon: ShoppingCart },
   { to: "/payments", label: "To'lovlar tarixi", group: "sales", icon: Wallet },
+  { to: "/expenses", label: "Rasxodlar (Xarajat)", group: "sales", icon: Receipt },
 
   { to: "/products", label: "Mahsulotlar", group: "catalog", icon: Package },
   { to: "/pricelist", label: "Narxnoma", group: "catalog", icon: Tag },

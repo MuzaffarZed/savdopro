@@ -1,10 +1,10 @@
 {
-  "versionCode": 50,
-  "versionName": "2.9.0",
+  "versionCode": 51,
+  "versionName": "3.0.0",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v2.9.0 (APK #50) — Kunduzgi Bozor + Savdo Terminal Dizayni & Narx Qotirish:\n- Yangi 1 bosishda almashadigan Kunduzgi (Quyoshda tiniq oq) va Tungi Grafit (blursiz tezkor) temalar hamda Zumrad / Kobalt rang tanlovi\n- Yon menyu va mobil menyu 4 ta mantiqiy guruhga ajratildi (Savdo, Katalog, Ombor, Nazorat)\n- Mahsulot narxini (1k paket va barcha tovarlar) o'zgartirganda orqa fon sinxi yoki eski mijoz narxi uni qaytarib yuborishi to'liq tuzatildi, Savat ichida aniq 'Doimiy saqlash' tugmasi qo'shildi",
+  "releaseNotes": "SavdoPro v3.0.0 (APK #51) — Rasxodlar (O'zim vs Ishxona), Vozvrat, Kunlik Marshrut & Yangi Print:\n- Rasxodlar bo'limi va POS'dan tezkor rasxod: 🏢 Ishxona uchun (benzin, gaz, remont — budjetdan) va 👤 O'zim uchun (ishchi shaxsiy hisobidan) alohida ajratildi\n- Kunlik grafik & print/PDF tepasida Sana va Xodim ismi katta qilib chiqadi, pastda esa naqd tushumdan rasxodlar ayrilib tayyor topshiriladigan pul avtomatik hisoblanadi\n- Mijozlardan qisman/to'liq Vozvrat (qarzdan ayirish yoki naqd qaytarish + Boshliqqa Telegram xabari) hamda Bugungi qarzdorlar / Bugun kirilmagan do'konlar xaritasi (Google Maps + Yandex) qo'shildi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

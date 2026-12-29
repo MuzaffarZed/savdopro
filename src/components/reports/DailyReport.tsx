@@ -19,10 +19,13 @@ import { fmtMoney, getProductUnit, localDateISO } from "@/lib/format";
 import { useBusinessDayRollover } from "@/lib/use-business-day";
 import {
   compareProductsOrder,
+  getSyncNetworkConfig,
   listLocalBranches,
   listLocalCustomers,
+  listLocalExpenses,
   listLocalPayments,
   listLocalProducts,
+  listLocalReturns,
   listLocalSales,
 } from "@/lib/local-db";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
@@ -37,7 +40,7 @@ interface DailyReportProps {
 type ColumnScope = "sold" | "chart" | "pinned" | "all_chart_and_sold";
 
 export function DailyReport({ embedded = false }: DailyReportProps) {
-  const { isSuperAdmin } = useAuth();
+  const { isSuperAdmin, profile } = useAuth();
 
   const [date, setDate] = useState(() => localDateISO());
   const currentBusinessDay = useBusinessDayRollover(date, setDate);
@@ -78,6 +81,55 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       );
     },
   });
+
+  const { data: syncCfg } = useQuery({
+    queryKey: ["sync-config"],
+    queryFn: getSyncNetworkConfig,
+  });
+
+  const { data: expenses = [] } = useQuery({
+    queryKey: ["daily-report-expenses", date],
+    queryFn: () => listLocalExpenses({ fromTs: fromMs, toTs: toMs }),
+  });
+
+  const { data: returns = [] } = useQuery({
+    queryKey: ["daily-report-returns", date],
+    queryFn: () => listLocalReturns({ fromTs: fromMs, toTs: toMs }),
+  });
+
+  const workerDisplayName = useMemo(() => {
+    const names = Array.from(
+      new Set(
+        sales
+          .map((s) => s.cashier_name?.trim())
+          .filter((n): n is string => Boolean(n))
+      )
+    );
+    if (names.length === 1) return names[0];
+    if (names.length > 1) return names.join(", ");
+    return syncCfg?.workerName?.trim() || profile?.name?.trim() || "Muzaffar";
+  }, [sales, syncCfg?.workerName, profile?.name]);
+
+  const cashSettlement = useMemo(() => {
+    const companyItems = expenses.filter((e) => e.scope === "company");
+    const personalItems = expenses.filter((e) => e.scope === "personal");
+    const companyExp = companyItems.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const personalExp = personalItems.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const cashRefunds = returns
+      .filter((r) => r.refund_method === "cash_refund")
+      .reduce((s, r) => s + Number(r.total_return || 0), 0);
+    const debtReturns = returns
+      .filter((r) => r.refund_method === "debt_reduce")
+      .reduce((s, r) => s + Number(r.total_return || 0), 0);
+    return {
+      companyItems,
+      personalItems,
+      companyExp,
+      personalExp,
+      cashRefunds,
+      debtReturns,
+    };
+  }, [expenses, returns]);
 
   const customerMap = useMemo(
     () => new Map(customers.map((c) => [c.id, c])),
@@ -393,12 +445,26 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
             return `<td class="right">${escapeHtml(valStr)}</td>`;
           })
           .join("");
+        const netCashReady =
+          totals.naqd -
+          cashSettlement.companyExp -
+          cashSettlement.personalExp -
+          cashSettlement.cashRefunds;
+        const companyExpBreakdown = cashSettlement.companyItems
+          .slice(0, 6)
+          .map((e) => `${e.category}: ${fmtPlain(e.amount)}`)
+          .join(", ");
+        const personalExpBreakdown = cashSettlement.personalItems
+          .slice(0, 6)
+          .map((e) => `${e.category}: ${fmtPlain(e.amount)}`)
+          .join(", ");
         const html = `<!doctype html><html><head><meta charset="utf-8"><title>Kunlik hisobot ${escapeHtml(date)}</title><style>
 @page{size:A4 landscape;margin:4mm;}
 body{font-family:Arial,sans-serif;font-size:${productOrder.length >= 22 ? "8px" : "9.5px"};color:#0f172a;margin:0;}
-.hdr{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid #334155;padding-bottom:2px;margin-bottom:3px;}
-.hdr h1{font-size:12px;margin:0;}
-.hdr .meta{font-size:9px;color:#475569;}
+.hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:2.5px solid #0f172a;padding:4px 0 6px;margin-bottom:5px;gap:12px;}
+.hdr-date{font-size:20px;font-weight:800;letter-spacing:-0.02em;color:#0f172a;}
+.hdr-worker{font-size:18px;font-weight:800;color:#065f46;background:#ecfdf5;border:1.5px solid #10b981;border-radius:6px;padding:2px 10px;}
+.hdr-meta{font-size:9.5px;color:#475569;text-align:right;font-weight:600;}
 table{width:100%;border-collapse:collapse;table-layout:fixed;}
 th,td{border:1px solid #64748b;padding:${productOrder.length >= 22 ? "1.5px 2px" : "2.2px 3.5px"};line-height:1.15;overflow:hidden;}
 thead th{background:#1e293b;color:#fff;font-size:${productOrder.length >= 22 ? "7.5px" : "8.5px"};text-align:center;}
@@ -411,21 +477,51 @@ tbody td.center{text-align:center;}
 tbody td.customer{white-space:nowrap;text-overflow:ellipsis;}
 tbody td.finance:first-of-type,th.finance:first-of-type{border-left:2px solid #0f172a;}
 tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;}
-.notes{margin-top:5px;display:flex;justify-content:space-between;font-size:8.5px;color:#334155;border:1px solid #cbd5e1;padding:3px 6px;background:#f8fafc;}
+.notes{margin-top:5px;display:flex;justify-content:space-between;align-items:center;font-size:9px;color:#334155;border:1px solid #cbd5e1;padding:4px 7px;background:#f8fafc;}
+.settlement{margin-top:5px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;border:2px solid #059669;background:#ecfdf5;padding:6px 10px;border-radius:6px;}
+.settlement-items{display:flex;flex-wrap:wrap;gap:14px;font-size:10.5px;color:#0f172a;}
+.settlement-final{font-size:14px;font-weight:800;color:#065f46;background:#ffffff;border:1.5px solid #059669;padding:3px 10px;border-radius:5px;font-variant-numeric:tabular-nums;}
 @media print{button{display:none!important}}
 </style></head><body>
-<div class="hdr"><h1>Kunlik hisobot</h1><div class="meta">${escapeHtml(date)} · ${escapeHtml(branchLabel)} · ${rows.length} ta mijoz</div><div class="meta">Dasturchi: MuzaffarZed</div></div>
+<div class="hdr">
+  <div class="hdr-date">📅 ${escapeHtml(date)}</div>
+  <div class="hdr-worker">👤 Xodim: ${escapeHtml(workerDisplayName)}</div>
+  <div class="hdr-meta">${escapeHtml(branchLabel)} · ${rows.length} ta mijoz<br/>Dasturchi: MuzaffarZed</div>
+</div>
 <table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody><tfoot><tr>${footCells}</tr></tfoot></table>
-<div class="notes"><span>Jami: <b>${escapeHtml(fmtMoney(totals.summa))}</b> · Naqd: <b>${escapeHtml(fmtMoney(totals.naqd))}</b> · Click: <b>${escapeHtml(fmtMoney(totals.click))}</b> · Qarz: <b>${escapeHtml(fmtMoney(totals.qarz))}</b> · Hozirgi qarz: <b>${escapeHtml(fmtMoney(totals.customerBalance))}</b></span><span>Kassa: ______ O'zim: ______</span></div>
+<div class="notes"><span>Jami sotuv: <b>${escapeHtml(fmtMoney(totals.summa))}</b> · Click: <b>${escapeHtml(fmtMoney(totals.click))}</b> · Bugungi qarz: <b>${escapeHtml(fmtMoney(totals.qarz))}</b> · Hozirgi jami qarz: <b>${escapeHtml(fmtMoney(totals.customerBalance))}</b></span><span>Imzo: ______________</span></div>
+<div class="settlement">
+  <div class="settlement-items">
+    <span>💵 Naqd tushum: <b>${escapeHtml(fmtMoney(totals.naqd))}</b></span>
+    <span>🏢 Ishxona rasxodi: <b>-${escapeHtml(fmtMoney(cashSettlement.companyExp))}</b>${companyExpBreakdown ? ` (${escapeHtml(companyExpBreakdown)})` : ""}</span>
+    <span>👤 O'zim uchun: <b>-${escapeHtml(fmtMoney(cashSettlement.personalExp))}</b>${personalExpBreakdown ? ` (${escapeHtml(personalExpBreakdown)})` : ""}</span>
+    ${cashSettlement.cashRefunds > 0 ? `<span>↩️ Naqd vozvrat: <b>-${escapeHtml(fmtMoney(cashSettlement.cashRefunds))}</b></span>` : ""}
+  </div>
+  <div class="settlement-final">✅ TAYYOR TOPSHIRILADIGAN PUL: ${escapeHtml(fmtMoney(netCashReady))}</div>
+</div>
 <script>window.onload=function(){try{window.print()}catch(e){}}</script>
 </body></html>`;
         const ok = printHtmlDocument(html, `Kunlik hisobot ${date}`);
         if (ok) toast.success("Chop etish oynasi ochildi");
         else toast.error("Chop etish oynasini ochib bo'lmadi");
       } else {
+        const netCashReadyPdf =
+          totals.naqd -
+          cashSettlement.companyExp -
+          cashSettlement.personalExp -
+          cashSettlement.cashRefunds;
         await exportPdfReport({
           title: "Kunlik hisobot",
-          subtitle: `${date} · ${branchLabel} · ${rows.length} ta mijoz`,
+          subtitle: `${branchLabel} · ${rows.length} ta mijoz`,
+          ledgerHeaderDate: `Sana: ${date}`,
+          ledgerWorkerName: workerDisplayName,
+          ledgerSettlementLines: [
+            `Naqd: ${fmtMoney(totals.naqd)}`,
+            `Ishxona rasxodi: -${fmtMoney(cashSettlement.companyExp)}`,
+            `O'zim uchun: -${fmtMoney(cashSettlement.personalExp)}`,
+            ...(cashSettlement.cashRefunds > 0 ? [`Naqd vozvrat: -${fmtMoney(cashSettlement.cashRefunds)}`] : []),
+            `Tayyor topshiriladigan pul: ${fmtMoney(netCashReadyPdf)}`,
+          ],
           columns: cols,
           rows: buildExportRows(false),
           filename: `${file}.pdf`,
@@ -651,6 +747,38 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Avtomatik Kassa & Rasxodlar Hisob-kitobi */}
+        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/8 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-semibold text-foreground">
+              👤 Xodim: <b className="text-primary">{workerDisplayName}</b>
+            </span>
+            <span className="font-mono">
+              Naqd: <b>{fmtMoney(totals.naqd)}</b>
+            </span>
+            <span className="font-mono text-amber-400">
+              Ishxona rasxodi: <b>-{fmtMoney(cashSettlement.companyExp)}</b>
+            </span>
+            <span className="font-mono text-sky-400">
+              O'zim uchun: <b>-{fmtMoney(cashSettlement.personalExp)}</b>
+            </span>
+            {cashSettlement.cashRefunds > 0 && (
+              <span className="font-mono text-rose-400">
+                Naqd vozvrat: <b>-{fmtMoney(cashSettlement.cashRefunds)}</b>
+              </span>
+            )}
+          </div>
+          <div className="font-mono font-bold text-sm text-emerald-400">
+            Tayyor pul:{" "}
+            {fmtMoney(
+              totals.naqd -
+                cashSettlement.companyExp -
+                cashSettlement.personalExp -
+                cashSettlement.cashRefunds
+            )}
+          </div>
         </div>
 
         {/* Pivot table */}

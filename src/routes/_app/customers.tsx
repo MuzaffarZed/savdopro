@@ -6,6 +6,7 @@ import {
   deleteLocalDebtPayment,
   listLocalCustomers,
   listLocalPayments,
+  listLocalReturns,
   listLocalSales,
   processLocalDebtPayment,
   rollbackOrDeleteLocalSale,
@@ -13,6 +14,8 @@ import {
   updateLocalDebtPayment,
 } from "@/lib/local-db";
 import { NewCustomerDialog, compressImageToDataUrl } from "@/components/customers/NewCustomerDialog";
+import { CustomerReturnDialog } from "@/components/customers/CustomerReturnDialog";
+import { dayBoundsMs } from "@/lib/accounting";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -65,6 +68,7 @@ import {
   QrCode,
   Star,
   History,
+  RotateCcw,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -132,7 +136,10 @@ function CustomersPage() {
   const [visibleLimit, setVisibleLimit] = useState(50);
   const [mapViewOpen, setMapViewOpen] = useState(false);
   const [promiseDateInput, setPromiseDateInput] = useState("");
-  const [balanceFilter, setBalanceFilter] = useState<"all" | "debtors" | "credit" | "settled">("all");
+  const [balanceFilter, setBalanceFilter] = useState<
+    "all" | "due_today" | "unvisited_today" | "debtors" | "credit" | "settled"
+  >("all");
+  const [returnCustomer, setReturnCustomer] = useState<{ id: string; name: string; balance: number } | null>(null);
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(() => loadNasiyaSettings().smsEnabled);
 
   useEffect(() => {
@@ -428,6 +435,15 @@ function CustomersPage() {
     enabled: !!aktSverkaCustomer,
   });
 
+  const { data: aktReturns } = useQuery({
+    queryKey: ["akt-returns", aktSverkaCustomer?.id],
+    queryFn: async () => {
+      if (!aktSverkaCustomer) return [];
+      return listLocalReturns({ customerId: aktSverkaCustomer.id });
+    },
+    enabled: !!aktSverkaCustomer,
+  });
+
   const aktLedger = useMemo(() => {
     if (!aktSverkaCustomer) return { items: [], totalDebit: 0, totalCredit: 0, finalBalance: 0 };
     const list: Array<{
@@ -488,6 +504,22 @@ function CustomersPage() {
       }
     });
 
+    (aktReturns ?? []).forEach((r) => {
+      if (r.refund_method === "debt_reduce") {
+        const amt = Number(r.total_return ?? 0);
+        list.push({
+          date: fmtDate(r.created_at),
+          rawDate: new Date(r.created_at).getTime(),
+          type: "payment",
+          title: `Vozvrat (qaytarish · ${r.items.length} xil)`,
+          docNo: r.id.slice(0, 6),
+          debit: 0,
+          credit: amt,
+          balance: running,
+        });
+      }
+    });
+
     list.sort((a, b) => a.rawDate - b.rawDate);
 
     let bal = opening;
@@ -509,7 +541,7 @@ function CustomersPage() {
       totalCredit,
       finalBalance: Number(aktSverkaCustomer.balance ?? bal),
     };
-  }, [aktSverkaCustomer, aktSales, aktPayments]);
+  }, [aktSverkaCustomer, aktSales, aktPayments, aktReturns]);
 
   const handleShareAktTelegram = () => {
     if (!aktSverkaCustomer) return;
@@ -613,18 +645,49 @@ function CustomersPage() {
     setPayOpen(true);
   };
 
+  const todayIso = localDateISO();
+  const [todayFromMs, todayToMs] = useMemo(() => dayBoundsMs(todayIso), [todayIso]);
+
+  const { data: todaySalesList = [] } = useQuery({
+    queryKey: ["customers-visited-sales", todayIso],
+    queryFn: () => listLocalSales({ fromTs: todayFromMs, toTs: todayToMs }),
+  });
+
+  const { data: todayPaysList = [] } = useQuery({
+    queryKey: ["customers-visited-pays", todayIso],
+    queryFn: () => listLocalPayments({ fromTs: todayFromMs, toTs: todayToMs }),
+  });
+
+  const visitedTodayIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const x of todaySalesList) if (x.customer_id) s.add(x.customer_id);
+    for (const p of todayPaysList) if (p.customer_id) s.add(p.customer_id);
+    return s;
+  }, [todaySalesList, todayPaysList]);
+
   const filtered = useMemo(() => {
     const q = deferredSearch.trim();
-    return (customers ?? []).filter((c) => {
-      const matchesSearch = !q || smartSearchMatch(c.name, q) || matchPhone(c.phone, q);
-      if (!matchesSearch) return false;
-      const bal = Number(c.balance || 0);
-      if (balanceFilter === "debtors") return bal > 0;
-      if (balanceFilter === "credit") return bal < 0;
-      if (balanceFilter === "settled") return bal === 0;
-      return true;
-    });
-  }, [customers, deferredSearch, balanceFilter]);
+    return (customers ?? [])
+      .filter((c) => {
+        const matchesSearch = !q || smartSearchMatch(c.name, q) || matchPhone(c.phone, q);
+        if (!matchesSearch) return false;
+        const bal = Number(c.balance || 0);
+        const limit = Number(c.credit_limit ?? 0);
+        const isDueToday =
+          bal > 0 &&
+          ((limit > 0 && bal > limit) || Boolean(c.debt_promise_date && c.debt_promise_date <= todayIso));
+        if (balanceFilter === "due_today") return isDueToday;
+        if (balanceFilter === "unvisited_today") return !visitedTodayIds.has(c.id);
+        if (balanceFilter === "debtors") return bal > 0;
+        if (balanceFilter === "credit") return bal < 0;
+        if (balanceFilter === "settled") return bal === 0;
+        return true;
+      })
+      .sort((a, b) => {
+        if (balanceFilter === "due_today") return Number(b.balance) - Number(a.balance);
+        return 0;
+      });
+  }, [customers, deferredSearch, balanceFilter, todayIso, visitedTodayIds]);
 
   const visibleCustomers = useMemo(
     () => (deferredSearch.trim() ? filtered : filtered.slice(0, visibleLimit)),
@@ -722,6 +785,12 @@ function CustomersPage() {
         {(() => {
           const all = customers ?? [];
           const debtors = all.filter((c) => Number(c.balance) > 0);
+          const dueTodayCount = debtors.filter((c) => {
+            const limit = Number(c.credit_limit ?? 0);
+            const bal = Number(c.balance);
+            return (limit > 0 && bal > limit) || Boolean(c.debt_promise_date && c.debt_promise_date <= todayIso);
+          }).length;
+          const unvisitedTodayCount = all.filter((c) => !visitedTodayIds.has(c.id)).length;
           const creditors = all.filter((c) => Number(c.balance) < 0);
           const settled = all.filter((c) => Number(c.balance) === 0);
           const totalDebt = debtors.reduce((s, c) => s + Number(c.balance), 0);
@@ -763,6 +832,8 @@ function CustomersPage() {
               <div className="flex flex-wrap items-center gap-1.5">
                 {[
                   { id: "all" as const, label: `Hammasi (${all.length})` },
+                  { id: "due_today" as const, label: `🔔 Bugungi qarzdor (${dueTodayCount})` },
+                  { id: "unvisited_today" as const, label: `📍 Bugun kirilmagan (${unvisitedTodayCount})` },
                   { id: "debtors" as const, label: `Qarzdor (${debtors.length})` },
                   { id: "credit" as const, label: `Haqdor (${creditors.length})` },
                   { id: "settled" as const, label: `Qarzsiz (${settled.length})` },
@@ -831,6 +902,7 @@ function CustomersPage() {
           <Suspense fallback={<div className="h-[340px] rounded-xl border bg-muted/30 animate-pulse" />}>
             <CustomersMapPanel
               customers={filtered}
+              visitedTodayIds={visitedTodayIds}
               onSelectCustomer={(cid) => setQuickId(cid)}
               onPayCustomer={(cust) => openPayFor(cust)}
             />
@@ -1079,6 +1151,15 @@ function CustomersPage() {
                       <FileText className="h-3.5 w-3.5 text-primary" />
                       <span>Akt</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setReturnCustomer({ id: c.id, name: c.name, balance: Number(c.balance) })}
+                      className="inline-flex h-8 px-2 items-center justify-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] font-medium text-amber-400 transition-colors active:scale-95"
+                      title="Tovar qaytarish (Vozvrat)"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Vozvrat</span>
+                    </button>
                     {features.customersMapRoute && c.latitude != null && c.longitude != null && (
                       <a
                         href={mapsUrl(c.latitude, c.longitude)}
@@ -1265,6 +1346,15 @@ function CustomersPage() {
                             title="Akt sverka (solishtirma dalolatnoma)"
                           >
                             <FileText className="h-3 w-3 mr-1" /> Akt
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs px-2 rounded-lg border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
+                            onClick={() => setReturnCustomer({ id: c.id, name: c.name, balance: Number(c.balance) })}
+                            title="Tovar qaytarish (Vozvrat)"
+                          >
+                            <RotateCcw className="h-3 w-3 mr-1" /> Vozvrat
                           </Button>
                           <Button
                             size="sm"
@@ -2769,6 +2859,13 @@ function CustomersPage() {
         onOpenChange={(v) => !v && setLinkCustomer(null)}
         customer={linkCustomer}
         onLinkUpdated={() => qc.invalidateQueries()}
+      />
+
+      <CustomerReturnDialog
+        customer={returnCustomer}
+        open={!!returnCustomer}
+        onOpenChange={(v) => !v && setReturnCustomer(null)}
+        onCompleted={() => qc.invalidateQueries()}
       />
     </>
   );

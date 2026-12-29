@@ -38,6 +38,8 @@ import {
   ScanBarcode,
   Bluetooth,
   Send,
+  Receipt,
+  CalendarClock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -89,6 +91,7 @@ import { DailyEggPriceDialog } from "@/components/pos/DailyEggPriceDialog";
 import { ProductOrderDialog } from "@/components/pos/ProductOrderDialog";
 import { ProductImagePicker } from "@/components/products/ProductImagePicker";
 import { NewCustomerDialog } from "@/components/customers/NewCustomerDialog";
+import { QuickExpenseDialog } from "@/components/expenses/QuickExpenseDialog";
 import { UnassignedSalesRepair } from "@/components/sales/UnassignedSalesRepair";
 import {
   fmtMoney,
@@ -116,6 +119,7 @@ import {
   processLocalSale,
   createLocalProduct,
   updateLocalProduct,
+  updateLocalCustomer,
   deleteLocalProduct,
   compareProductsOrder,
   getSyncNetworkConfig,
@@ -245,6 +249,8 @@ function POSPage() {
   const [cashSplitInput, setCashSplitInput] = useState("");
   const [clickSplitInput, setClickSplitInput] = useState("");
   const [note, setNote] = useState("");
+  const [promiseDate, setPromiseDate] = useState("");
+  const [expenseOpen, setExpenseOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   const [holds, setHolds] = useState<HoldCart[]>(() => loadHolds());
@@ -759,6 +765,9 @@ function POSPage() {
             : "Click";
 
       const finalDebtAfterSale = previousDebt + financials.net_debt_delta;
+      if (financials.remaining_debt > 0 && promiseDate) {
+        await updateLocalCustomer(selectedCustomer.id, { debt_promise_date: promiseDate }).catch(() => null);
+      }
       const lossItems = cart.filter((c) => c.cost_price > 0 && c.sell_price < c.cost_price);
       if (lossItems.length > 0) {
         notifyBossTelegramEvent("Tannarxdan arzon sotuv!", [
@@ -967,6 +976,7 @@ function POSPage() {
       setCashSplitInput("");
       setClickSplitInput("");
       setNote("");
+      setPromiseDate("");
       setMobileCartOpen(false);
       await qc.invalidateQueries();
     } catch (err) {
@@ -1128,6 +1138,16 @@ function POSPage() {
             >
               <Bell className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Xabarnoma</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setExpenseOpen(true)}
+              className="border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 gap-1 text-xs font-semibold h-8 px-2.5"
+              title="Tez rasxod (benzin, gaz, remont, shaxsiy) yozish"
+            >
+              <Receipt className="h-3.5 w-3.5" />
+              <span>Rasxod</span>
             </Button>
             {lastReceipt && (
               <Button
@@ -1736,6 +1756,8 @@ function POSPage() {
             setClickSplitInput={setClickSplitInput}
             note={note}
             setNote={setNote}
+            promiseDate={promiseDate}
+            setPromiseDate={setPromiseDate}
             financials={financials}
             updateCartItem={updateCartItem}
             removeCartItem={removeCartItem}
@@ -1819,6 +1841,8 @@ function POSPage() {
               setClickSplitInput={setClickSplitInput}
               note={note}
               setNote={setNote}
+              promiseDate={promiseDate}
+              setPromiseDate={setPromiseDate}
               financials={financials}
               updateCartItem={updateCartItem}
               removeCartItem={removeCartItem}
@@ -2021,6 +2045,12 @@ function POSPage() {
           await qc.invalidateQueries({ queryKey: ["customers"] });
           setCustomerId(cust.id);
         }}
+      />
+
+      <QuickExpenseDialog
+        open={expenseOpen}
+        onOpenChange={setExpenseOpen}
+        onCreated={() => qc.invalidateQueries()}
       />
 
       <CustomerTelegramLinkDialog
@@ -2459,6 +2489,8 @@ function CartPanel(props: {
   setClickSplitInput: (v: string) => void;
   note: string;
   setNote: (v: string) => void;
+  promiseDate: string;
+  setPromiseDate: (v: string) => void;
   financials: ReturnType<typeof calculateSaleFinancials>;
   updateCartItem: (productId: string, patch: Partial<CartItem>) => void;
   removeCartItem: (productId: string) => void;
@@ -2499,6 +2531,8 @@ function CartPanel(props: {
     setClickSplitInput,
     note,
     setNote,
+    promiseDate,
+    setPromiseDate,
     financials,
     updateCartItem,
     removeCartItem,
@@ -2867,6 +2901,59 @@ function CartPanel(props: {
                       ? `${fmtMoney(Math.abs(newCustomerBalance))} avans`
                       : "0 so'm"}
                 </span>
+              </div>
+            )}
+
+            {financials.remaining_debt > 0 && selectedCustomer && (
+              <div className="border-t border-border/50 pt-1.5 space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                  <span className="flex items-center gap-1 font-medium">
+                    <CalendarClock className="h-3 w-3 text-amber-400" />
+                    Qarz va'da muddati:
+                  </span>
+                  {promiseDate && (
+                    <button
+                      type="button"
+                      onClick={() => setPromiseDate("")}
+                      className="text-[10px] text-rose-400 hover:underline"
+                    >
+                      Tozalash ({promiseDate})
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {[
+                    { label: "Ertaga", days: 1 },
+                    { label: "+3 kun", days: 3 },
+                    { label: "+7 kun", days: 7 },
+                    { label: "+15 kun", days: 15 },
+                  ].map((opt) => {
+                    const d = new Date();
+                    d.setDate(d.getDate() + opt.days);
+                    const iso = localDateISO(d);
+                    return (
+                      <button
+                        key={opt.days}
+                        type="button"
+                        onClick={() => setPromiseDate(promiseDate === iso ? "" : iso)}
+                        className={cn(
+                          "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                          promiseDate === iso
+                            ? "border-amber-500 bg-amber-500/20 text-amber-400 font-semibold"
+                            : "border-border bg-card text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="date"
+                    value={promiseDate}
+                    onChange={(e) => setPromiseDate(e.target.value)}
+                    className="h-5 rounded border border-border bg-card px-1 text-[10px] font-mono text-foreground"
+                  />
+                </div>
               </div>
             )}
           </div>
