@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   FileText,
+  Globe,
   MapPin,
   MessageSquare,
   Mic,
@@ -69,12 +70,32 @@ import { enqueueAndSendTelegramMessage, getCustomerTelegramLink, loadTelegramSet
 import {
   analyzeLocalBusinessOffline,
   answerOfflineAiQuestion,
+  buildAutoProductKeywords,
   deleteAiProductAlias,
   loadAiProductAliases,
+  mergeAiProductAliases,
   parseUzbekTradeCommand,
   saveAiProductAlias,
+  type OfflineAiConversationContext,
   type ParsedTradeCommand,
 } from "@/lib/offline-ai";
+import {
+  classifyUzbekWithMiniAi,
+  dismissAiHardPhrase,
+  forgetMiniAiIntent,
+  getMiniAiStats,
+  loadAiHardPhrases,
+  loadAiSelfTrainLog,
+  loadMiniAiMemory,
+  mergeMiniAiLearned,
+  MINI_AI_INTENT_LABELS,
+  parseAiBrainShareBundle,
+  recordAiHardPhrase,
+  retrainMiniAiFromShopData,
+  syncCuratedAiFromInternet,
+  teachMiniAiIntent,
+  type MiniAiIntent,
+} from "@/lib/offline-agent-engine";
 import { cn } from "@/lib/utils";
 
 export interface OfflineAiSaleApplyPayload {
@@ -108,7 +129,17 @@ export function OfflineAiDialog({
   const [aliasWord, setAliasWord] = useState("");
   const [aliasProdId, setAliasProdId] = useState("");
   const [aliases, setAliases] = useState(() => loadAiProductAliases());
+  const [miniAiMemory, setMiniAiMemory] = useState(() => loadMiniAiMemory());
+  const [teachPhrase, setTeachPhrase] = useState("");
+  const [teachIntent, setTeachIntent] = useState<MiniAiIntent>("sale");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareJson, setShareJson] = useState("");
+  const [trainLog, setTrainLog] = useState(() => loadAiSelfTrainLog());
+  const [hardPhrases, setHardPhrases] = useState(() => loadAiHardPhrases());
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [trainTick, setTrainTick] = useState(0);
   const [replacingProdKey, setReplacingProdKey] = useState<string | null>(null);
+  const qaContextRef = useRef<OfflineAiConversationContext>({});
   const [listening, setListening] = useState(false);
   const [applying, setApplying] = useState(false);
   const [qaQuestion, setQaQuestion] = useState("");
@@ -218,6 +249,18 @@ export function OfflineAiDialog({
     }
   };
 
+  const reinforceFromConfirmedCommand = (cmd: ParsedTradeCommand) => {
+    if (!cmd.rawText || cmd.rawText.trim().length < 4 || cmd.kind === "unknown") return;
+    if (cmd.aiPrediction && cmd.aiPrediction.confidence >= 88) return;
+    const mappedIntent: MiniAiIntent =
+      cmd.kind === "expense"
+        ? cmd.scope === "company"
+          ? "expense_company"
+          : "expense_personal"
+        : cmd.kind;
+    setMiniAiMemory(teachMiniAiIntent(cmd.rawText.trim(), mappedIntent));
+  };
+
   const handleConfirmCommand = async () => {
     if (!parsed || parsed.kind === "unknown") return;
     setApplying(true);
@@ -235,6 +278,7 @@ export function OfflineAiDialog({
             paidAmount: parsed.paidAmount,
             discountAmount: parsed.discountAmount,
           });
+          reinforceFromConfirmedCommand(parsed);
           setCmdInput("");
           onOpenChange(false);
           toast.success("AI buyrug'i savatga joylandi — tekshirib yakunlang");
@@ -252,6 +296,7 @@ export function OfflineAiDialog({
           amount: parsed.amount,
           note: parsed.note,
         });
+        reinforceFromConfirmedCommand(parsed);
         await qc.invalidateQueries();
         toast.success(
           `${parsed.scope === "company" ? "Ishxona" : "O'zim uchun"} rasxodi saqlandi: -${fmtMoney(parsed.amount)}`
@@ -393,6 +438,10 @@ export function OfflineAiDialog({
       products,
       sales,
       payments,
+      context: qaContextRef.current,
+      onUpdateContext: (next) => {
+        qaContextRef.current = next;
+      },
     });
     setQaMessages((prev) => [...prev, { role: "user", text: clean }, { role: "ai", text: ans }]);
     setQaQuestion("");
@@ -415,7 +464,59 @@ export function OfflineAiDialog({
     }
   };
 
+  const sampleCustomer = useMemo(() => {
+    const active = customers.filter((c) => !c.deleted_at && c.name.trim().length >= 3);
+    const clean = active
+      .filter((c) => /^[a-zA-Zʻ‘’а-яА-Я]/.test(c.name.trim()) && c.name.trim().length <= 16)
+      .sort((a, b) => a.name.length - b.name.length);
+    return clean[0] ?? active[0] ?? null;
+  }, [customers]);
+
+  const sampleProduct = useMemo(() => {
+    const active = products.filter((p) => !p.deleted_at);
+    return active.find((p) => /\b1\s*k|\b1\s*kg/i.test(p.name)) ?? active[0] ?? null;
+  }, [products]);
+
   const ttsDiag = useMemo(() => getNativeTtsDiagnostics(), [open, qaMessages.length]);
+  const miniAiStats = useMemo(() => getMiniAiStats(), [open, miniAiMemory.length, trainTick]);
+
+  // Kuniga 1 marta real lokal bazadan (mahsulot, mijoz, rasxod, to'lov, vozvrat) avtomatik qayta o'qitish
+  useEffect(() => {
+    if (!open) return;
+    if (products.length === 0 && customers.length === 0 && expenses.length === 0) return;
+    const curLog = loadAiSelfTrainLog();
+    if (curLog.lastLocalDateIso === insights.todayIso && curLog.autoSamplesCount > 0) return;
+    retrainMiniAiFromShopData({
+      products,
+      customers,
+      expenses,
+      sales,
+      payments,
+      returns,
+      todayIso: insights.todayIso,
+    });
+    setTrainLog(loadAiSelfTrainLog());
+    setTrainTick((t) => t + 1);
+  }, [open, products, customers, expenses, sales, payments, returns, insights.todayIso]);
+
+  // AI tushunmagan yoki ishonchi past bo'lgan iboralarni sokin yozib borish (1.2s kutib)
+  useEffect(() => {
+    if (!open || !parsed || !cmdInput.trim() || cmdInput.trim().length < 5) return;
+    const isHard =
+      parsed.kind === "unknown" ||
+      (parsed.kind === "sale" && parsed.items.length === 0 && Boolean(parsed.customer)) ||
+      Boolean(parsed.aiPrediction && parsed.aiPrediction.confidence < 50);
+    if (!isHard) return;
+    const timer = setTimeout(() => {
+      const next = recordAiHardPhrase(
+        cmdInput.trim(),
+        parsed.aiPrediction?.intent ?? "sale",
+        parsed.aiPrediction?.confidence ?? 0
+      );
+      setHardPhrases(next);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [open, parsed, cmdInput]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -481,6 +582,16 @@ export function OfflineAiDialog({
 
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
             <TabsContent value="command" className="mt-0 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                <span>
+                  Telefondan o&apos;qildi:{" "}
+                  <b className="text-foreground">{products.filter((p) => !p.deleted_at).length} ta mahsulot</b> ·{" "}
+                  <b className="text-foreground">{customers.filter((c) => !c.deleted_at).length} ta mijoz</b>
+                </span>
+                <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                  {miniAiStats.totalVocabularyTerms}+ so&apos;z lug&apos;at · 5 agent · {miniAiStats.learnedSamples} o&apos;rganilgan
+                </span>
+              </div>
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <Input
@@ -518,21 +629,21 @@ export function OfflineAiDialog({
                       {sample}
                     </button>
                   ))}
-                  {customers[0] && products[0] && (
+                  {sampleCustomer && sampleProduct && (
                     <>
                       <button
                         type="button"
-                        onClick={() => setCmdInput(`${customers[0].name}ga ikkita ${products[0].name} va yarim kg ${products[0].name} qarzga`)}
+                        onClick={() => setCmdInput(`${sampleCustomer.name}ga ikkita ${sampleProduct.name} va yarim kg ${sampleProduct.name} qarzga`)}
                         className="text-[11px] rounded-full border bg-muted/40 hover:bg-muted px-2.5 py-1 text-muted-foreground hover:text-foreground transition-colors"
                       >
-                        {customers[0].name}ga ikkita {products[0].name} va yarim kg qarzga
+                        {sampleCustomer.name}ga ikkita {sampleProduct.name} va yarim kg qarzga
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCmdInput(`${customers[0].name}ga oxirgidek`)}
+                        onClick={() => setCmdInput(`${sampleCustomer.name}ga oxirgidek`)}
                         className="text-[11px] rounded-full border bg-muted/40 hover:bg-muted px-2.5 py-1 text-muted-foreground hover:text-foreground transition-colors"
                       >
-                        {customers[0].name}ga oxirgidek
+                        {sampleCustomer.name}ga oxirgidek
                       </button>
                     </>
                   )}
@@ -581,8 +692,8 @@ export function OfflineAiDialog({
                     <Input
                       value={aliasWord}
                       onChange={(e) => setAliasWord(e.target.value)}
-                      placeholder="Qisqa so'z (masalan: oq)"
-                      className="h-8 text-xs sm:w-40"
+                      placeholder="Masalan: oq"
+                      className="h-8 text-xs sm:w-44"
                     />
                     <select
                       value={aliasProdId}
@@ -630,12 +741,297 @@ export function OfflineAiDialog({
                       ))}
                     </div>
                   )}
+                  <div className="border-t pt-2 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-primary">
+                        Kichik AI &amp; 5-Agent Xotirasi
+                      </span>
+                      <span className="text-[10px] text-muted-foreground font-mono">
+                        {miniAiStats.totalVocabularyTerms}+ so&apos;z · {miniAiStats.baseSamples} namuna · {miniAiStats.featureCount} belgi
+                      </span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-1.5">
+                      <Input
+                        value={teachPhrase}
+                        onChange={(e) => setTeachPhrase(e.target.value)}
+                        placeholder="Masalan: zapravka 70 ming"
+                        className="h-8 text-xs flex-1"
+                      />
+                      <select
+                        value={teachIntent}
+                        onChange={(e) => setTeachIntent(e.target.value as MiniAiIntent)}
+                        className="h-8 rounded-md border bg-background px-2 text-xs sm:w-40"
+                      >
+                        {(Object.keys(MINI_AI_INTENT_LABELS) as MiniAiIntent[]).map((k) => (
+                          <option key={k} value={k}>
+                            {MINI_AI_INTENT_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="h-8 text-xs gap-1 shrink-0"
+                        onClick={() => {
+                          if (teachPhrase.trim().length < 2) {
+                            toast.error("Kamida 2 harfli ibora yozing");
+                            return;
+                          }
+                          const next = teachMiniAiIntent(teachPhrase.trim(), teachIntent);
+                          setMiniAiMemory(next);
+                          setTeachPhrase("");
+                          toast.success(`Kichik AI o'rgandi: "${MINI_AI_INTENT_LABELS[teachIntent]}"`);
+                        }}
+                      >
+                        <Bot className="h-3.5 w-3.5" /> O&apos;rgatish
+                      </Button>
+                    </div>
+                    {teachPhrase.trim().length >= 2 && (() => {
+                      const livePred = classifyUzbekWithMiniAi(teachPhrase);
+                      if (!livePred.top3.length) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="text-muted-foreground">Jonli taxmin:</span>
+                          {livePred.top3.map((p) => (
+                            <span
+                              key={p.intent}
+                              className="rounded border bg-background px-1.5 py-0.5 font-mono"
+                            >
+                              {p.label}: <b>{p.confidence}%</b>
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[10px] gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                        onClick={() => {
+                          const res = retrainMiniAiFromShopData({
+                            products,
+                            customers,
+                            expenses,
+                            sales,
+                            payments,
+                            returns,
+                            todayIso: insights.todayIso,
+                          });
+                          setTrainLog(loadAiSelfTrainLog());
+                          setTrainTick((t) => t + 1);
+                          toast.success(res.summary);
+                        }}
+                      >
+                        <RotateCcw className="h-3 w-3" /> Real bazadan qayta o&apos;qitish
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={syncingCloud}
+                        className="h-7 text-[10px] gap-1 border-primary/40 text-primary"
+                        onClick={async () => {
+                          setSyncingCloud(true);
+                          try {
+                            const res = await syncCuratedAiFromInternet();
+                            setTrainLog(loadAiSelfTrainLog());
+                            setTrainTick((t) => t + 1);
+                            if (res.ok) toast.success(res.message);
+                            else toast.info(res.message);
+                          } finally {
+                            setSyncingCloud(false);
+                          }
+                        }}
+                      >
+                        <Globe className="h-3 w-3" /> {syncingCloud ? "Yuklanmoqda..." : "Internetdan yangilash"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[10px] gap-1"
+                        onClick={() => {
+                          const bundle = JSON.stringify({
+                            version: 1,
+                            exportedAt: new Date().toISOString(),
+                            aliases,
+                            learnedExamples: miniAiMemory,
+                          });
+                          void navigator.clipboard.writeText(bundle);
+                          toast.success(`AI xotira nusxalandi (${aliases.length} sinonim, ${miniAiMemory.length} ibora) — sherik telefoniga tashlang!`);
+                        }}
+                      >
+                        <Copy className="h-3 w-3" /> Boshqa telefonga nusxa
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[10px] gap-1"
+                        onClick={() => setShareOpen((v) => !v)}
+                      >
+                        <FileText className="h-3 w-3" /> Xotira yuklash
+                      </Button>
+                    </div>
+                    <div className="rounded-lg border bg-background/70 px-2 py-1.5 text-[10px] text-muted-foreground flex flex-wrap items-center justify-between gap-1 font-mono">
+                      <span>
+                        Asosiy: <b className="text-foreground">{miniAiStats.baseSamples}</b> · Bazadan:{" "}
+                        <b className="text-emerald-600 dark:text-emerald-400">{miniAiStats.autoSamples}</b> · Internet:{" "}
+                        <b className="text-primary">{miniAiStats.cloudSamples}</b> · O&apos;rgatilgan:{" "}
+                        <b className="text-foreground">{miniAiStats.learnedSamples}</b>
+                      </span>
+                      <span className="font-sans truncate max-w-[260px]" title={trainLog.summary}>
+                        {trainLog.cloudVersion ? `v${trainLog.cloudVersion}` : trainLog.lastLocalDateIso || ""}
+                      </span>
+                    </div>
+                    {hardPhrases.length > 0 && (
+                      <div className="rounded-lg border border-amber-500/35 bg-amber-500/5 p-2 space-y-1.5">
+                        <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          AI qiynalgan iboralar ({hardPhrases.length} ta) — 1 bosishda o&apos;rgating:
+                        </div>
+                        <div className="space-y-1 max-h-24 overflow-y-auto">
+                          {hardPhrases.slice(0, 5).map((hp) => (
+                            <div key={hp.text} className="flex items-center justify-between gap-1.5 text-[10px]">
+                              <span className="truncate flex-1 font-mono">&quot;{hp.text}&quot;</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMiniAiMemory(teachMiniAiIntent(hp.text, hp.guessedIntent));
+                                  setHardPhrases(dismissAiHardPhrase(hp.text));
+                                  toast.success(`"${hp.text}" → ${MINI_AI_INTENT_LABELS[hp.guessedIntent]} deb o'rgatildi!`);
+                                }}
+                                className="rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-sans font-medium text-primary shrink-0"
+                              >
+                                {MINI_AI_INTENT_LABELS[hp.guessedIntent]} ✓
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setHardPhrases(dismissAiHardPhrase(hp.text))}
+                                className="text-muted-foreground hover:text-destructive shrink-0"
+                                title="O'chirish"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {shareOpen && (
+                      <div className="space-y-1.5 rounded-lg border bg-background p-2">
+                        <textarea
+                          rows={3}
+                          value={shareJson}
+                          onChange={(e) => setShareJson(e.target.value)}
+                          placeholder="Boshqa telefondan olingan AI JSON kodini shu yerga qo'ying..."
+                          className="w-full rounded border bg-muted/20 px-2 py-1.5 text-[10px] font-mono"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 text-[11px]"
+                          onClick={() => {
+                            const bundle = parseAiBrainShareBundle(shareJson);
+                            if (!bundle) {
+                              toast.error("Yaroqli AI xotira JSON kodi topilmadi");
+                              return;
+                            }
+                            const alRes = mergeAiProductAliases(bundle.aliases, products);
+                            const mlRes = mergeMiniAiLearned(bundle.learnedExamples);
+                            setAliases(alRes.aliases);
+                            setMiniAiMemory(mlRes.items);
+                            setShareJson("");
+                            setShareOpen(false);
+                            toast.success(`Yuklandi: +${alRes.added} sinonim, +${mlRes.added} ibora!`);
+                          }}
+                        >
+                          Birlashtirish va saqlash
+                        </Button>
+                      </div>
+                    )}
+                    {miniAiMemory.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {miniAiMemory.slice(0, 12).map((ex) => (
+                          <span key={ex.text} className="inline-flex items-center gap-1 rounded-full border bg-card px-2 py-0.5 text-[10px]">
+                            <span className="truncate max-w-[140px]">{ex.text}</span>
+                            <b className="text-primary">{MINI_AI_INTENT_LABELS[ex.intent]}</b>
+                            <button
+                              type="button"
+                              onClick={() => setMiniAiMemory(forgetMiniAiIntent(ex.text))}
+                              className="text-muted-foreground hover:text-destructive"
+                              title="O'chirish"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="border-t pt-2 space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Telefondagi katalogdan avtomatik o&apos;qilgan mahsulotlar ({products.filter((p) => !p.deleted_at).length} ta)
+                    </div>
+                    <div className="max-h-28 overflow-y-auto flex flex-wrap gap-1">
+                      {products.filter((p) => !p.deleted_at).slice(0, 40).map((p) => (
+                        <span
+                          key={p.id}
+                          className="rounded border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                          title={`Avtomatik tushuniladi: ${buildAutoProductKeywords(p.name).join(", ")}`}
+                        >
+                          <b className="text-foreground">{p.name}</b>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {parsed && parsed.agentTrace && parsed.agentTrace.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                  {parsed.agentTrace.map((st, idx) => (
+                    <span
+                      key={st.id}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5",
+                        st.status === "ok"
+                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                      )}
+                      title={st.detail}
+                    >
+                      <span className="font-semibold">{st.name}:</span>
+                      <span>{st.detail}</span>
+                      {idx < parsed.agentTrace!.length - 1 && <span className="sr-only">→</span>}
+                    </span>
+                  ))}
                 </div>
               )}
 
               {parsed && parsed.kind === "unknown" && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
-                  {parsed.hint}
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300 space-y-2">
+                  <div>{parsed.hint}</div>
+                  {parsed.aiPrediction && parsed.aiPrediction.confidence >= 25 && (
+                    <div className="text-[11px] flex flex-wrap items-center gap-1.5">
+                      <span>
+                        Kichik AI taxmini: <b>{parsed.aiPrediction.label} ({parsed.aiPrediction.confidence}%)</b>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = teachMiniAiIntent(cmdInput.trim(), parsed.aiPrediction!.intent);
+                          setMiniAiMemory(next);
+                          toast.success(`"${cmdInput.trim()}" → ${parsed.aiPrediction!.label} deb eslab qolindi`);
+                        }}
+                        className="rounded-full border border-amber-600/40 bg-background/70 px-2 py-0.5 text-[10px] font-semibold hover:bg-background"
+                      >
+                        To&apos;g&apos;ri, eslab qol
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -668,7 +1064,60 @@ export function OfflineAiDialog({
                   </div>
                   <div className="space-y-1 rounded-lg border bg-card/70 p-2">
                     {parsed.items.length === 0 ? (
-                      <div className="text-muted-foreground">Mahsulot aniqlanmadi</div>
+                      <div className="space-y-2 py-1">
+                        <div className="text-muted-foreground">
+                          Mahsulot aniq topilmadi
+                          {parsed.detectedQuantities && parsed.detectedQuantities.length > 0 && (
+                            <span className="ml-1 font-mono text-foreground">
+                              (miqdor: {parsed.detectedQuantities.map((q) => `${q.quantity}${q.unit ? ` ${q.unit}` : ""}`).join(" + ")})
+                            </span>
+                          )}
+                        </div>
+                        {parsed.suggestedProducts && parsed.suggestedProducts.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-primary">
+                              Shularni nazarda tutdingizmi? (bosing — AI eslab qoladi):
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {parsed.suggestedProducts.map(({ product }) => (
+                                <button
+                                  key={product.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const qtys =
+                                      parsed.detectedQuantities && parsed.detectedQuantities.length > 0
+                                        ? parsed.detectedQuantities
+                                            .map((q) => `${q.quantity} ${q.unit || "ta"}`)
+                                            .join(" va ")
+                                        : "1 ta";
+                                    const custName = parsed.customer ? `${parsed.customer.name}ga ` : "";
+                                    const payWord =
+                                      parsed.paymentMode === "debt"
+                                        ? " qarzga"
+                                        : parsed.paymentMode === "click"
+                                          ? " click"
+                                          : "";
+                                    // Teach short non-numeric words if user said an unrecognized nickname
+                                    const learnedPhrase = cmdInput
+                                      .toLowerCase()
+                                      .replace(parsed.customer?.name.toLowerCase() ?? "", " ")
+                                      .replace(/\b(\d+(?:[.,]\d+)?|bitta|bir|ikkita|ikki|uchta|uch|tortta|tort|beshta|besh|yarim|ta|dona|pachka|kg|kilo|qarzga|naqd|click|ming)\b/gi, " ")
+                                      .trim();
+                                    if (learnedPhrase.length >= 3 && learnedPhrase.length <= 28) {
+                                      setAliases(saveAiProductAlias(learnedPhrase, product));
+                                    }
+                                    setCmdInput(`${custName}${product.name} ${qtys}${payWord}`);
+                                    toast.success(`"${product.name}" tanlandi va AI lug'atiga eslab qolindi!`);
+                                  }}
+                                  className="rounded-lg border border-primary/40 bg-primary/10 hover:bg-primary/20 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors"
+                                >
+                                  {product.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       parsed.items.map((it) => {
                         const unitLabel = it.unit || getProductUnit(it.product.name, it.product.category, it.product.unit);
@@ -752,10 +1201,18 @@ export function OfflineAiDialog({
                       </div>
                     )}
                     {parsed.items.length > 0 && (
-                      <div className="flex justify-between border-t pt-1 font-mono font-bold text-primary">
-                        <span>JAMI:</span>
-                        <span>{fmtMoney(parsed.totalEstimated)}</span>
-                      </div>
+                      <>
+                        <div className="flex justify-between border-t pt-1 font-mono font-bold text-primary">
+                          <span>JAMI:</span>
+                          <span>{fmtMoney(parsed.totalEstimated)}</span>
+                        </div>
+                        {parsed.paymentMode === "partial" && parsed.paidAmount !== null && (
+                          <div className="flex justify-between text-[11px] font-mono text-muted-foreground">
+                            <span>To&apos;landi: <b className="text-emerald-600 dark:text-emerald-400">{fmtMoney(Math.min(parsed.paidAmount, parsed.totalEstimated))}</b></span>
+                            <span>Qarzga: <b className="text-amber-600 dark:text-amber-400">{fmtMoney(Math.max(0, parsed.totalEstimated - parsed.paidAmount))}</b></span>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                   {parsed.warnings.length > 0 && (
@@ -1514,13 +1971,14 @@ export function OfflineAiDialog({
               )}
               <div className="flex flex-wrap gap-1.5">
                 {[
+                  "AI yaxshimi yoki agentlar?",
                   "Bugungi xulosa va maslahat ber",
+                  "Menda qanaqa mahsulotlar bor?",
+                  "Shu haftada qancha savdo bo'ldi?",
                   "Bugungi kassa va tayyor pul qancha?",
                   "Kecha va bugun taqqoslash",
                   "Bugungi marshrut qayerga?",
                   "Qaysi tovarlar tugayapti?",
-                  "Telegram zakazlar va ertangi yuk qancha?",
-                  "Eng faol yaxshi mijozlar kim?",
                   "Eng katta qarzdorlar kimlar?",
                 ].map((q) => (
                   <button

@@ -1,5 +1,5 @@
-// SavdoPro Service Worker v3.1.1 (Network-First HTML + Safe Immutable Assets) - Dasturchi: MuzaffarZed
-const CACHE_NAME = 'savdopro-v3.1.1';
+// SavdoPro Service Worker v3.1.2 (Network-First HTML + Safe Immutable Assets) - Dasturchi: MuzaffarZed
+const CACHE_NAME = 'savdopro-v3.1.2';
 const STATIC_ASSETS = [
   './manifest.json',
   './savdopro_logo.png',
@@ -36,7 +36,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.pathname.endsWith('.apk') ||
     url.pathname.endsWith('ota-manifest.json') ||
-    url.pathname.endsWith('version.json')
+    url.pathname.endsWith('version.json') ||
+    url.pathname.endsWith('ai-lexicon-update.json')
   ) {
     return;
   }

@@ -20,6 +20,18 @@ import {
   type LocalTelegramOrder,
 } from "./local-db";
 import { normalizePhone, toLatin } from "./search-utils";
+import {
+  applyUzbekLexiconRepair,
+  stemUzbekTradeWord,
+  UNIT_SYNONYM_MAP,
+  UZBEK_EXTENDED_WORD_NUMBERS,
+} from "./uzbek-lexicon";
+import {
+  buildAgentTrace,
+  classifyUzbekWithMiniAi,
+  type AgentTraceStep,
+  type MiniAiPrediction,
+} from "./offline-agent-engine";
 
 export function normalizeFuzzyText(raw: string): string {
   return toLatin(raw || "")
@@ -49,25 +61,112 @@ export function levenshteinDistance(a: string, b: string): number {
   return prev[b.length];
 }
 
+export function stripProductCaseSuffix(word: string): string {
+  return stemUzbekTradeWord(word);
+}
+
+/**
+ * Google Voice / Samsung STT, sheva va turlicha yozilgan o'zbekcha + ruscha mahsulot nomlarini
+ * kengaytirilgan savdo lug'ati orqali yagona kanonik ko'rinishga keltiradi.
+ */
+export function repairUzbekSttText(raw: string): string {
+  return applyUzbekLexiconRepair(raw);
+}
+
 export function extractNumericCodes(text: string): string[] {
-  const matches = normalizeFuzzyText(text).match(/\b\d+(?:k|ml|l|g|kg|gr)?\b/gi);
+  const repaired = repairUzbekSttText(text);
+  const matches = repaired.match(/\b(?:d[1-9]|\d+(?:k|ml|l|g|kg|gr|talik)?)\b/gi);
   return matches ? matches.map((m) => m.toLowerCase()) : [];
 }
 
+/**
+ * Raqamli kodning sof son qiymatini qaytaradi: "1k", "1kg", "1 kilo", "1" -> "1",
+ * "10k" -> "10", "d1" -> "d1". Shunda "1kg paket" bilan "1k paket" 100% mos tushadi!
+ */
+function extractCanonicalProductNums(text: string): string[] {
+  const codes = extractNumericCodes(text);
+  return codes.map((c) => {
+    if (/^d[1-9]$/.test(c)) return c;
+    const m = c.match(/^(\d+)/);
+    return m ? m[1] : c;
+  });
+}
+
 export function scoreProductSimilarity(query: string, prodName: string): number {
-  let base = scoreTextSimilarity(query, prodName);
-  const qCodes = extractNumericCodes(query);
-  const tCodes = extractNumericCodes(prodName);
-  if (qCodes.length > 0 && tCodes.length > 0) {
-    const exactCodeHit = qCodes.some((qc) => tCodes.includes(qc));
-    if (exactCodeHit) {
-      base = Math.min(1, base + 0.14);
+  const qRep = repairUzbekSttText(query);
+  const tRep = repairUzbekSttText(prodName);
+
+  // So'zlardagi o'zbekcha kelishik qo'shimchalarini tozalab token-bag yaratish ("Paket 1 kg" == "1k paket")
+  const normToks = (s: string) =>
+    normalizeFuzzyText(s)
+      .split(" ")
+      .filter((w) => w.length >= 1)
+      .map((w) => {
+        const st = stripProductCaseSuffix(w);
+        const cm = st.match(/^(\d+)(?:k|kg|g|gr|ml|l)?$/);
+        return cm ? cm[1] : st;
+      });
+
+  const qNormClean = normToks(qRep).join(" ");
+  const tNormClean = normToks(tRep).join(" ");
+  let base = Math.max(scoreTextSimilarity(qRep, tRep), scoreTextSimilarity(qNormClean, tNormClean));
+
+  // Token-bag (tartib ahamiyatsiz) ustama bali
+  const qBag = new Set(normToks(qRep).filter((w) => w.length >= 1 && !/^(ta|dona|pachka|kg|kilo|kilogramm|va|bilan|uchun)$/.test(w)));
+  const tBag = normToks(tRep).filter((w) => w.length >= 1);
+  if (qBag.size > 0 && tBag.length > 0) {
+    let hit = 0;
+    for (const qt of qBag) {
+      if (tBag.includes(qt)) {
+        hit += 1;
+      } else if (qt.length >= 3 && tBag.some((tt) => tt.includes(qt) || qt.includes(tt) || (tt.length >= 4 && levenshteinDistance(qt, tt) <= 1))) {
+        hit += 0.85;
+      }
+    }
+    const bagScore = hit / Math.max(qBag.size, tBag.length);
+    const recallScore = hit / Math.max(1, tBag.length);
+    base = Math.max(base, bagScore * 0.98, recallScore * 0.92);
+  }
+
+  // Raqamli kod tekshiruvi: endi "1" === "1k" === "1kg", lekin "1" !== "10" / "3" / "5"
+  const qNums = extractCanonicalProductNums(qRep);
+  const tNums = extractCanonicalProductNums(tRep);
+  if (qNums.length > 0 && tNums.length > 0) {
+    const exactHit = qNums.some((qn) => tNums.includes(qn));
+    if (exactHit) {
+      base = Math.min(1, base + 0.16);
     } else {
-      // Strong collision guard so "1k" never picks "10k paket" or "3k paket"
-      base = Math.max(0, base - 0.45);
+      base = Math.max(0, base - 0.52);
     }
   }
   return base;
+}
+
+/**
+ * Bazadagi istalgan mahsulot nomi uchun AI avtomatik tushunadigan sinonimlar ro'yxatini qaytaradi
+ * (masalan: "1k paket" -> ["1kg paket", "bir kilolik paket", "bir kirali paket", "paket 1 kg"]).
+ */
+export function buildAutoProductKeywords(prodName: string): string[] {
+  const repaired = repairUzbekSttText(prodName);
+  const nums = extractCanonicalProductNums(repaired);
+  const out = new Set<string>([prodName.toLowerCase().trim()]);
+  if (nums.length === 1 && /^\d+$/.test(nums[0])) {
+    const n = nums[0];
+    if (repaired.includes("paket")) {
+      out.add(`${n}k paket`);
+      out.add(`${n} kg paket`);
+      out.add(`paket ${n} kg`);
+      out.add(`${n} kilolik`);
+    } else {
+      out.add(`${n}kg`);
+      out.add(`${n} talik`);
+    }
+  } else if (nums.length === 1 && /^d[1-9]$/.test(nums[0])) {
+    const d = nums[0];
+    out.add(d);
+    out.add(`de ${d.slice(1)}`);
+  }
+  return Array.from(out).slice(0, 4);
 }
 
 const AI_ALIASES_STORAGE_KEY = "savdopro_ai_aliases_v1";
@@ -109,6 +208,47 @@ export function deleteAiProductAlias(alias: string): AiProductAlias[] {
     if (typeof window !== "undefined") localStorage.setItem(AI_ALIASES_STORAGE_KEY, JSON.stringify(cur));
   } catch {}
   return cur;
+}
+
+/**
+ * Boshqa telefondan olingan sinonim lug'atini joriy mahsulotlarga moslab qo'shadi
+ * (productId har xil bo'lsa ham, mahsulot nomi bo'yicha avtomatik bog'laydi!).
+ */
+export function mergeAiProductAliases(
+  incoming: Array<{ alias: string; productId?: string; productName: string }>,
+  localProducts: LocalProduct[]
+): { aliases: AiProductAlias[]; added: number } {
+  const cur = loadAiProductAliases();
+  const existingKeys = new Set(cur.map((a) => normalizeFuzzyText(a.alias)));
+  const activeProds = localProducts.filter((p) => !p.deleted_at);
+  let added = 0;
+
+  for (const item of incoming) {
+    const cleanAlias = normalizeFuzzyText(item.alias || "");
+    if (cleanAlias.length < 2 || existingKeys.has(cleanAlias)) continue;
+    let targetProd =
+      (item.productId && activeProds.find((p) => p.id === item.productId)) ||
+      activeProds.find((p) => normalizeFuzzyText(p.name) === normalizeFuzzyText(item.productName));
+    if (!targetProd && activeProds.length > 0) {
+      let bestScore = 0;
+      for (const p of activeProds) {
+        const sc = scoreProductSimilarity(item.productName, p.name);
+        if (sc > bestScore && sc >= 0.72) {
+          bestScore = sc;
+          targetProd = p;
+        }
+      }
+    }
+    if (!targetProd) continue;
+    existingKeys.add(cleanAlias);
+    cur.unshift({ alias: item.alias.trim(), productId: targetProd.id, productName: targetProd.name });
+    added += 1;
+  }
+  const sliced = cur.slice(0, 60);
+  try {
+    if (typeof window !== "undefined") localStorage.setItem(AI_ALIASES_STORAGE_KEY, JSON.stringify(sliced));
+  } catch {}
+  return { aliases: sliced, added };
 }
 
 export function scoreTextSimilarity(query: string, target: string): number {
@@ -192,8 +332,13 @@ export function findSimilarCustomers(
 
 // ==================== UZBEK NLP TRADE COMMAND PARSER ====================
 
+export type ParsedTradeCommandMeta = {
+  aiPrediction?: MiniAiPrediction;
+  agentTrace?: AgentTraceStep[];
+};
+
 export type ParsedTradeCommand =
-  | {
+  | ({
       kind: "sale";
       rawText: string;
       customer: LocalCustomer | null;
@@ -205,8 +350,10 @@ export type ParsedTradeCommand =
       repeatSourceLabel?: string | null;
       totalEstimated: number;
       warnings: string[];
-    }
-  | {
+      suggestedProducts?: Array<{ product: LocalProduct; score: number }>;
+      detectedQuantities?: Array<{ quantity: number; unit: string | null }>;
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "expense";
       rawText: string;
       scope: "company" | "personal";
@@ -214,8 +361,8 @@ export type ParsedTradeCommand =
       amount: number;
       note: string;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "payment";
       rawText: string;
       customer: LocalCustomer | null;
@@ -224,39 +371,39 @@ export type ParsedTradeCommand =
       method: "cash" | "click";
       note: string;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "promise";
       rawText: string;
       customer: LocalCustomer | null;
       promiseDateIso: string;
       daysLabel: string;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "remind";
       rawText: string;
       customer: LocalCustomer | null;
       channel: "auto" | "telegram" | "sms";
       messageText: string;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "price_update";
       rawText: string;
       product: LocalProduct | null;
       newPrice: number;
       isKgPrice: boolean;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "stock_in";
       rawText: string;
       items: Array<{ product: LocalProduct; quantity: number; unit: string }>;
       note: string;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "return";
       rawText: string;
       customer: LocalCustomer | null;
@@ -264,12 +411,12 @@ export type ParsedTradeCommand =
       refundMethod: "debt_reduce" | "cash_refund";
       totalEstimated: number;
       warnings: string[];
-    }
-  | {
+    } & ParsedTradeCommandMeta)
+  | ({
       kind: "unknown";
       rawText: string;
       hint: string;
-    };
+    } & ParsedTradeCommandMeta);
 
 function stripUzbekCaseSuffix(word: string): string {
   return word.replace(/(lardan|dan|ga|ka|qa|ni|ning|da|ta)$/i, "");
@@ -284,24 +431,14 @@ function parseUzbekNumberToken(numRaw: string, unitWord?: string): number {
   return num;
 }
 
-const UZBEK_WORD_NUMBERS: Record<string, number> = {
-  bitta: 1, bir: 1, bittadan: 1,
-  ikkita: 2, ikki: 2, ikkitadan: 2,
-  uchta: 3, uch: 3, uchtadan: 3,
-  tortta: 4, tort: 4, torttadan: 4,
-  beshta: 5, besh: 5, beshtadan: 5,
-  oltita: 6, olti: 6, oltitadan: 6,
-  yettita: 7, yetti: 7, yettitadan: 7,
-  sakkizta: 8, sakkiz: 8,
-  toqqizta: 9, toqqiz: 9,
-  onta: 10, on: 10,
-  onbesh: 15, onbeshta: 15,
-  yigirma: 20, yigirmata: 20,
-  ottiz: 30, ottizta: 30,
-  qirq: 40, qirqta: 40,
-  ellik: 50, ellikta: 50,
-  yuz: 100, yuzta: 100,
-};
+const UZBEK_WORD_NUMBERS: Record<string, number> = UZBEK_EXTENDED_WORD_NUMBERS;
+const UZBEK_WORD_NUM_REGEX = new RegExp(
+  `\\b(${Object.keys(UZBEK_EXTENDED_WORD_NUMBERS)
+    .filter((k) => k.length >= 3)
+    .sort((a, b) => b.length - a.length)
+    .join("|")})\\b`,
+  "gi"
+);
 
 function preprocessUzbekSpokenNumbers(latinText: string): string {
   let out = latinText
@@ -309,17 +446,14 @@ function preprocessUzbekSpokenNumbers(latinText: string): string {
       const n = 10 + (UZBEK_WORD_NUMBERS[d.toLowerCase()] ?? 0);
       return String(n);
     })
-    .replace(/\b(yigirma|ottiz|qirq|ellik)\s+(bir|ikki|uch|tort|besh|olti|yetti|sakkiz|toqqiz)(?:ta)?\b/gi, (_, tens: string, d: string) => {
+    .replace(/\b(yigirma|ottiz|qirq|ellik|oltmish|yetmish|sakson|toqson)\s+(bir|ikki|uch|tort|besh|olti|yetti|sakkiz|toqqiz)(?:ta)?\b/gi, (_, tens: string, d: string) => {
       const tVal = UZBEK_WORD_NUMBERS[tens.toLowerCase()] ?? 0;
       const dVal = UZBEK_WORD_NUMBERS[d.toLowerCase()] ?? 0;
       return String(tVal + dVal);
     });
 
-  // Word numbers like "ikkita" -> "2", "besh" -> "5"
-  out = out.replace(
-    /\b(bitta|bir|bittadan|ikkita|ikki|ikkitadan|uchta|uch|uchtadan|tortta|tort|torttadan|beshta|besh|beshtadan|oltita|olti|oltitadan|yettita|yetti|yettitadan|sakkizta|sakkiz|toqqizta|toqqiz|onta|on|onbeshta|onbesh|yigirmata|yigirma|ottizta|ottiz|qirqta|qirq|ellikta|ellik|yuzta|yuz)\b/gi,
-    (tok) => String(UZBEK_WORD_NUMBERS[tok.toLowerCase()] ?? tok)
-  );
+  // Extended word numbers (Uzbek literary + dialect + Russian translit)
+  out = out.replace(UZBEK_WORD_NUM_REGEX, (tok) => String(UZBEK_WORD_NUMBERS[tok.toLowerCase()] ?? tok));
 
   // Fractional phrases: "2 yarim" / "2u yarim" -> "2.5", standalone "yarim" -> "0.5", "chorak" -> "0.25"
   out = out
@@ -342,7 +476,7 @@ export function parseUzbekTradeCommand(
 ): ParsedTradeCommand {
   const rawText = (inputText || "").trim();
   const baseLatin = toLatin(rawText).toLowerCase().replace(/[‘’`ʻʼ']/g, "").trim();
-  const latin = preprocessUzbekSpokenNumbers(baseLatin);
+  const latin = repairUzbekSttText(preprocessUzbekSpokenNumbers(baseLatin));
   if (!latin) {
     return {
       kind: "unknown",
@@ -350,6 +484,25 @@ export function parseUzbekTradeCommand(
       hint: "Masalan: \"Abdulajonga 5 ta 1k paket, 2 ta bedana qarzga\" yoki \"Benzin 50 ming rasxod\"",
     };
   }
+  const aiPrediction = classifyUzbekWithMiniAi(rawText);
+  const attachMeta = <T extends ParsedTradeCommand>(cmd: T): T => {
+    const custName = "customer" in cmd ? cmd.customer?.name : null;
+    const itemCount = "items" in cmd ? cmd.items.length : undefined;
+    const warningsCount = "warnings" in cmd ? cmd.warnings.length : 0;
+    return {
+      ...cmd,
+      aiPrediction,
+      agentTrace: buildAgentTrace({
+        rawText,
+        repairedText: latin,
+        prediction: aiPrediction,
+        customerName: custName,
+        itemCount,
+        warningsCount,
+        mode: cmd.kind,
+      }),
+    };
+  };
 
   const hasExpenseVerb = /\b(rasxod|xarajat|harajat|benzin|gaz|metan|propan|remont|tamir|ta'mir|abet|obed|ovqat|tushlik|ozim|o'zim|shaxsiy|ishxona|yolkira)\b/i.test(latin);
   const hasItemUnitOrSaleVerb = /\b(\d+(?:[.,]\d+)?\s*(?:ta|dona|pachka|kg|kilogramm|kilo|blok|qop|litr)|sotuv|qarzga|nasiya)\b/i.test(latin);
@@ -381,7 +534,7 @@ export function parseUzbekTradeCommand(
     else if (/abet|obed|ovqat|tushlik|choy|suv/i.test(latin)) category = "Ovqat / Tushlik";
     else if (/telefon|internet|aloqa/i.test(latin)) category = "Aloqa / Internet";
 
-    return {
+    return attachMeta({
       kind: "expense",
       rawText,
       scope,
@@ -389,7 +542,7 @@ export function parseUzbekTradeCommand(
       amount,
       note: rawText,
       warnings: amount <= 0 ? ["Summa aniqlanmadi (masalan: 50 ming deb yozing)"] : [],
-    };
+    });
   }
 
   const isDebtPayment =
@@ -441,7 +594,7 @@ export function parseUzbekTradeCommand(
     const warnings: string[] = [];
     if (!bestCustomer) warnings.push("Mijoz aniq topilmadi — ro'yxatdan tanlang");
     if (amount <= 0) warnings.push("To'lov summasi topilmadi");
-    return {
+    return attachMeta({
       kind: "payment",
       rawText,
       customer: bestCustomer,
@@ -450,7 +603,7 @@ export function parseUzbekTradeCommand(
       method,
       note: `Ovoz/Matn buyruq: ${rawText}`,
       warnings,
-    };
+    });
   }
 
   // 2a) Qarz va'da sanasi ("Abdulajonga 3 kundan keyin va'da" / "Shukurali ertaga pul beradi")
@@ -489,14 +642,14 @@ export function parseUzbekTradeCommand(
         promiseDateIso = localDateISO(new Date(), 7);
       }
     }
-    return {
+    return attachMeta({
       kind: "promise",
       rawText,
       customer: bestCustomer,
       promiseDateIso,
       daysLabel,
       warnings: !bestCustomer ? ["Mijoz aniqlanmadi — kim uchun va'da berilishini yozing"] : [],
-    };
+    });
   }
 
   // 2b) Mijozga eslatma / SMS / Telegram ("Abdulajonga qarz eslatma yubor" / "Shukuraliga SMS yoz: ...")
@@ -516,14 +669,14 @@ export function parseUzbekTradeCommand(
         ? `Assalomu alaykum, ${matchedCust.name}! Sizdagi joriy qarz qoldig'i ${fmtMoney(custBal)}. Imkoningiz bo'lganda to'lov qilib qo'yishingizni iltimos qilamiz. Rahmat!`
         : `Assalomu alaykum, ${matchedCust.name}! Yangi mahsulotlarimiz bor, buyurtma kerak bo'lsa xabar bering.`
       : "Assalomu alaykum!";
-    return {
+    return attachMeta({
       kind: "remind",
       rawText,
       customer: matchedCust,
       channel,
       messageText: customMsg || defaultMsg,
       warnings: !bestCustomer ? ["Qaysi mijozga xabar yuborish kerakligini yozing"] : [],
-    };
+    });
   }
 
   // 2c) Tovar narxini yangilash ("1k paket narxini 52 ming qil" / "1k paket kg narxini 24 ming qil")
@@ -544,14 +697,14 @@ export function parseUzbekTradeCommand(
         targetProd = p;
       }
     }
-    return {
+    return attachMeta({
       kind: "price_update",
       rawText,
       product: targetProd,
       newPrice,
       isKgPrice,
       warnings: !targetProd ? ["Qaysi mahsulot narxi o'zgarishi topilmadi"] : [],
-    };
+    });
   }
 
   // Sale parser: split into clauses or match "<qty> [ta/dona/pachka] <product name>" pairs
@@ -566,7 +719,7 @@ export function parseUzbekTradeCommand(
   // Extract explicit paid amount only if "berdi / to'ladi / naqd 200 ming" pattern appears
   let paidAmount: number | null = null;
   const paidMatch = workStr.match(
-    /(?:toladi|to'ladi|berdi|naqd|click|karta)\s*(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?/i
+    /(?:toladi|to'ladi|tolov|berdi|naqd|click|karta)\s*(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?/i
   );
   if (paidMatch) {
     const val = parseUzbekNumberToken(paidMatch[1].replace(",", "."), paidMatch[2]);
@@ -598,10 +751,8 @@ export function parseUzbekTradeCommand(
   const normalizeAiUnitToken = (rawUnit: string | undefined, prod: LocalProduct): string => {
     const baseUnit = getProductUnit(prod.name, prod.category, prod.unit);
     const u = (rawUnit || "").toLowerCase();
-    if (/^(kg|kilogramm|kilo)$/.test(u)) return "kg";
-    if (/^pachka$/.test(u)) return "pachka";
-    if (/^(dona|sht)$/.test(u)) return "dona";
-    if (/^blok$/.test(u)) return "blok";
+    const mapped = UNIT_SYNONYM_MAP[u];
+    if (mapped) return mapped;
     return baseUnit;
   };
 
@@ -626,7 +777,7 @@ export function parseUzbekTradeCommand(
 
   const cleanForItems = workStr
     .replace(/[\r\n;•]+/g, " , ")
-    .replace(/\b(qarzga|nasiyaga|qarz|nasiya|naqdga|naqd|clickga|click|karta|toladi|berdi|chegirma|skidka)\b/gi, " , ")
+    .replace(/\b(qarzga|nasiyaga|qarz|nasiya|naqdga|naqd|clickga|click|karta|toladi|tolov|berdi|chegirma|skidka)\b/gi, " , ")
     .replace(/(\d+(?:[.,]\d+)?)\s*(ming|mln|million|som|so'm)\b/gi, " , ")
     .replace(/\s+va\s+(?=\d)/gi, " , ")
     .replace(/(?<![-:×*])\s+(?=\d+(?:[.,]\d+)?\s+(?:ta|dona|pachka|kg|kilogramm|kilo|sht|blok)\s+[a-z0-9]{2,})/gi, " , ");
@@ -654,12 +805,32 @@ export function parseUzbekTradeCommand(
     let bestProdScore = 0;
     for (const p of activeProducts) {
       const sc = scoreProductSimilarity(cleanCand, p.name);
-      if (sc > bestProdScore && sc >= 0.56) {
+      if (sc > bestProdScore && sc >= 0.52) {
         bestProdScore = sc;
         bestProd = p;
       }
     }
     return bestProd;
+  };
+
+  const pushFoundItem = (bestProd: LocalProduct, qty: number, rawUnitStr?: string) => {
+    if (!Number.isFinite(qty) || qty <= 0 || qty > 10000) return;
+    const resolvedUnit = normalizeAiUnitToken(rawUnitStr, bestProd);
+    const lineKey = `${bestProd.id}::${resolvedUnit}`;
+    const existingIdx = usedLineIndex.get(lineKey);
+    if (existingIdx !== undefined) {
+      foundItems[existingIdx].quantity = roundQty(foundItems[existingIdx].quantity + qty);
+    } else {
+      const resolvedPrice = resolveAiUnitPrice(bestProd, resolvedUnit);
+      usedLineIndex.set(lineKey, foundItems.length);
+      foundItems.push({
+        product: bestProd,
+        quantity: qty,
+        unitPrice: resolvedPrice.price,
+        unit: resolvedUnit,
+        isVipPrice: resolvedPrice.isVip,
+      });
+    }
   };
 
   for (const clause of clauses) {
@@ -669,17 +840,17 @@ export function parseUzbekTradeCommand(
 
     // Pattern A: "<qty> [unit] <product>" (e.g. "5 pachka 1k paket", "2.5 kg 1k paket")
     const mQtyFirst = clause.match(
-      /^(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok)?\s+(.+)$/i
+      /^(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok|qop|litr|rulon|karobka)?\s+(.+)$/i
     );
-    // Pattern B: "<product> <dash/colon> <qty> [unit]" or "<product> <qty> [unit]" (e.g. "1k paket - 5 pachka", "bedana: 2")
+    // Pattern B: "<product> <dash/colon> <qty> [unit]" or "<product> <qty> [unit]"
     const mProdDashQty = clause.match(
-      /^(.+?)\s*[-:×*]+\s*(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok)?$/i
+      /^(.+?)\s*[-:×*]+\s*(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok|qop|litr|rulon|karobka)?$/i
     );
     const mProdSpaceQty = clause.match(
-      /^(.{3,}?)\s+(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok)$/i
+      /^(.{3,}?)\s+(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok|qop|litr|rulon|karobka)?$/i
     );
 
-    if (mQtyFirst) {
+    if (mQtyFirst && !/^\d/.test((mQtyFirst[3] || "").trim())) {
       rawQtyStr = mQtyFirst[1];
       rawUnitStr = mQtyFirst[2];
       candidateName = mQtyFirst[3] || "";
@@ -700,21 +871,54 @@ export function parseUzbekTradeCommand(
 
     const bestProd = findBestProduct(candidateName);
     if (bestProd) {
-      const resolvedUnit = normalizeAiUnitToken(rawUnitStr, bestProd);
-      const lineKey = `${bestProd.id}::${resolvedUnit}`;
-      const existingIdx = usedLineIndex.get(lineKey);
-      if (existingIdx !== undefined) {
-        foundItems[existingIdx].quantity = roundQty(foundItems[existingIdx].quantity + qty);
-      } else {
-        const resolvedPrice = resolveAiUnitPrice(bestProd, resolvedUnit);
-        usedLineIndex.set(lineKey, foundItems.length);
-        foundItems.push({
-          product: bestProd,
-          quantity: qty,
-          unitPrice: resolvedPrice.price,
-          unit: resolvedUnit,
-          isVipPrice: resolvedPrice.isVip,
-        });
+      pushFoundItem(bestProd, qty, rawUnitStr);
+    }
+  }
+
+  // Slot-filling fallback: handles spoken phrases like "abdullajonga bir kirali paketdan beshta besh kilo"
+  // -> workStr becomes "1kg paket 5 5 kilo" (1 product + multiple trailing/mixed quantities!)
+  let detectedQuantities: Array<{ quantity: number; unit: string | null }> = [];
+  if (foundItems.length === 0) {
+    const cleanSlot = workStr
+      .replace(/\b(qarzga|nasiyaga|qarz|nasiya|naqdga|naqd|clickga|click|karta|toladi|berdi|chegirma|skidka|va|bilan|uchun|ombor|omborga|kirim|vozvrat|qaytar|qaytardi|brak)\b/gi, " ")
+      .replace(/(\d+(?:[.,]\d+)?)\s*(ming|mln|million|som|so'm)\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    // Protect product-size/code tokens like "1kg", "3kg", "10k", "d1", "120talik", "250", "900"
+    const codeTokens: string[] = [];
+    let strippedForQty = cleanSlot.replace(
+      /\b(d[1-9]|\d+(?:kg|k|talik|gr|ml|l))\b/gi,
+      (tok) => {
+        codeTokens.push(tok);
+        return " ";
+      }
+    );
+
+    const qtyPairs: Array<{ quantity: number; unit: string | null }> = [];
+    strippedForQty = strippedForQty.replace(
+      /(\d+(?:[.,]\d+)?)\s*(ta|dona|pachka|kg|kilogramm|kilo|sht|blok|qop|litr|rulon|karobka)?\b/gi,
+      (_, nStr: string, uStr?: string) => {
+        const qVal = roundQty(Number(nStr.replace(",", ".")));
+        if (Number.isFinite(qVal) && qVal > 0 && qVal < 10000) {
+          qtyPairs.push({ quantity: qVal, unit: uStr ? uStr.toLowerCase() : null });
+        }
+        return " ";
+      }
+    );
+    detectedQuantities = qtyPairs;
+
+    const prodPhrase = `${codeTokens.join(" ")} ${strippedForQty}`.replace(/\s+/g, " ").trim();
+    if (prodPhrase.length >= 2) {
+      const slotProd = findBestProduct(prodPhrase);
+      if (slotProd) {
+        if (qtyPairs.length > 0) {
+          for (const qp of qtyPairs) {
+            pushFoundItem(slotProd, qp.quantity, qp.unit ?? undefined);
+          }
+        } else {
+          pushFoundItem(slotProd, 1);
+        }
       }
     }
   }
@@ -768,11 +972,11 @@ export function parseUzbekTradeCommand(
   }
 
   if (foundItems.length === 0 && !bestCustomer) {
-    return {
+    return attachMeta({
       kind: "unknown",
       rawText,
       hint: "Buyruq tushunilmadi. Namuna: \"Abdulajonga ikkita 1k paket va yarim kg 1k paket qarzga\" yoki \"Abdulajonga oxirgidek\".",
-    };
+    });
   }
 
   const rawSubtotal = foundItems.reduce(
@@ -784,6 +988,17 @@ export function parseUzbekTradeCommand(
   }
   const totalEstimated = Math.max(0, rawSubtotal - Math.min(rawSubtotal, discountAmount));
 
+  // Aqlli qisman to'lov iboralari ("yarmini naqd yarmini qarzga", "0.5 ni naqd")
+  if (
+    paidAmount === null &&
+    totalEstimated > 0 &&
+    /\b(?:yarmini|yarmi|0\.5\s*ni|50\s*%)\b/i.test(baseLatin) &&
+    hasDebtWord &&
+    (hasCashWord || hasClickWord)
+  ) {
+    paidAmount = roundMoney(totalEstimated / 2);
+  }
+
   let paymentMode: "cash" | "click" | "debt" | "partial" = "cash";
   if (paidAmount !== null && paidAmount < totalEstimated) paymentMode = "partial";
   else if (hasDebtWord && !hasCashWord && !hasClickWord) paymentMode = "debt";
@@ -791,7 +1006,7 @@ export function parseUzbekTradeCommand(
 
   // 2d) Omborga kirim ("Omborga 20 pachka 1k paket kirim")
   if (/\b(ombor|omborga|kirim|prixod|prihod|yuk keldi)\b/i.test(latin) && foundItems.length > 0) {
-    return {
+    return attachMeta({
       kind: "stock_in",
       rawText,
       items: foundItems.map((it) => ({
@@ -801,7 +1016,7 @@ export function parseUzbekTradeCommand(
       })),
       note: rawText,
       warnings: [],
-    };
+    });
   }
 
   // 2e) Qaytarish / Vozvrat ("Abdulajondan 2 pachka 1k paket vozvrat")
@@ -809,7 +1024,7 @@ export function parseUzbekTradeCommand(
     const refundMethod: "debt_reduce" | "cash_refund" = hasCashWord ? "cash_refund" : "debt_reduce";
     const warnings: string[] = [];
     if (!bestCustomer) warnings.push("Vozvrat uchun mijoz ko'rsatilmadi");
-    return {
+    return attachMeta({
       kind: "return",
       rawText,
       customer: bestCustomer,
@@ -822,14 +1037,54 @@ export function parseUzbekTradeCommand(
       refundMethod,
       totalEstimated,
       warnings,
-    };
+    });
   }
 
   const warnings: string[] = [];
   if (!bestCustomer) warnings.push("Mijoz ko'rsatilmadi yoki bazadan topilmadi");
-  if (foundItems.length === 0) warnings.push("Mahsulotlar nomi bazadan topilmadi");
+  if (foundItems.length === 0) warnings.push("Mahsulotlar nomi bazadan topilmadi — pastdan yaqin nomni tanlang");
 
-  return {
+  // Nazorat agenti: sotuvni saqlashdan OLDIN qarz limiti, va'da muddati, chegirma va zaxira nazorati!
+  const matchedSaleCust = bestCustomer as LocalCustomer | null;
+  const estPaid = paymentMode === "debt" ? 0 : paidAmount !== null ? Math.min(paidAmount, totalEstimated) : totalEstimated;
+  const estNewDebt = Math.max(0, totalEstimated - estPaid);
+  if (matchedSaleCust && estNewDebt > 0) {
+    const curBal = Number(matchedSaleCust.balance || 0);
+    const limit = Number(matchedSaleCust.credit_limit || 0);
+    if (limit > 0 && curBal + estNewDebt > limit) {
+      warnings.push(
+        `Qarz limiti oshib ketadi! (${fmtMoney(curBal + estNewDebt)} > limit ${fmtMoney(limit)})`
+      );
+    }
+    const todayIso = localDateISO();
+    if (matchedSaleCust.debt_promise_date && matchedSaleCust.debt_promise_date <= todayIso && curBal > 0) {
+      warnings.push(
+        `${matchedSaleCust.name} ning to'lov va'da sanasi (${matchedSaleCust.debt_promise_date}) o'tgan — yana ${fmtMoney(estNewDebt)} qarz qo'shilmoqda!`
+      );
+    }
+  }
+  if (discountAmount > 0 && rawSubtotal > 0 && discountAmount > rawSubtotal * 0.2) {
+    warnings.push(
+      `Katta chegirma: ${Math.round((discountAmount / rawSubtotal) * 100)}% (${fmtMoney(discountAmount)}) — tekshirib oling`
+    );
+  }
+  for (const it of foundItems) {
+    const stk = Number(it.product.stock_qty || 0);
+    const baseUnit = getProductUnit(it.product.name, it.product.category, it.product.unit);
+    if (stk > 0 && it.unit === baseUnit && it.quantity > stk) {
+      warnings.push(`Omborda "${it.product.name}" faqat ${stk} ${baseUnit} bor (so'ralgan: ${it.quantity})`);
+    }
+  }
+
+  const suggestedProducts =
+    foundItems.length === 0
+      ? activeProducts
+          .map((product) => ({ product, score: scoreProductSimilarity(workStr, product.name) }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 4)
+      : undefined;
+
+  return attachMeta({
     kind: "sale",
     rawText,
     customer: bestCustomer,
@@ -841,7 +1096,9 @@ export function parseUzbekTradeCommand(
     repeatSourceLabel,
     totalEstimated,
     warnings,
-  };
+    suggestedProducts,
+    detectedQuantities: detectedQuantities.length > 0 ? detectedQuantities : undefined,
+  });
 }
 
 // ==================== POS ANOMALY GUARD ====================
@@ -1665,14 +1922,125 @@ export function buildCustomerSmartSuggestion(params: {
   };
 }
 
+export interface OfflineAiConversationContext {
+  lastCustomerId?: string | null;
+  lastProductId?: string | null;
+}
+
 export function answerOfflineAiQuestion(
   question: string,
   insights: OfflineBusinessInsights,
   customers: LocalCustomer[],
-  extra?: { products?: LocalProduct[]; sales?: LocalSale[]; payments?: LocalPayment[] }
+  extra?: {
+    products?: LocalProduct[];
+    sales?: LocalSale[];
+    payments?: LocalPayment[];
+    context?: OfflineAiConversationContext;
+    onUpdateContext?: (next: OfflineAiConversationContext) => void;
+  }
 ): string {
   const q = toLatin(question || "").toLowerCase();
+  const qRep = applyUzbekLexiconRepair(q);
   const qNorm = normalizeFuzzyText(q);
+
+  if (qRep.includes("ai_vs_agent") || /\b(agentmi|ai yaxshi|sun'?iy intellekt yaxshi|farqi nima)\b/i.test(q)) {
+    return (
+      `🧠 AI MI YAXSHIMI YOKI AGENTLAR?\n` +
+      `• Kichik oflayn AI (til tushunish, klassifikator): gapning ma'nosini tez aniqlaydi, lekin yolg'iz o'zi baza bilan ishlamaydi.\n` +
+      `• Agentlar: aniq vazifali jamoa — 1) Til agenti (sheva/ovoz tuzatadi), 2) Kichik AI agenti (niyat va ishonch foizini beradi), 3) Katalog agenti (telefoningizdagi tovarlarni topadi), 4) Nazorat agenti (pul/qarz xavfini tekshiradi), 5) Tahlil agenti (hisobot va maslahat beradi).\n` +
+      `✅ SavdoPro uchun eng yaxshi yechim: Agentlar ichida ishlaydigan kichik oflayn AI! Chunki katta generativ AI (1–2 GB) telefonda sekin ishlaydi va pulni adashtirishi mumkin.`
+    );
+  }
+
+  // 0) Ovozli / Matnli Savdo Kalkulyatori ("50 ming dan 12 ta nechpul?", "48000 * 15", "250 ming qo'sh 180 ming")
+  const calcLatin = preprocessUzbekSpokenNumbers(q.replace(/[‘’`ʻʼ']/g, ""));
+  const calcMul = calcLatin.match(/(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?\s*(?:dan|x|\*|kopaytir\w*|marta)\s*(\d+(?:[.,]\d+)?)\s*(?:ta|dona|pachka|kg|kilo)?/i);
+  if (calcMul && /\b(nech\w*|qancha|hisob\w*|jami|\*)\b/i.test(calcLatin)) {
+    const a = parseUzbekNumberToken(calcMul[1].replace(",", "."), calcMul[2]);
+    const b = Number(calcMul[3].replace(",", "."));
+    if (a > 0 && b > 0) {
+      return `🧮 HISOB NATIJASI: ${fmtMoney(a)} × ${b} = ${fmtMoney(roundMoney(a * b))}`;
+    }
+  }
+  const calcAdd = calcLatin.match(/(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?\s*(?:\+|qosh\w*|pilus|plyus)\s*(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?/i);
+  if (calcAdd) {
+    const a = parseUzbekNumberToken(calcAdd[1].replace(",", "."), calcAdd[2]);
+    const b = parseUzbekNumberToken(calcAdd[3].replace(",", "."), calcAdd[4]);
+    return `🧮 HISOB NATIJASI: ${fmtMoney(a)} + ${fmtMoney(b)} = ${fmtMoney(roundMoney(a + b))}`;
+  }
+  const calcSub = calcLatin.match(/(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?\s*(?:-|ayir\w*|minus)\s*(\d+(?:[.,]\d+)?)\s*(ming|mln|million|k)?/i);
+  if (calcSub && (/\b(ayir\w*|minus)\b/i.test(calcLatin) || calcLatin.includes("-"))) {
+    const a = parseUzbekNumberToken(calcSub[1].replace(",", "."), calcSub[2]);
+    const b = parseUzbekNumberToken(calcSub[3].replace(",", "."), calcSub[4]);
+    return `🧮 HISOB NATIJASI: ${fmtMoney(a)} − ${fmtMoney(b)} = ${fmtMoney(roundMoney(a - b))}`;
+  }
+
+  // 0b) Telefondagi katalog / mahsulotlar ro'yxati va narxlari
+  if (/\b(katalog|mahsulotlar|tovarlar|nimalar bor|qanaqa tovar|qanaqa mahsulot|narxnom|narxlar|prays|price)\b/i.test(qRep) || /\b(qanaqa mahsulot|mahsulotlar|katalog|royxat|ro'yxat|narxlar|narxlari|nima bor)\b/i.test(q)) {
+    if (!extra?.products?.length) {
+      return "Hozircha telefonda mahsulotlar katalogi yuklanmagan.";
+    }
+    const activeP = extra.products.filter((p) => !p.deleted_at);
+    const lines = activeP.slice(0, 12).map((p, idx) => {
+      const u = getProductUnit(p.name, p.category, p.unit);
+      const kgNote = p.kg_sell_price && p.kg_sell_price > 0 ? ` / ${fmtMoney(p.kg_sell_price)} kg` : "";
+      return `${idx + 1}. ${p.name}: ${fmtMoney(p.sell_price)} (${u})${kgNote}`;
+    });
+    return `📋 TELEFONDAGI MAHSULOTLAR (${activeP.length} ta):\n${lines.join("\n")}${activeP.length > 12 ? `\n...va yana ${activeP.length - 12} ta mahsulot.` : ""}`;
+  }
+
+  // 0c) Haftalik va oylik savdo tahlili
+  if (extra?.sales?.length && /\b(shu hafta|haftalik|hafta|shu oy|oylik|oyda)\b/i.test(q)) {
+    const isMonth = /\b(oy|oylik|oyda)\b/i.test(q);
+    const daysBack = isMonth ? 30 : 7;
+    const cutoff = Date.now() - daysBack * 86_400_000;
+    const periodSales = extra.sales.filter(
+      (s) => s.status === "completed" && !s.deleted_at && new Date(s.created_at).getTime() >= cutoff
+    );
+    const sum = periodSales.reduce((acc, s) => acc + Number(s.total_sale || 0), 0);
+    const debt = periodSales.reduce((acc, s) => acc + Number(s.remaining_debt || 0), 0);
+    const paid = periodSales.reduce((acc, s) => acc + Number(s.amount_paid || 0), 0);
+    return (
+      `📅 OXIRGI ${daysBack} KUNLIK SAVDO TAHLILI:\n` +
+      `• Cheklar soni: ${periodSales.length} ta\n` +
+      `• Jami savdo: ${fmtMoney(sum)}\n` +
+      `• To'langan: ${fmtMoney(paid)} | Qarzga yozilgan: ${fmtMoney(debt)}`
+    );
+  }
+
+  // 0d) Sotilmayotgan tovarlar (Dead stock)
+  if (extra?.products?.length && extra?.sales?.length && /\b(sotilmay|turib qolgan|otmay|o'tmay|dead)\b/i.test(q)) {
+    const soldSet = new Set<string>();
+    const cutoff30 = Date.now() - 30 * 86_400_000;
+    for (const s of extra.sales) {
+      if (s.status !== "completed" || s.deleted_at) continue;
+      if (new Date(s.created_at).getTime() < cutoff30) continue;
+      for (const it of s.items ?? []) soldSet.add(it.product_id);
+    }
+    const dead = extra.products.filter((p) => !p.deleted_at && !soldSet.has(p.id));
+    if (dead.length === 0) {
+      return "Oxirgi 30 kunda ombordagi barcha tovarlar sotilgan — turib qolgan mahsulot yo'q.";
+    }
+    return `🧊 OXIRGI 30 KUNDA SOTILMAGAN TOVARLAR (${dead.length} ta):\n${dead.slice(0, 8).map((p, i) => `${i + 1}. ${p.name}`).join("\n")}`;
+  }
+
+  // 0e) Xodimlar kesimida reyting
+  if (extra?.sales?.length && /\b(kim kop|kim ko'p|xodim|ishchi|sotuvchi|reyting)\b/i.test(q)) {
+    const todaySales = extra.sales.filter(
+      (s) => s.status === "completed" && !s.deleted_at && localDateISO(s.created_at) === insights.todayIso
+    );
+    const byW = new Map<string, { name: string; cnt: number; sum: number }>();
+    for (const s of todaySales) {
+      const k = (s as { worker_name?: string | null }).worker_name || s.cashier_name || "Xodim";
+      const cur = byW.get(k) ?? { name: k, cnt: 0, sum: 0 };
+      cur.cnt += 1;
+      cur.sum += Number(s.total_sale || 0);
+      byW.set(k, cur);
+    }
+    const list = Array.from(byW.values()).sort((a, b) => b.sum - a.sum);
+    if (list.length === 0) return "Bugun hali birorta xodimda savdo qayd etilmagan.";
+    return `🏅 BUGUNGI XODIMLAR REYTINGI:\n${list.map((w, i) => `${i + 1}. ${w.name}: ${fmtMoney(w.sum)} (${w.cnt} ta chek)`).join("\n")}`;
+  }
 
   if (/\b(kecha|taqqos|o'sish|osish|dinamik)\b/i.test(q)) {
     const pctText =
@@ -1724,7 +2092,7 @@ export function answerOfflineAiQuestion(
     return `⏳ TUGAYOTGAN / KAM QOLGAN TOVARLAR:\n${lines.join("\n")}`;
   }
 
-  // Entity-aware customer lookup ("Abdulajon qancha qarzdor?", "Shukurali oxirgi xarid")
+  // Entity-aware customer lookup (+ multi-turn pronoun follow-up: "u qancha qarzdor?", "oxirgi to'lovi qachon?", "unga")
   let matchedCust: LocalCustomer | null = null;
   let bestCustScore = 0;
   for (const c of customers) {
@@ -1744,7 +2112,16 @@ export function answerOfflineAiQuestion(
       }
     }
   }
+  const hasCustomerPronoun = /\b(unga|uning|uni|o'sha|osha|oxirgi tolov|oxirgi to'lov|oxirgi xarid|qarzini|tel|telefon|raqami|manzil)\b/i.test(q);
+  if (!matchedCust && hasCustomerPronoun && extra?.context?.lastCustomerId) {
+    const prev = customers.find((c) => !c.deleted_at && c.id === extra.context!.lastCustomerId) ?? null;
+    if (prev) {
+      matchedCust = prev;
+      bestCustScore = 10;
+    }
+  }
   if (matchedCust && bestCustScore >= 4) {
+    extra?.onUpdateContext?.({ ...extra.context, lastCustomerId: matchedCust.id });
     const cSales = (extra?.sales ?? [])
       .filter((s) => s.customer_id === matchedCust!.id && s.status === "completed" && !s.deleted_at)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -1757,10 +2134,12 @@ export function answerOfflineAiQuestion(
     const lastPayLine = cPays[0]
       ? `• Oxirgi to'lov (${cPays[0].created_at.slice(0, 10)}): ${fmtMoney(cPays[0].amount)} (${cPays[0].method})`
       : "";
+    const phoneLine = matchedCust.phone ? `• Telefon: ${matchedCust.phone}` : "";
     return [
       `🏪 MIJOZ PROFILI — ${matchedCust.name}:`,
       `• Joriy qarz: ${fmtMoney(matchedCust.balance)}${matchedCust.debt_promise_date ? ` (va'da: ${matchedCust.debt_promise_date})` : ""}`,
       matchedCust.credit_limit > 0 ? `• Qarz limiti: ${fmtMoney(matchedCust.credit_limit)}` : "",
+      phoneLine,
       lastSaleLine,
       lastPayLine,
     ]
@@ -1768,7 +2147,7 @@ export function answerOfflineAiQuestion(
       .join("\n");
   }
 
-  // Entity-aware product lookup ("1k paket qancha qoldi?")
+  // Entity-aware product lookup (+ multi-turn follow-up: "buni narxi?", "qancha qoldi?")
   if (extra?.products?.length) {
     let matchedProd: LocalProduct | null = null;
     let bestProdLen = 0;
@@ -1780,7 +2159,12 @@ export function answerOfflineAiQuestion(
         matchedProd = p;
       }
     }
+    const hasProdPronoun = /\b(buni|buning|o'sha tovar|narxi qancha|qancha qoldi)\b/i.test(q);
+    if (!matchedProd && hasProdPronoun && extra?.context?.lastProductId) {
+      matchedProd = extra.products.find((p) => !p.deleted_at && p.id === extra.context!.lastProductId) ?? null;
+    }
     if (matchedProd) {
+      extra?.onUpdateContext?.({ ...extra.context, lastProductId: matchedProd.id });
       const fItem = insights.tomorrowForecast.find((f) => f.productId === matchedProd!.id);
       const u = matchedProd.unit || "dona";
       return [
@@ -1926,7 +2310,7 @@ export function answerOfflineAiQuestion(
     );
   }
 
-  if (/\b(xulosa|maslahat|tahlil|ahvol|biznes|vaziyat|kunlik hisobot)\b/i.test(q)) {
+  if (/\b(xulosa|maslahat|tahlil|ahvol|biznes|vaziyat|kunlik hisobot)\b/i.test(q) || qRep.includes("xulosa")) {
     const pctNote =
       insights.salesGrowthPct === null
         ? ""
@@ -1950,24 +2334,36 @@ export function answerOfflineAiQuestion(
     ].join("\n");
   }
 
-  if (/\b(rahmat|raxmat|baraka|zo'r|zor|gap yo'q)\b/i.test(q)) {
+  if (/\b(rahmat|raxmat|baraka|zo'r|zor|gap yo'q)\b/i.test(q) || qRep.includes("rahmat")) {
     return "Arzimaydi! Savdolaringiz barakali va daromadli bo'lsin. Yana biror hisobot, marshrut yoki buyruq kerak bo'lsa bemalol so'rang.";
   }
 
-  if (/\b(salom|assalom|qalay|qalesiz|yordam|nima qila olasan|imkoniyat|funksiya)\b/i.test(q)) {
+  if (/\b(salom|assalom|qalay|qalesiz|yordam|nima qila olasan|imkoniyat|funksiya)\b/i.test(q) || qRep.includes("salom") || qRep.includes("yordam")) {
     return (
-      `Assalomu alaykum! Men SavdoPro Oflayn Sun'iy Intellekt yordamchiman. Sof o'zbek tilida sizga quyidagilarda yordam beraman:\n` +
-      `• Buyruqlar: "Abdulajonga 5 pachka 1k paket qarzga", "Omborga 20 ta 1k paket kirim", "Abdulajonga 3 kundan keyin va'da", "1k paket narxini 52 ming qil", "Abdulajondan 2 ta 1k paket vozvrat", "Benzin 50 ming rasxod".\n` +
-      `• Tahlil va ovozli javob: "Bugungi xulosa va maslahat", "Kecha va bugun taqqoslash", "Abdulajon qancha qarzdor?", "Bugungi marshrut qayerga?".`
+      `Assalomu alaykum! Men SavdoPro Kichik Oflayn AI va 5-Agentli yordamchiman. Sof o'zbek tilida sizga quyidagilarda yordam beraman:\n` +
+      `• Buyruqlar: "Abdulajonga 5 pachka 1k paket qarzga", "Omborga 20 ta 1k paket kirim", "Abdulajonga 3 kundan keyin va'da", "1k paket narxini 52 ming qil", "Abdulajondan 2 ta 1k paket vozvrat", "Zapravka 50 ming rasxod".\n` +
+      `• Tahlil va ovozli javob: "Bugungi xulosa va maslahat", "Kecha va bugun taqqoslash", "Abdulajon qancha qarzdor?", "Bugungi marshrut qayerga?", "50 ming dan 12 ta nechpul?".`
+    );
+  }
+
+  if (qRep.includes("suhbat")) {
+    return "Men asosan SavdoPro savdo, ombor, qarz, rasxod va tahlil bo'yicha oflayn ishlayman (internet ham kerak emas). Ob-havo yoki hazildan ko'ra sizga bugungi kassa, qarzdorlar va yuk rejasini aniq hisoblab bera olaman!";
+  }
+
+  const miniPred = classifyUzbekWithMiniAi(question);
+  if (miniPred.confidence >= 45 && miniPred.intent !== "qa" && miniPred.intent !== "chat") {
+    return (
+      `🤖 Kichik AI bu gapni "${miniPred.label}" (${miniPred.confidence}%) buyrug'iga o'xshatdi.\n` +
+      `Uni bajarish uchun tepadan "Buyruq" bo'limiga o'ting va shu matnni kiriting: "${question.trim()}"`
     );
   }
 
   return (
     `🤖 Oflayn Savdo AI yordamchiman (${insights.todayIso}). Menga sof o'zbek tilida shunday savol yoki buyruq bering:\n` +
-    `• "Bugungi xulosa va maslahat ber"\n` +
+    `• "Bugungi xulosa va maslahat ber" yoki "AI yaxshimi yoki agentlar?"\n` +
     `• "Abdulajon qancha qarzdor?" yoki "1k paket qancha qoldi?"\n` +
-    `• "Omborga 20 pachka 1k paket kirim" yoki "1k paket narxini 52 ming qil"\n` +
-    `• "Abdulajonga 3 kundan keyin va'da" yoki "Abdulajonga qarz eslatma yubor"`
+    `• "50 ming dan 12 ta nechpul?" yoki "Menda qanaqa mahsulotlar bor?"\n` +
+    `• "Zapravka 70 ming rasxod" yoki "Abdulajonga qarz eslatma yubor"`
   );
 }
 

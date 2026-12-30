@@ -1,10 +1,10 @@
 {
-  "versionCode": 55,
-  "versionName": "3.1.1",
+  "versionCode": 56,
+  "versionName": "3.1.2",
   "apkUrl": "https://muzaffarzed.github.io/savdopro/SavdoPro.apk",
   "apkFallbackUrl": "https://github.com/MuzaffarZed/savdopro/releases/latest/download/SavdoPro.apk",
   "otaManifestUrl": "https://muzaffarzed.github.io/savdopro/ota/ota-manifest.json",
-  "releaseNotes": "SavdoPro v3.1.1 (APK #55):\n- Oflayn AI 7.0: sof o'zbekcha ovozli suhbat/talaffuz, 5 ta amaliy buyruq (va'da, kirim, vozvrat, narx, xabar), GPS kunlik marshrut, smena farqi tahlili va lug'at o'rgatish\n- Aralash pachka + kg birliklar (POS, chek, Kunlik jadval, Katakli PDF) va Mijozga Xos VIP/Kg narxlar\n- Telegram Bot 2.0: rejalashtirilgan kun/vaqt buyurtmalari, 'oxirgidek' fon buyurtmasi, 1-bosishda Akt PDF + Nazorat Radari\n- Chuqur tizim va APK auditi: Android 15 fon xizmati, Dual-SIM SMS himoyasi, qarz/ombor aniqligi va tezkor kesh",
+  "releaseNotes": "SavdoPro v3.1.2 (APK #56):\n- Oflayn AI 8.0–11.0: 779+ so'zli o'zbek/sheva/STT lug'ati ('bir kirali paketdan beshta besh kilo' tuzatildi)\n- Kichik Oflayn AI (Naive Bayes) + 5-Agent arxitekturasi (Til, Kichik AI, Katalog, Nazorat, Tahlil)\n- Real telefon bazasidan kunlik avtomatik qayta o'qitish, AI qiynalgan iboralar navbati va tasdiqlangan internet lug'at yangilanishi\n- Sheriklar o'rtasida AI xotirasini JSON orqali ulashish, ko'p-bosqichli suhbat xotirasi va QISMAN to'lov split ko'rinishi",
   "minRequiredVersion": 1,
   "forceUpdate": false
 }

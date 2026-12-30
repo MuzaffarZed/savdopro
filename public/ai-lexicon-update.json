@@ -1,0 +1,31 @@
+{
+  "version": "2026.12.30.1",
+  "releaseNotes": "SavdoPro tasdiqlangan o'zbekcha savdo va sheva korpusi (qadoq, rasxod, qarz, ombor, tahlil).",
+  "examples": [
+    { "text": "bitta blok vlajni qarzga yozib qoy", "intent": "sale" },
+    { "text": "yarim kilo bir kiralik paket ber", "intent": "sale" },
+    { "text": "uchta katta salat naqdga oldi", "intent": "sale" },
+    { "text": "beshta lotok tuxum nasiya", "intent": "sale" },
+    { "text": "zapravkaga 100 ming ketdi ishxona", "intent": "expense_company" },
+    { "text": "mashina moyini almashtirdik 250 ming", "intent": "expense_company" },
+    { "text": "balon yamattirdim 35 ming", "intent": "expense_company" },
+    { "text": "tushlikka somsa choy 22 ming ozim uchun", "intent": "expense_personal" },
+    { "text": "kechki ovqatga 40 ming shaxsiy", "intent": "expense_personal" },
+    { "text": "karta orqali 300 ming qarzini yopdi", "intent": "payment" },
+    { "text": "eski qarzdan 500 ming naqd tashladi", "intent": "payment" },
+    { "text": "hafta oxirida pul beraman dedi", "intent": "promise" },
+    { "text": "ertaga tushdan keyin tolaydi", "intent": "promise" },
+    { "text": "mijozga qarzini telegramdan eslatib qoy", "intent": "remind" },
+    { "text": "eski mijozga sms jonat", "intent": "remind" },
+    { "text": "skladga 40 pachka paket tushdi", "intent": "stock_in" },
+    { "text": "yangi partiya 60 blok keldi prixod", "intent": "stock_in" },
+    { "text": "sotuv narxini 55 ming qilib qoy", "intent": "price_update" },
+    { "text": "kilolik narxini 23 mingga kotar", "intent": "price_update" },
+    { "text": "yirtiq 2 ta paketni qaytarib berdi", "intent": "return" },
+    { "text": "brak chiqdi 4 dona vozvrat", "intent": "return" },
+    { "text": "shu oyda eng kop foyda bergan tovar qaysi", "intent": "qa" },
+    { "text": "bugun necha pul naqd topshiraman", "intent": "qa" },
+    { "text": "kimlar qarzini kechiktiryapti", "intent": "qa" },
+    { "text": "qaysi tovarlar omborda turib qolgan", "intent": "qa" }
+  ]
+}
