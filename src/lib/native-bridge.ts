@@ -4,6 +4,8 @@
  * Dasturchi: MuzaffarZed
  */
 
+import { toUzbekSpokenText } from "./uzbek-speech";
+
 export interface SavdoProNativeBridgeAPI {
   checkForUpdates?: () => void;
   getUpdateStateJson?: () => string;
@@ -11,6 +13,7 @@ export interface SavdoProNativeBridgeAPI {
   getVersionName?: () => string;
   getVersionCode?: () => number;
   isNative?: () => boolean;
+  saveAutoBackupJson?: (fileName: string, jsonText: string) => boolean;
   saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
   printHtml?: (html: string, jobName: string) => boolean;
   hasSmsPermission?: () => boolean;
@@ -38,6 +41,11 @@ export interface SavdoProNativeBridgeAPI {
   getSavedThermalPrinterJson?: () => string;
   saveThermalPrinter?: (name: string, address: string, widthCols: number) => boolean;
   printThermalReceipt?: (plainAsciiText: string, overrideAddress?: string | null) => string;
+  startSpeechRecognition?: (lang?: string) => boolean;
+  speakUzbek?: (text: string) => boolean;
+  stopSpeaking?: () => boolean;
+  getTtsDiagnosticsJson?: () => string;
+  openTtsSettings?: () => boolean;
 }
 
 export function getNativeBridge(): SavdoProNativeBridgeAPI | null {
@@ -374,6 +382,193 @@ export function notifyNewTelegramOrderNative(
       new Notification(`Yangi zakaz: ${customerName}`, {
         body: `Summa: ${totalAmountText}\n${itemsSummary}`,
       });
+    }
+  } catch {}
+}
+
+export function saveNativeAutoBackup(fileName: string, jsonText: string): boolean {
+  const bridge = getNativeBridge();
+  if (bridge?.saveAutoBackupJson) {
+    try {
+      return Boolean(bridge.saveAutoBackupJson(fileName, jsonText));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Android APK da tizim mikrofon ko'prigi (`RecognizerIntent`),
+ * desktop brauzerda esa Web Speech API orqali o'zbekcha ovozli kiritishni boshlaydi.
+ */
+export function startUnifiedVoiceInput(lang = "uz-UZ"): Promise<string> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("Ovozli kiritish faqat brauzer/ilovada ishlaydi"));
+  }
+  const bridge = getNativeBridge();
+  if (bridge?.startSpeechRecognition) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener("savdopro:voice-result", onOk);
+        window.removeEventListener("savdopro:voice-error", onErr);
+        window.clearTimeout(timer);
+      };
+      const onOk = (ev: Event) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const detail = (ev as CustomEvent<{ text?: string }>).detail;
+        const txt = String(detail?.text || "").trim();
+        if (txt) resolve(txt);
+        else reject(new Error("Ovoz eshitilmadi"));
+      };
+      const onErr = (ev: Event) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const detail = (ev as CustomEvent<{ error?: string }>).detail;
+        reject(new Error(detail?.error || "Ovozli kiritish to'xtatildi"));
+      };
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Ovoz kutish vaqti tugadi"));
+      }, 25000);
+      window.addEventListener("savdopro:voice-result", onOk);
+      window.addEventListener("savdopro:voice-error", onErr);
+      try {
+        const started = bridge.startSpeechRecognition!(lang);
+        if (!started) {
+          settled = true;
+          cleanup();
+          reject(new Error("Mikrofon ishga tushmadi"));
+        }
+      } catch (e) {
+        settled = true;
+        cleanup();
+        reject(e instanceof Error ? e : new Error("Mikrofon xatosi"));
+      }
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const w = window as unknown as {
+      SpeechRecognition?: new () => any;
+      webkitSpeechRecognition?: new () => any;
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      reject(new Error("Bu qurilma/brauzerda ovozli kiritish mavjud emas — matn yozing"));
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = lang;
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      let done = false;
+      rec.onresult = (ev: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => {
+        if (done) return;
+        done = true;
+        const spoken = String(ev.results?.[0]?.[0]?.transcript || "").trim();
+        if (spoken) resolve(spoken);
+        else reject(new Error("Ovoz eshitilmadi"));
+      };
+      rec.onerror = () => {
+        if (done) return;
+        done = true;
+        reject(new Error("Ovoz eshitilmadi yoki mikrofon ruxsati berilmagan"));
+      };
+      rec.onend = () => {
+        if (done) return;
+        done = true;
+        reject(new Error("Ovoz aniqlanmadi"));
+      };
+      rec.start();
+    } catch {
+      reject(new Error("Mikrofon ishga tushmadi"));
+    }
+  });
+}
+
+/**
+ * Android APK da tizim TextToSpeech orqali, brauzerda Web Speech API orqali matnni ovoz chiqarib o'qiydi.
+ */
+export function speakTextAloud(text: string): boolean {
+  const spoken = toUzbekSpokenText(text);
+  if (!spoken) return false;
+
+  const bridge = getNativeBridge();
+  if (bridge?.speakUzbek) {
+    try {
+      return Boolean(bridge.speakUzbek(spoken));
+    } catch {}
+  }
+
+  try {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(spoken);
+      utter.lang = "uz-UZ";
+      utter.rate = 0.96;
+      window.speechSynthesis.speak(utter);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export interface NativeTtsDiagnostics {
+  isNative: boolean;
+  hasUzbekVoice: boolean;
+  ttsLangUsed: string;
+  ttsReady: boolean;
+}
+
+export function getNativeTtsDiagnostics(): NativeTtsDiagnostics {
+  const bridge = getNativeBridge();
+  if (bridge?.getTtsDiagnosticsJson) {
+    try {
+      const parsed = JSON.parse(bridge.getTtsDiagnosticsJson()) as Partial<NativeTtsDiagnostics>;
+      return {
+        isNative: true,
+        hasUzbekVoice: Boolean(parsed.hasUzbekVoice),
+        ttsLangUsed: String(parsed.ttsLangUsed || "tr-TR"),
+        ttsReady: Boolean(parsed.ttsReady),
+      };
+    } catch {}
+  }
+  return {
+    isNative: false,
+    hasUzbekVoice: true,
+    ttsLangUsed: "web-speech",
+    ttsReady: typeof window !== "undefined" && "speechSynthesis" in window,
+  };
+}
+
+export function openNativeTtsSettings(): boolean {
+  const bridge = getNativeBridge();
+  if (bridge?.openTtsSettings) {
+    try {
+      return Boolean(bridge.openTtsSettings());
+    } catch {}
+  }
+  return false;
+}
+
+export function stopTextSpeech(): void {
+  const bridge = getNativeBridge();
+  if (bridge?.stopSpeaking) {
+    try {
+      bridge.stopSpeaking();
+    } catch {}
+  }
+  try {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
     }
   } catch {}
 }

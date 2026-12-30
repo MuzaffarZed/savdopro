@@ -67,7 +67,7 @@ const STORE_TO_QUERY_PREFIXES: Record<string, string[]> = {
   customers: ["customers", "customer", "customer-sales", "customer-payments", "customers-last-sale-bundle", "customer-last-sale", "customers-telegram-list", "local-db-stats"],
   customer_product_prices: ["customer-last-prices"],
   sales: ["sales", "sale", "dash-sales-today", "daily-report-sales", "customers-last-sale-bundle", "customer-last-sale", "customers", "customer", "customer-sales", "active-shift", "open-shifts", "shifts", "boss-overview", "users-network-workers", "local-db-stats"],
-  payments: ["payments-history", "dash-payments-today", "daily-report-payments", "customers", "customer", "customer-payments", "active-shift", "open-shifts", "shifts", "boss-overview", "local-db-stats"],
+  payments: ["payments-history", "dash-payments-today", "daily-report-payments", "customers", "customer", "customer-payments", "customer-payments-all", "active-shift", "open-shifts", "shifts", "boss-overview", "local-db-stats"],
   shifts: ["active-shift", "open-shifts", "shifts"],
   purchases: ["purchases", "pos-catalog", "inventory-catalog", "batches", "local-db-stats"],
   transfers: ["transfers-raw", "transfer-audit", "transfer-stock", "inventory-catalog", "batches"],
@@ -77,8 +77,8 @@ const STORE_TO_QUERY_PREFIXES: Record<string, string[]> = {
   audit_logs: ["audit-logs", "transfer-audit"],
   telegram_orders: ["telegram-orders", "pos-catalog"],
   cash_handovers: ["cash-handovers", "boss-overview"],
-  expenses: ["expenses", "daily-report-expenses", "boss-overview", "local-db-stats"],
-  returns: ["returns", "daily-report-returns", "customers", "customer", "pos-catalog", "products", "boss-overview", "local-db-stats"],
+  expenses: ["expenses", "daily-report-expenses", "boss-overview", "active-shift", "open-shifts", "shifts", "local-db-stats"],
+  returns: ["returns", "daily-report-returns", "customers", "customer", "pos-catalog", "products", "boss-overview", "active-shift", "open-shifts", "shifts", "local-db-stats"],
   meta: ["sync-config", "local-pricelist", "local-db-stats"],
 };
 

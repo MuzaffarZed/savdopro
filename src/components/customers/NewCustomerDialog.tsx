@@ -1,7 +1,9 @@
-import { lazy, Suspense, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { createLocalCustomer, type LocalCustomer } from "@/lib/local-db";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createLocalCustomer, listLocalCustomers, type LocalCustomer } from "@/lib/local-db";
 import { useFeatureFlags } from "@/lib/feature-settings";
+import { fmtMoney } from "@/lib/format";
+import { findSimilarCustomers } from "@/lib/offline-ai";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MoneyInput } from "@/components/ui/money-input";
@@ -14,7 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Camera, Upload } from "lucide-react";
+import { AlertTriangle, Camera, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 const LocationPicker = lazy(() =>
@@ -85,13 +87,20 @@ export function NewCustomerDialog({
   open,
   onOpenChange,
   onCreated,
+  onSelectExisting,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   onCreated?: (customer: LocalCustomer) => void | Promise<void>;
+  onSelectExisting?: (customer: LocalCustomer) => void | Promise<void>;
 }) {
   const features = useFeatureFlags();
   const qc = useQueryClient();
+  const { data: existingCustomers = [] } = useQuery({
+    queryKey: ["customers"],
+    queryFn: listLocalCustomers,
+    enabled: open,
+  });
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
@@ -106,6 +115,11 @@ export function NewCustomerDialog({
 
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
+
+  const similarMatches = useMemo(
+    () => findSimilarCustomers(name, phone, existingCustomers),
+    [name, phone, existingCustomers]
+  );
 
   const handleUpload = async (file: File) => {
     setUploading(true);
@@ -200,6 +214,45 @@ export function NewCustomerDialog({
                   Telegram bot va elektron cheklar aynan shu raqam orqali mijoz lichkasiga avtomatik yuboriladi.
                 </p>
               </div>
+              {similarMatches.length > 0 && (
+                <div className="rounded-lg border border-amber-500/45 bg-amber-500/10 p-2.5 space-y-1.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    O&apos;xshash mijoz topildi (dublikat bo&apos;lmasin!):
+                  </div>
+                  <div className="space-y-1">
+                    {similarMatches.map((m) => (
+                      <div
+                        key={m.customer.id}
+                        className="flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-background/70 px-2 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate text-foreground">
+                            {m.customer.name}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground font-mono truncate">
+                            {m.customer.phone || "Tel yo'q"} · Qarz: {fmtMoney(m.customer.balance)}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-[11px] shrink-0"
+                          onClick={async () => {
+                            const handler = onSelectExisting ?? onCreated;
+                            if (handler) await handler(m.customer);
+                            resetForm();
+                            onOpenChange(false);
+                          }}
+                        >
+                          Shuni tanlash
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label>Manzil</Label>
                 <Input

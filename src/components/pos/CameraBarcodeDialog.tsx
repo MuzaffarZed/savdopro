@@ -18,6 +18,10 @@ export function CameraBarcodeDialog({
   onDetected: (code: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const onDetectedRef = useRef(onDetected);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onDetectedRef.current = onDetected;
+  onOpenChangeRef.current = onOpenChange;
   const [error, setError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
   const supported = typeof window !== "undefined" && "BarcodeDetector" in window;
@@ -67,8 +71,8 @@ export function CameraBarcodeDialog({
               const results = await detector.detect(video);
               const val = results.find((r) => r.rawValue?.trim())?.rawValue?.trim();
               if (val) {
-                onDetected(val);
-                onOpenChange(false);
+                onDetectedRef.current(val);
+                onOpenChangeRef.current(false);
                 return;
               }
             } catch {
@@ -89,7 +93,7 @@ export function CameraBarcodeDialog({
       if (rafId) cancelAnimationFrame(rafId);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [open, onDetected, onOpenChange]);
+  }, [open]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

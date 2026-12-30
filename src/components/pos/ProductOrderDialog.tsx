@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -67,13 +67,20 @@ export function ProductOrderDialog({ open, onOpenChange }: ProductOrderDialogPro
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LocalProduct | null>(null);
 
+  const initializedRef = useRef(false);
+
   useEffect(() => {
-    if (open) {
-      setDraft(productsData ?? EMPTY_PRODUCTS);
+    if (!open) {
+      initializedRef.current = false;
+      return;
+    }
+    if (!initializedRef.current && productsData && productsData.length > 0) {
+      initializedRef.current = true;
+      setDraft(productsData);
       setSlotDrafts({});
       setSearch("");
     }
-  }, [open, dataUpdatedAt]);
+  }, [open, productsData]);
 
   const moveByIndex = (fromIndex: number, toIndex: number) => {
     setDraft((prev) => {

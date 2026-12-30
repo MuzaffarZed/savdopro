@@ -8,19 +8,26 @@ import { supabase } from "@/integrations/supabase/client";
 import { fmtMoney, fmtDate, localDateISO } from "./format";
 import { dayBoundsMs } from "./accounting";
 import {
+  cancelCustomerTelegramOrder,
   createLocalTelegramOrder,
+  getCustomerLastSale,
   getPOSCatalog,
   getSyncNetworkConfig,
+  listCustomerCustomPrices,
   listLocalCustomers,
+  listLocalExpenses,
   listLocalPayments,
   listLocalProducts,
+  listLocalReturns,
   listLocalSales,
+  listLocalTelegramOrders,
   subscribeLocalDB,
   type LocalCustomer,
   type LocalPayment,
   type LocalSale,
   type LocalTelegramOrderItem,
 } from "./local-db";
+import { analyzeLocalBusinessOffline, answerOfflineAiQuestion, parseUzbekTradeCommand } from "./offline-ai";
 import { getNativeBridge, isAndroidNativeApp, notifyNewTelegramOrderNative } from "./native-bridge";
 import { getFeatureFlags } from "./feature-settings";
 
@@ -267,12 +274,54 @@ export async function computeSha256(str: string): Promise<string> {
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
   }
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i);
-    hash |= 0;
+  // Pure-JS FIPS 180-4 SHA-256 fallback for HTTP LAN sessions without crypto.subtle
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  const bytes = new TextEncoder().encode(str);
+  const bitLen = bytes.length * 8;
+  const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  const H = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  const W = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padLen; off += 64) {
+    for (let i = 0; i < 16; i++) W[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
   }
-  return Math.abs(hash).toString(16).padStart(64, "0");
+  return Array.from(H).map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
 export function generateRandomToken(): string {
@@ -658,7 +707,7 @@ export const CUSTOMER_BOT_KEYBOARD = {
   keyboard: [
     [{ text: "📊 Balans va Qarz" }, { text: "📜 To'liq tarix" }],
     [{ text: "🧾 Xaridlar tarixi" }, { text: "💰 To'lovlar tarixi" }],
-    [{ text: "🛒 Buyurtma berish" }],
+    [{ text: "🛒 Buyurtma berish" }, { text: "📋 Mening buyurtmalarim" }],
   ],
   resize_keyboard: true,
   persistent: true,
@@ -683,6 +732,9 @@ const TG_BOSS_DAILY_SENT_KEY = "savdopro_boss_daily_report_sent_v1";
 
 interface TgOrderDraft {
   awaitingProductId?: string | null;
+  awaitingCustomDate?: boolean;
+  deliveryDate?: string | null;
+  deliverySlot?: string | null;
   items: LocalTelegramOrderItem[];
   updatedAt: number;
 }
@@ -884,6 +936,33 @@ async function sendTelegramProductPhoto(
   }
 }
 
+export async function sendTelegramDocumentBlob(
+  botToken: string,
+  chatId: number,
+  blob: Blob,
+  fileName: string,
+  caption?: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    fd.append("document", blob, fileName);
+    if (caption) fd.append("caption", caption.slice(0, 1020));
+    const res = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken.trim()}/sendDocument`,
+      { method: "POST", body: fd },
+      15000
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return { ok: false, error: txt || `HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Telegramga fayl yuborilmadi" };
+  }
+}
+
 async function sendTelegramPhotoAlbum(
   botToken: string,
   chatId: number,
@@ -966,6 +1045,9 @@ async function sendTelegramOrderCatalog(botToken: string, chatId: number, page: 
 
   // 2) Pastidan raqamlangan tanlash tugmalarini chiqaramiz
   const inlineRows: Array<Array<{ text: string; callback_data: string }>> = [];
+  if (safePage === 0) {
+    inlineRows.push([{ text: "🔁 Oxirgi zakazni 1 bosishda takrorlash", callback_data: "ord_repeat" }]);
+  }
   for (let i = 0; i < pageItems.length; i += 2) {
     const row: Array<{ text: string; callback_data: string }> = [];
     for (let j = i; j < Math.min(i + 2, pageItems.length); j++) {
@@ -994,7 +1076,10 @@ async function sendTelegramOrderCatalog(botToken: string, chatId: number, page: 
   const draft = drafts[String(chatId)];
   if (draft && draft.items.length > 0) {
     inlineRows.push([
-      { text: `✅ Tasdiqlash (${draft.items.length} xil)`, callback_data: "ord_ok" },
+      { text: `📅 Kun/Vaqt tanlab yuborish (${draft.items.length} xil)`, callback_data: "ord_ok" },
+    ]);
+    inlineRows.push([
+      { text: "⚡ Hoziroq yuborish", callback_data: "ord_now" },
       { text: "🗑 Tozalash", callback_data: "ord_clr" },
     ]);
   }
@@ -1015,7 +1100,8 @@ async function addProductToTelegramDraft(
   botToken: string,
   chatId: number,
   productId: string,
-  qty: number
+  qty: number,
+  explicitUnit?: string | null
 ): Promise<void> {
   if (!(qty > 0)) return;
   const catalog = await getPOSCatalog();
@@ -1027,33 +1113,39 @@ async function addProductToTelegramDraft(
   const drafts = loadOrderDrafts();
   const key = String(chatId);
   const draft: TgOrderDraft = drafts[key] ?? { items: [], updatedAt: Date.now() };
-  const unit = prod.unit || "dona";
-  const idx = draft.items.findIndex((i) => i.product_id === prod.product_id);
+  const unit = explicitUnit?.trim() || prod.unit || "dona";
+  const unitPrice = unit === "kg" && prod.kg_sell_price && prod.kg_sell_price > 0 ? prod.kg_sell_price : prod.sell_price;
+  const idx = draft.items.findIndex((i) => i.product_id === prod.product_id && (i.unit || "dona") === unit);
   if (idx >= 0) {
-    const nextQty = draft.items[idx].quantity + qty;
+    const nextQty = Math.round((draft.items[idx].quantity + qty) * 1000) / 1000;
     draft.items[idx] = {
       ...draft.items[idx],
       quantity: nextQty,
-      total_price: Math.round(nextQty * prod.sell_price),
+      total_price: Math.round(nextQty * unitPrice),
     };
   } else {
     draft.items.push({
       product_id: prod.product_id,
       product_name: prod.name,
       unit,
-      quantity: qty,
-      sell_price: prod.sell_price,
-      total_price: Math.round(qty * prod.sell_price),
+      quantity: Math.round(qty * 1000) / 1000,
+      sell_price: unitPrice,
+      total_price: Math.round(qty * unitPrice),
     });
   }
   draft.awaitingProductId = null;
+  draft.awaitingCustomDate = false;
   draft.updatedAt = Date.now();
   drafts[key] = draft;
   saveOrderDrafts(drafts);
 
+  await sendDraftCartSummary(botToken, chatId, draft);
+}
+
+async function sendDraftCartSummary(botToken: string, chatId: number, draft: TgOrderDraft): Promise<void> {
   const totalSum = draft.items.reduce((s, it) => s + it.total_price, 0);
   const lines = [
-    `🛒 BUYURTMA SAVATI:`,
+    `🛒 BUYURTMA SAVATI (${draft.items.length} xil):`,
     ...draft.items.map((it, n) => `${n + 1}. ${it.product_name}: ${it.quantity} ${it.unit} = ${fmtMoney(it.total_price)}`),
     `━━━━━━━━━━━━━━━━━━━`,
     `Jami taxminiy: ${fmtMoney(totalSum)}`,
@@ -1062,13 +1154,204 @@ async function addProductToTelegramDraft(
     replyMarkup: {
       inline_keyboard: [
         [
-          { text: "➕ Yana tovar qo'shish", callback_data: "ord_more" },
-          { text: "✅ Buyurtmani yuborish", callback_data: "ord_ok" },
+          { text: "➕ Yana tovar", callback_data: "ord_more" },
+          { text: "📅 Kun/Vaqt tanlab yuborish", callback_data: "ord_ok" },
         ],
-        [{ text: "🗑 Bekor qilish", callback_data: "ord_clr" }],
+        [
+          { text: "⚡ Hoziroq yuborish (Bugun)", callback_data: "ord_now" },
+          { text: "🗑 Tozalash", callback_data: "ord_clr" },
+        ],
       ],
     },
   });
+}
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return localDateISO(d);
+}
+
+function parseDeliveryDateInput(raw: string): string | null {
+  const clean = raw.trim().toLowerCase();
+  if (clean === "bugun") return addDaysIso(0);
+  if (clean === "ertaga") return addDaysIso(1);
+  if (clean === "indinga") return addDaysIso(2);
+  const plusMatch = clean.match(/^\+?(\d{1,2})\s*(?:kun)?$/);
+  if (plusMatch) {
+    const n = Number(plusMatch[1]);
+    if (n >= 0 && n <= 60) return addDaysIso(n);
+  }
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, "0")}-${isoMatch[3].padStart(2, "0")}`;
+  }
+  const dmMatch = clean.match(/^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?$/);
+  if (dmMatch) {
+    const day = Number(dmMatch[1]);
+    const month = Number(dmMatch[2]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      const now = new Date();
+      let yr = dmMatch[3] ? Number(dmMatch[3].length === 2 ? `20${dmMatch[3]}` : dmMatch[3]) : now.getFullYear();
+      const cand = new Date(yr, month - 1, day);
+      if (!dmMatch[3] && cand.getTime() < now.getTime() - 86_400_000 * 30) {
+        yr += 1;
+      }
+      return `${yr}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
+  }
+  return null;
+}
+
+const SLOT_LABELS: Record<string, string> = {
+  m: "Ertalab (08:00-12:00)",
+  d: "Tushdan keyin (12:00-17:00)",
+  e: "Kechqurun (17:00-21:00)",
+  a: "Istalgan vaqt",
+};
+
+async function sendDeliveryDayPrompt(botToken: string, chatId: number): Promise<void> {
+  const d0 = addDaysIso(0);
+  const d1 = addDaysIso(1);
+  const d2 = addDaysIso(2);
+  await sendTelegramDirectMessage(
+    botToken,
+    chatId,
+    `📅 Qaysi kunga yetkazib beraylik?\nPastdan kunni tanlang 👇`,
+    {
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            { text: `📅 Bugun (${d0.slice(5)})`, callback_data: `ord_day:${d0}` },
+            { text: `📅 Ertaga (${d1.slice(5)})`, callback_data: `ord_day:${d1}` },
+          ],
+          [
+            { text: `📅 Indinga (${d2.slice(5)})`, callback_data: `ord_day:${d2}` },
+            { text: "🗓 Boshqa kun yozish", callback_data: "ord_day:custom" },
+          ],
+          [{ text: "⚡ Hoziroq (Bugun · Istalgan vaqt)", callback_data: "ord_now" }],
+        ],
+      },
+    }
+  );
+}
+
+async function sendDeliverySlotPrompt(botToken: string, chatId: number, dayIso: string): Promise<void> {
+  const dayLabel = dayIso === addDaysIso(0) ? `Bugun (${dayIso})` : dayIso === addDaysIso(1) ? `Ertaga (${dayIso})` : dayIso;
+  await sendTelegramDirectMessage(
+    botToken,
+    chatId,
+    `🕐 Sana: ${dayLabel}\nQaysi vaqt oralig'ida yetkazib berish qulay?`,
+    {
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            { text: "🌅 Ertalab (08-12)", callback_data: "ord_slot:m" },
+            { text: "☀️ Tushdan keyin (12-17)", callback_data: "ord_slot:d" },
+          ],
+          [
+            { text: "🌙 Kechqurun (17-21)", callback_data: "ord_slot:e" },
+            { text: "🕐 Istalgan vaqt", callback_data: "ord_slot:a" },
+          ],
+        ],
+      },
+    }
+  );
+}
+
+async function finalizeTelegramDraftOrder(
+  botToken: string,
+  chatId: number,
+  senderName: string,
+  deliveryDate?: string | null,
+  deliverySlot?: string | null
+): Promise<void> {
+  const drafts = loadOrderDrafts();
+  const draft = drafts[String(chatId)];
+  const link = await resolveCustomerByTelegramChatId(chatId);
+  if (!link || link.linkStatus !== "linked" || !link.customerId) {
+    await sendTelegramDirectMessage(botToken, chatId, "Buyurtma berish uchun avval hisobingizni do'konga ulang.");
+    return;
+  }
+  if (!draft || draft.items.length === 0) {
+    await sendTelegramDirectMessage(botToken, chatId, "Buyurtma savati bo'sh. Mahsulot tanlang.");
+    return;
+  }
+  const custs = await listLocalCustomers();
+  const c = custs.find((x) => x.id === link.customerId);
+  const chosenDate = deliveryDate || draft.deliveryDate || localDateISO();
+  const chosenSlot = deliverySlot || draft.deliverySlot || "Istalgan vaqt";
+  const created = await createLocalTelegramOrder({
+    customer_id: link.customerId,
+    customer_name: c?.name || senderName,
+    customer_phone: c?.phone ?? null,
+    telegram_chat_id: chatId,
+    items: draft.items,
+    delivery_date: chosenDate,
+    delivery_slot: chosenSlot,
+  });
+  delete drafts[String(chatId)];
+  saveOrderDrafts(drafts);
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: created }));
+  }
+  const summaryLines = created.items.map((it) => `  • ${it.product_name} × ${it.quantity} ${it.unit}`);
+  notifyNewTelegramOrderNative(
+    created.customer_name,
+    summaryLines.join("\n"),
+    fmtMoney(created.total_amount)
+  );
+  notifyBossTelegramEvent("Yangi Telegram Buyurtma!", [
+    `👤 Mijoz: ${created.customer_name}`,
+    `📅 Vaqti: ${chosenDate} · ${chosenSlot}`,
+    `💰 Summa: ${fmtMoney(created.total_amount)}`,
+    ...summaryLines,
+  ]);
+  const dayPretty = chosenDate === addDaysIso(0) ? `Bugun (${chosenDate})` : chosenDate === addDaysIso(1) ? `Ertaga (${chosenDate})` : chosenDate;
+  await sendTelegramDirectMessage(
+    botToken,
+    chatId,
+    `✅ Buyurtmangiz #${created.id.slice(0, 6)} do'kon kassasiga yuborildi!\n📅 Yetkazish: ${dayPretty} · ${chosenSlot}\n💰 Summa: ${fmtMoney(created.total_amount)}\n\nKassir tasdiqlashi bilan sizga xabar boradi. Agar fikringiz o'zgarsa, quyidan bekor qilishingiz mumkin:`,
+    {
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: `❌ Buyurtmani bekor qilish (#${created.id.slice(0, 6)})`, callback_data: `ord_cancel:${created.id.slice(0, 18)}` }],
+        ],
+      },
+    }
+  );
+}
+
+async function sendCustomerActiveOrdersList(botToken: string, chatId: number, customerId: string): Promise<void> {
+  const all = await listLocalTelegramOrders("pending");
+  const mine = all.filter((o) => o.customer_id === customerId || o.telegram_chat_id === chatId);
+  if (mine.length === 0) {
+    await sendTelegramDirectMessage(
+      botToken,
+      chatId,
+      "📋 Hozircha kutilayotgan faol buyurtmalaringiz yo'q.\nYangi buyurtma berish uchun \"🛒 Buyurtma berish\" tugmasini bosing.",
+      { replyMarkup: getCustomerBotKeyboard() }
+    );
+    return;
+  }
+  for (const ord of mine.slice(0, 5)) {
+    const dayStr = ord.delivery_date || localDateISO(ord.created_at);
+    const slotStr = ord.delivery_slot || "Istalgan vaqt";
+    const lines = [
+      `📦 Buyurtma #${ord.id.slice(0, 6)}`,
+      `📅 Yetkazish: ${dayStr} · ${slotStr}`,
+      ...ord.items.map((it) => `  • ${it.product_name}: ${it.quantity} ${it.unit} (${fmtMoney(it.total_price)})`),
+      `💰 Jami: ${fmtMoney(ord.total_amount)}`,
+    ];
+    await sendTelegramDirectMessage(botToken, chatId, lines.join("\n"), {
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: `❌ Bekor qilish (#${ord.id.slice(0, 6)})`, callback_data: `ord_cancel:${ord.id.slice(0, 18)}` }],
+        ],
+      },
+    });
+  }
 }
 
 function formatSignedBalanceText(balance: number): string {
@@ -1211,9 +1494,10 @@ export function buildLedgerSnapshotFromData(
   const sales = [...rawSales].sort(
     (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   );
-  const payments = [...rawPayments].sort(
-    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-  );
+  // Only count standalone debt payments (sale_id === null); sale-time payments are already in sale.amount_paid!
+  const payments = [...rawPayments]
+    .filter((p) => !p.sale_id && !p.deleted_at)
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
   let cashSalesCount = 0;
   let debtSalesCount = 0;
@@ -1276,7 +1560,8 @@ export async function loadCustomerLedgerSnapshot(customerId: string): Promise<Cu
   } catch {}
 
   try {
-    payments = await listLocalPayments({ customerId });
+    const allPays = await listLocalPayments({ customerId });
+    payments = allPays.filter((p) => !p.sale_id && !p.deleted_at);
   } catch {}
 
   // Agar lokal bazada mijoz topilmasa — Supabase zaxiradan o'qish
@@ -1345,7 +1630,9 @@ export async function loadCustomerLedgerSnapshot(customerId: string): Promise<Cu
 
   // Saralash: eng yangisi yuqorida (tarixni ko'rish qulayligi uchun)
   sales.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  payments.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  payments = payments
+    .filter((p) => !p.sale_id && !p.deleted_at)
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
   let cashSalesCount = 0;
   let debtSalesCount = 0;
@@ -1913,7 +2200,7 @@ export async function enqueueAndSendTelegramMessage(
   // Fon rejimida darhol jo'natish (Non-blocking) + katta tarixni bo'lib yuborish + mijoz klaviaturasi
   if (settings.botToken && msg.telegramChatId) {
     try {
-      const replyMarkup = msg.eventType !== "test" ? CUSTOMER_BOT_KEYBOARD : undefined;
+      const replyMarkup = msg.eventType !== "test" ? getCustomerBotKeyboard() : undefined;
       const sendRes = await sendChunkedTelegramMessage(
         settings.botToken,
         msg.telegramChatId,
@@ -1987,7 +2274,7 @@ export async function resendTelegramMessage(
   }
 
   msg.attemptCount = (msg.attemptCount || 0) + 1;
-  const replyMarkup = msg.eventType !== "test" ? CUSTOMER_BOT_KEYBOARD : undefined;
+  const replyMarkup = msg.eventType !== "test" ? getCustomerBotKeyboard() : undefined;
   const sendRes = await sendChunkedTelegramMessage(
     settings.botToken,
     msg.telegramChatId,
@@ -2141,13 +2428,28 @@ export async function flushNativePendingTelegramOrders(): Promise<number> {
     const arr = JSON.parse(raw);
     if (!Array.isArray(arr) || arr.length === 0) return 0;
     for (const item of arr) {
-      if (!item || !Array.isArray(item.items) || item.items.length === 0) continue;
+      if (!item) continue;
+      if (item.__action === "cancel") {
+        const cancelled = await cancelCustomerTelegramOrder(
+          Number(item.telegram_chat_id || 0),
+          item.order_id ? String(item.order_id) : null
+        );
+        if (cancelled) {
+          imported += 1;
+          window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: cancelled }));
+        }
+        continue;
+      }
+      if (!Array.isArray(item.items) || item.items.length === 0) continue;
       const created = await createLocalTelegramOrder({
+        id: item.id ? String(item.id) : undefined,
         customer_id: String(item.customer_id || ""),
         customer_name: String(item.customer_name || "Telegram Mijoz"),
         customer_phone: item.customer_phone ? String(item.customer_phone) : null,
         telegram_chat_id: Number(item.telegram_chat_id || 0),
         items: item.items,
+        delivery_date: item.delivery_date ? String(item.delivery_date) : null,
+        delivery_slot: item.delivery_slot ? String(item.delivery_slot) : null,
       });
       imported += 1;
       window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: created }));
@@ -2357,6 +2659,18 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
             drafts[key] = draft;
             saveOrderDrafts(drafts);
             const shortId = prod.product_id.slice(0, 24);
+            const prodUnit = prod.unit || "dona";
+            const kgRow =
+              prodUnit !== "kg"
+                ? [
+                    [
+                      { text: "0.5 kg", callback_data: `ord_qk:${shortId}:0.5` },
+                      { text: "1 kg", callback_data: `ord_qk:${shortId}:1` },
+                      { text: "2 kg", callback_data: `ord_qk:${shortId}:2` },
+                      { text: "5 kg", callback_data: `ord_qk:${shortId}:5` },
+                    ],
+                  ]
+                : [];
             const qtyMarkup = {
               inline_keyboard: [
                 [
@@ -2372,9 +2686,14 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
                   { text: "50", callback_data: `ord_q:${shortId}:50` },
                   { text: "100", callback_data: `ord_q:${shortId}:100` },
                 ],
+                ...kgRow,
               ],
             };
-            const captionText = `📦 Tanlandi: ${prod.name}\n💰 Narx: ${fmtMoney(prod.sell_price)}\n\nNechta (${prod.unit || "dona"}) kerak? 1 dan 100 gacha tanlang yoki istalgan sonni yozib yuboring:`;
+            const kgHint =
+              prod.kg_sell_price && prod.kg_sell_price > 0
+                ? `\n⚖️ Kg narxi: ${fmtMoney(prod.kg_sell_price)}`
+                : "";
+            const captionText = `📦 Tanlandi: ${prod.name}\n💰 Narx (${prodUnit}): ${fmtMoney(prod.sell_price)}${kgHint}\n\nNechta (${prodUnit}) kerak? Tugmani bosing yoki istalgan sonni (masalan: 15 yoki "2.5 kg") yozing:`;
             let sentWithPhoto = false;
             if (prod.image_url && prod.image_url.startsWith("data:image/")) {
               sentWithPhoto = await sendTelegramProductPhoto(
@@ -2414,6 +2733,54 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
           continue;
         }
 
+        if (cbData.startsWith("ord_qk:")) {
+          const parts = cbData.split(":");
+          const pidPrefix = parts[1] || "";
+          const qty = Number(parts[2] || 0);
+          await addProductToTelegramDraft(settings.botToken, cbChatId, pidPrefix, qty, "kg");
+          setLastUpdateId(update.update_id);
+          continue;
+        }
+
+        if (cbData === "ord_repeat") {
+          const link = await resolveCustomerByTelegramChatId(cbChatId);
+          if (!link || link.linkStatus !== "linked" || !link.customerId) {
+            await sendTelegramDirectMessage(settings.botToken, cbChatId, "Buyurtma berish uchun avval hisobingizni do'konga ulang.");
+          } else {
+            const lastSale = await getCustomerLastSale(link.customerId).catch(() => null);
+            const catalog = await getPOSCatalog();
+            const catById = new Map(catalog.map((p) => [p.product_id, p]));
+            const items: LocalTelegramOrderItem[] = [];
+            if (lastSale?.items?.length) {
+              for (const it of lastSale.items) {
+                const cat = catById.get(it.product_id);
+                const u = it.unit || cat?.unit || "dona";
+                const p = u === "kg" && cat?.kg_sell_price ? cat.kg_sell_price : cat?.sell_price ?? it.sell_price;
+                items.push({
+                  product_id: it.product_id,
+                  product_name: cat?.name ?? it.product_name,
+                  unit: u,
+                  quantity: it.quantity,
+                  sell_price: p,
+                  total_price: Math.round(it.quantity * p),
+                });
+              }
+            }
+            if (items.length === 0) {
+              await sendTelegramDirectMessage(settings.botToken, cbChatId, "Oldingi xaridlar topilmadi. Vitrinadan tanlang 👇");
+              await sendTelegramOrderCatalog(settings.botToken, cbChatId);
+            } else {
+              const drafts = loadOrderDrafts();
+              const nextDraft: TgOrderDraft = { items, updatedAt: Date.now() };
+              drafts[String(cbChatId)] = nextDraft;
+              saveOrderDrafts(drafts);
+              await sendDraftCartSummary(settings.botToken, cbChatId, nextDraft);
+            }
+          }
+          setLastUpdateId(update.update_id);
+          continue;
+        }
+
         if (cbData === "ord_more") {
           await sendTelegramOrderCatalog(settings.botToken, cbChatId);
           setLastUpdateId(update.update_id);
@@ -2434,42 +2801,94 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
         if (cbData === "ord_ok") {
           const drafts = loadOrderDrafts();
           const draft = drafts[String(cbChatId)];
-          const link = await resolveCustomerByTelegramChatId(cbChatId);
-          if (!link || link.linkStatus !== "linked" || !link.customerId) {
-            await sendTelegramDirectMessage(settings.botToken, cbChatId, "Buyurtma berish uchun avval hisobingizni do'konga ulang.");
-          } else if (!draft || draft.items.length === 0) {
+          if (!draft || draft.items.length === 0) {
             await sendTelegramDirectMessage(settings.botToken, cbChatId, "Buyurtma savati bo'sh. Mahsulot tanlang.");
           } else {
-            const custs = await listLocalCustomers();
-            const c = custs.find((x) => x.id === link.customerId);
-            const created = await createLocalTelegramOrder({
-              customer_id: link.customerId,
-              customer_name: c?.name || cbSenderName,
-              customer_phone: c?.phone ?? null,
-              telegram_chat_id: cbChatId,
-              items: draft.items,
-            });
-            delete drafts[String(cbChatId)];
-            saveOrderDrafts(drafts);
+            await sendDeliveryDayPrompt(settings.botToken, cbChatId);
+          }
+          setLastUpdateId(update.update_id);
+          continue;
+        }
 
-            if (typeof window !== "undefined") {
-              window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: created }));
-            }
-            const summaryLines = created.items.map((it) => `  • ${it.product_name} × ${it.quantity}`);
-            notifyNewTelegramOrderNative(
-              created.customer_name,
-              summaryLines.join("\n"),
-              fmtMoney(created.total_amount)
+        if (cbData.startsWith("ord_day:")) {
+          const val = cbData.slice("ord_day:".length).trim();
+          const drafts = loadOrderDrafts();
+          const draft = drafts[String(cbChatId)];
+          if (!draft || draft.items.length === 0) {
+            await sendTelegramDirectMessage(settings.botToken, cbChatId, "Buyurtma savati bo'sh. Mahsulot tanlang.");
+          } else if (val === "custom") {
+            draft.awaitingCustomDate = true;
+            draft.updatedAt = Date.now();
+            drafts[String(cbChatId)] = draft;
+            saveOrderDrafts(drafts);
+            await sendTelegramDirectMessage(
+              settings.botToken,
+              cbChatId,
+              `🗓 Kerakli sanani yozib yuboring (masalan: "31.12" yoki "+3 kun"):`
             );
-            notifyBossTelegramEvent("Yangi Telegram Buyurtma!", [
-              `👤 Mijoz: ${created.customer_name}`,
-              `💰 Summa: ${fmtMoney(created.total_amount)}`,
-              ...summaryLines,
+          } else {
+            draft.deliveryDate = val;
+            draft.awaitingCustomDate = false;
+            draft.updatedAt = Date.now();
+            drafts[String(cbChatId)] = draft;
+            saveOrderDrafts(drafts);
+            await sendDeliverySlotPrompt(settings.botToken, cbChatId, val);
+          }
+          setLastUpdateId(update.update_id);
+          continue;
+        }
+
+        if (cbData.startsWith("ord_slot:")) {
+          const code = cbData.slice("ord_slot:".length).trim();
+          const slotLabel = SLOT_LABELS[code] || "Istalgan vaqt";
+          const drafts = loadOrderDrafts();
+          const draft = drafts[String(cbChatId)];
+          await finalizeTelegramDraftOrder(
+            settings.botToken,
+            cbChatId,
+            cbSenderName,
+            draft?.deliveryDate || localDateISO(),
+            slotLabel
+          );
+          setLastUpdateId(update.update_id);
+          continue;
+        }
+
+        if (cbData === "ord_now") {
+          await finalizeTelegramDraftOrder(
+            settings.botToken,
+            cbChatId,
+            cbSenderName,
+            localDateISO(),
+            "Tezroq (Bugun)"
+          );
+          setLastUpdateId(update.update_id);
+          continue;
+        }
+
+        if (cbData.startsWith("ord_cancel:")) {
+          const orderPrefix = cbData.slice("ord_cancel:".length).trim();
+          const cancelled = await cancelCustomerTelegramOrder(cbChatId, orderPrefix || null);
+          if (cancelled) {
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("savdopro:telegram-order", { detail: cancelled }));
+            }
+            notifyBossTelegramEvent("Mijoz buyurtmani bekor qildi!", [
+              `👤 Mijoz: ${cancelled.customer_name}`,
+              `🔢 Buyurtma: #${cancelled.id.slice(0, 6)}`,
+              `💰 Summa: ${fmtMoney(cancelled.total_amount)}`,
             ]);
             await sendTelegramDirectMessage(
               settings.botToken,
               cbChatId,
-              `✅ Buyurtmangiz #${created.id.slice(0, 6)} do'kon kassasiga yuborildi!\nSumma: ${fmtMoney(created.total_amount)}\nKassir tasdiqlashi bilan sizga xabar boradi.`,
+              `❌ Buyurtma #${cancelled.id.slice(0, 6)} (${fmtMoney(cancelled.total_amount)}) bekor qilindi.`,
+              { replyMarkup: getCustomerBotKeyboard() }
+            );
+          } else {
+            await sendTelegramDirectMessage(
+              settings.botToken,
+              cbChatId,
+              "Bu buyurtma allaqachon qabul qilingan yoki bekor qilingan.",
               { replyMarkup: getCustomerBotKeyboard() }
             );
           }
@@ -2661,18 +3080,56 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
           };
 
           const isBossCmd = norm === "/boshliq" || norm === "/hisobot_admin" || norm === "/boss";
-          const isOrderCmd = norm === "/buyurtma" || norm.includes("buyurtma berish");
+          const isMyOrdersCmd =
+            norm === "/buyurtmalarim" ||
+            norm === "/zakazlarim" ||
+            norm.includes("mening buyurtmalarim");
+          const isOrderCmd =
+            !isMyOrdersCmd && (norm === "/buyurtma" || norm.includes("buyurtma berish"));
 
           const draftsMap = loadOrderDrafts();
           const pendingDraft = draftsMap[String(chatId)];
-          const numericQty = Number(text.replace(",", "."));
+          if (pendingDraft?.awaitingCustomDate) {
+            const parsedDate = parseDeliveryDateInput(text);
+            if (parsedDate) {
+              pendingDraft.deliveryDate = parsedDate;
+              pendingDraft.awaitingCustomDate = false;
+              pendingDraft.updatedAt = Date.now();
+              draftsMap[String(chatId)] = pendingDraft;
+              saveOrderDrafts(draftsMap);
+              await sendDeliverySlotPrompt(settings.botToken, chatId, parsedDate);
+              setLastUpdateId(update.update_id);
+              continue;
+            }
+          }
+
+          const qtyUnitMatch = text.trim().toLowerCase().match(/^(\d+(?:[.,]\d+)?)\s*(kg|kilo|dona|pachka|blok|qop|litr)?$/i);
+          const numericQty = qtyUnitMatch ? Number(qtyUnitMatch[1].replace(",", ".")) : NaN;
+          const rawUnitInput = qtyUnitMatch?.[2]?.toLowerCase() || "";
+          const typedUnit = rawUnitInput === "kilo" || rawUnitInput === "kg" ? "kg" : rawUnitInput || null;
           if (
             pendingDraft?.awaitingProductId &&
             Number.isFinite(numericQty) &&
             numericQty > 0 &&
             numericQty < 100000
           ) {
-            await addProductToTelegramDraft(settings.botToken, chatId, pendingDraft.awaitingProductId, numericQty);
+            await addProductToTelegramDraft(
+              settings.botToken,
+              chatId,
+              pendingDraft.awaitingProductId,
+              numericQty,
+              typedUnit
+            );
+            setLastUpdateId(update.update_id);
+            continue;
+          }
+
+          if (isMyOrdersCmd) {
+            if (!link || link.linkStatus !== "linked" || !link.customerId) {
+              await sendUnlinkedNotice();
+            } else {
+              await sendCustomerActiveOrdersList(settings.botToken, chatId, link.customerId);
+            }
             setLastUpdateId(update.update_id);
             continue;
           }
@@ -2779,17 +3236,115 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
                 replyMarkup: getCustomerBotKeyboard(),
               });
             }
+          } else if (parseBossChatIds(settings.bossChatIds).includes(chatId) && getFeatureFlags().bossTelegramReports) {
+            // Boshliq uchun bevosita Telegram ichida jonli AI tahlil savol-javobi
+            try {
+              const [allProds, allCusts, allSales, allPays, allExps, allRets, allTgs] = await Promise.all([
+                listLocalProducts(),
+                listLocalCustomers(),
+                listLocalSales({ fromTs: Date.now() - 30 * 86_400_000, includeRolledBack: true }),
+                listLocalPayments(),
+                listLocalExpenses(),
+                listLocalReturns(),
+                listLocalTelegramOrders(),
+              ]);
+              const insights = analyzeLocalBusinessOffline({
+                products: allProds,
+                customers: allCusts,
+                sales: allSales,
+                payments: allPays,
+                expenses: allExps,
+                returns: allRets,
+                telegramOrders: allTgs,
+              });
+              const bossAiReply = answerOfflineAiQuestion(text, insights, allCusts, {
+                products: allProds,
+                sales: allSales,
+                payments: allPays,
+              });
+              await sendChunkedTelegramMessage(settings.botToken, chatId, bossAiReply);
+            } catch {
+              const fallbackText = await buildBossDailySummaryText();
+              await sendChunkedTelegramMessage(settings.botToken, chatId, fallbackText);
+            }
           } else if (link && link.linkStatus === "linked" && link.customerId) {
-            const guideMsg = [
-              `Buyruq tushunilmadi. Iltimos, pastdagi tugmalardan birini tanlang 👇`,
-              `• 📊 Balans va Qarz`,
-              `• 📜 To'liq tarix`,
-              `• 🧾 Xaridlar tarixi`,
-              `• 💰 To'lovlar tarixi`,
-            ].join("\n");
-            await sendTelegramDirectMessage(settings.botToken, chatId, guideMsg, {
-              replyMarkup: getCustomerBotKeyboard(),
-            });
+            // Mijoz oddiy matnda zakaz yozsa ("5 pachka 1k paket", "ertaga oxirgidek") -> AI savatga yig'adi
+            let handledAiOrder = false;
+            if (getFeatureFlags().telegramCustomerOrdering) {
+              try {
+                const [allCusts, allProds, custCustomPrices, recentCustSales] = await Promise.all([
+                  listLocalCustomers(),
+                  listLocalProducts(),
+                  listCustomerCustomPrices(link.customerId),
+                  listLocalSales({ customerId: link.customerId, fromTs: Date.now() - 30 * 86_400_000 }),
+                ]);
+                const custObj = allCusts.find((c) => c.id === link.customerId);
+                if (custObj) {
+                  const custPriceMap = new Map<string, number>();
+                  for (const cp of custCustomPrices) {
+                    const key = cp.unit ? `${cp.customer_id}::${cp.product_id}::${cp.unit}` : `${cp.customer_id}::${cp.product_id}`;
+                    custPriceMap.set(key, cp.sell_price);
+                  }
+                  const parsedCmd = parseUzbekTradeCommand(
+                    `${custObj.name} ${text}`,
+                    [custObj],
+                    allProds,
+                    undefined,
+                    { customerPriceMap: custPriceMap, recentSales: recentCustSales }
+                  );
+                  if (parsedCmd.kind === "sale" && parsedCmd.items.length > 0) {
+                    const drafts = loadOrderDrafts();
+                    const dKey = String(chatId);
+                    const draft: TgOrderDraft = drafts[dKey] ?? { items: [], updatedAt: Date.now() };
+                    const lowerTxt = text.toLowerCase();
+                    if (lowerTxt.includes("ertaga")) draft.deliveryDate = addDaysIso(1);
+                    else if (lowerTxt.includes("indinga")) draft.deliveryDate = addDaysIso(2);
+                    else if (lowerTxt.includes("bugun")) draft.deliveryDate = addDaysIso(0);
+                    for (const it of parsedCmd.items) {
+                      const u = it.unit || it.product.unit || "dona";
+                      const pIdx = draft.items.findIndex((x) => x.product_id === it.product.id && (x.unit || "dona") === u);
+                      if (pIdx >= 0) {
+                        const nq = Math.round((draft.items[pIdx].quantity + it.quantity) * 1000) / 1000;
+                        draft.items[pIdx] = {
+                          ...draft.items[pIdx],
+                          quantity: nq,
+                          sell_price: it.unitPrice,
+                          total_price: Math.round(nq * it.unitPrice),
+                        };
+                      } else {
+                        draft.items.push({
+                          product_id: it.product.id,
+                          product_name: it.product.name,
+                          unit: u,
+                          quantity: it.quantity,
+                          sell_price: it.unitPrice,
+                          total_price: Math.round(it.quantity * it.unitPrice),
+                        });
+                      }
+                    }
+                    draft.awaitingProductId = null;
+                    draft.awaitingCustomDate = false;
+                    draft.updatedAt = Date.now();
+                    drafts[dKey] = draft;
+                    saveOrderDrafts(drafts);
+                    await sendDraftCartSummary(settings.botToken, chatId, draft);
+                    handledAiOrder = true;
+                  }
+                }
+              } catch {}
+            }
+            if (!handledAiOrder) {
+              const guideMsg = [
+                `Buyruq tushunilmadi. Matnda "5 pachka 1k paket" deb yozishingiz yoki pastdagi tugmalardan tanlashingiz mumkin 👇`,
+                `• 🛒 Buyurtma berish`,
+                `• 📋 Mening buyurtmalarim`,
+                `• 📊 Balans va Qarz`,
+                `• 📜 To'liq tarix`,
+              ].join("\n");
+              await sendTelegramDirectMessage(settings.botToken, chatId, guideMsg, {
+                replyMarkup: getCustomerBotKeyboard(),
+              });
+            }
           } else {
             await sendUnlinkedNotice();
           }
@@ -2799,8 +3354,11 @@ export async function pollTelegramBotUpdates(options?: { longPoll?: boolean }): 
           lastReplyAt: new Date().toISOString(),
           lastProcessedCount: processedCount,
         });
-      } finally {
         setLastUpdateId(update.update_id);
+      } catch (updErr) {
+        updateTelegramPollHealth({
+          lastError: updErr instanceof Error ? updErr.message : String(updErr),
+        });
       }
     }
 
@@ -3002,6 +3560,7 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
         salesMsg: string;
         paymentsMsg: string;
         historyMsg: string;
+        lastOrderItems?: Array<{ product_id: string; product_name: string; unit: string; quantity: number }>;
       }
     > = {};
 
@@ -3010,6 +3569,7 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       id: p.product_id,
       name: p.name,
       price: p.sell_price,
+      kg_sell_price: p.kg_sell_price ?? null,
       unit: p.unit || "dona",
       image_url: p.image_url || undefined,
     }));
@@ -3053,6 +3613,15 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
             buildCustomerPaymentsText(l.customerId, settings.businessName, snap),
             buildCustomerFullHistoryText(l.customerId, settings.businessName, snap),
           ]);
+          const custSalesSorted = (salesByCust.get(l.customerId) ?? [])
+            .filter((s) => s.status === "completed" && !s.deleted_at && s.items.length > 0)
+            .sort((a, b) => b.created_at.localeCompare(a.created_at));
+          const lastOrderItems = (custSalesSorted[0]?.items ?? []).slice(0, 8).map((it) => ({
+            product_id: it.product_id,
+            product_name: it.product_name,
+            unit: it.unit || "dona",
+            quantity: Number(it.quantity || 1),
+          }));
           customersByChatId[chatKey] = {
             customerId: l.customerId,
             customerName: cust.name || "Mijoz",
@@ -3061,16 +3630,50 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
             salesMsg: salesMsg || "Xaridlar tarixi topilmadi.",
             paymentsMsg: paymentsMsg || "To'lovlar tarixi topilmadi.",
             historyMsg: historyMsg || "To'liq tarix topilmadi.",
+            lastOrderItems,
           };
         } catch {}
       }
     }
 
     const bossIds = parseBossChatIds(settings.bossChatIds);
-    const bossSummaryText =
-      getFeatureFlags().bossTelegramReports && bossIds.length > 0
-        ? await buildBossDailySummaryText().catch(() => "")
-        : "";
+    let bossSummaryText = "";
+    let bossAiDigest: Record<string, string> = {};
+    if (getFeatureFlags().bossTelegramReports && bossIds.length > 0) {
+      bossSummaryText = await buildBossDailySummaryText().catch(() => "");
+      try {
+        const [allProds, allCusts, allSales, allPays, allExps, allRets, allTgs] = await Promise.all([
+          listLocalProducts(),
+          listLocalCustomers(),
+          listLocalSales({ fromTs: Date.now() - 30 * 86_400_000, includeRolledBack: true }),
+          listLocalPayments(),
+          listLocalExpenses(),
+          listLocalReturns(),
+          listLocalTelegramOrders(),
+        ]);
+        const ins = analyzeLocalBusinessOffline({
+          products: allProds,
+          customers: allCusts,
+          sales: allSales,
+          payments: allPays,
+          expenses: allExps,
+          returns: allRets,
+          telegramOrders: allTgs,
+        });
+        bossAiDigest = {
+          kassa: answerOfflineAiQuestion("kassa", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          kecha: answerOfflineAiQuestion("kecha", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          yuk: answerOfflineAiQuestion("ertangi yuk", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          astatka: answerOfflineAiQuestion("tugayotgan astatka", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          marshrut: answerOfflineAiQuestion("marshrut", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          qarz: answerOfflineAiQuestion("qarzdorlar", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          xavf: answerOfflineAiQuestion("xavf", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          kirish: answerOfflineAiQuestion("kirish", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          zakaz: answerOfflineAiQuestion("telegram zakaz", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+          sovib: answerOfflineAiQuestion("sovib", ins, allCusts, { products: allProds, sales: allSales, payments: allPays }),
+        };
+      } catch {}
+    }
 
     const payload = JSON.stringify({
       botToken: settings.botToken.trim(),
@@ -3080,6 +3683,7 @@ export async function syncTelegramBotCacheToNative(): Promise<boolean> {
       telegramCustomerOrdering: getFeatureFlags().telegramCustomerOrdering,
       bossChatIds: settings.bossChatIds || "",
       bossSummaryText,
+      bossAiDigest,
       catalog: catalogForBg,
       customersByChatId,
     });
@@ -3166,17 +3770,38 @@ export async function syncTelegramBotStateToCloud(): Promise<{ ok: boolean; sync
 
     const links = loadLocalLinks();
     const linked = Object.values(links).filter((l) => l.linkStatus === "linked" && l.telegramChatId && l.customerId);
-    const localCusts = await listLocalCustomers();
+    const [localCusts, allSales, allPays] = await Promise.all([
+      listLocalCustomers(),
+      listLocalSales({ includeRolledBack: false }),
+      listLocalPayments(),
+    ]);
     const custMap = new Map(localCusts.map((c) => [c.id, c]));
+    const salesByCust = new Map<string, LocalSale[]>();
+    for (const s of allSales) {
+      if (!s.customer_id) continue;
+      const arr = salesByCust.get(s.customer_id) ?? [];
+      arr.push(s);
+      salesByCust.set(s.customer_id, arr);
+    }
+    const paysByCust = new Map<string, LocalPayment[]>();
+    for (const p of allPays) {
+      if (!p.customer_id || p.sale_id || p.deleted_at) continue;
+      const arr = paysByCust.get(p.customer_id) ?? [];
+      arr.push(p);
+      paysByCust.set(p.customer_id, arr);
+    }
 
     const customersPayload = await Promise.all(
       linked.map(async (l) => {
         const cust = custMap.get(l.customerId);
+        const snap = cust
+          ? buildLedgerSnapshotFromData(cust, salesByCust.get(l.customerId) ?? [], paysByCust.get(l.customerId) ?? [])
+          : undefined;
         const [balanceMsg, salesMsg, paymentsMsg, historyMsg] = await Promise.all([
-          buildCustomerBalanceMessage(l.customerId, settings.businessName),
-          buildCustomerSalesText(l.customerId, settings.businessName),
-          buildCustomerPaymentsText(l.customerId, settings.businessName),
-          buildCustomerFullHistoryText(l.customerId, settings.businessName),
+          buildCustomerBalanceMessage(l.customerId, settings.businessName, snap),
+          buildCustomerSalesText(l.customerId, settings.businessName, snap),
+          buildCustomerPaymentsText(l.customerId, settings.businessName, snap),
+          buildCustomerFullHistoryText(l.customerId, settings.businessName, snap),
         ]);
         return {
           customerId: l.customerId,

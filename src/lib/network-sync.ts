@@ -446,6 +446,106 @@ export async function pushLocalChangesToNetwork(options?: {
         await markSyncKeysDone(keysToMark);
       };
 
+      const isNonRetryableDataError = (msg: string): boolean => {
+        const low = (msg || "").toLowerCase();
+        if (
+          low.includes("failed to fetch") ||
+          low.includes("network") ||
+          low.includes("timeout") ||
+          low.includes("abort") ||
+          low.includes("parol") ||
+          low.includes("could not find the function") ||
+          low.includes("migratsiyasi") ||
+          low.includes("topilmadi")
+        ) {
+          return false;
+        }
+        return true;
+      };
+
+      const quarantinedNotices: string[] = [];
+      const markQuarantinedSingleKey = async (
+        bp: LocalProduct[],
+        bc: LocalCustomer[],
+        bs: LocalSale[],
+        bpay: LocalPayment[],
+        bexp: LocalExpense[],
+        bret: LocalReturn[],
+        bhand: LocalCashHandover[]
+      ) => {
+        const keys: string[] = [];
+        for (const p of bp) keys.push(buildProductSyncKey(p));
+        for (const c of bc) keys.push(buildCustomerSyncKey(c));
+        for (const s of bs) {
+          const key = s.idempotency_key || s.id;
+          keys.push(`sale:${key}:${s.status}:${s.deleted_at || "a"}:${s.total_sale}:${s.amount_paid}`);
+        }
+        for (const p of bpay) {
+          const key = p.idempotency_key || p.id;
+          keys.push(`pay:${key}:${p.amount}:${p.method}:${p.deleted_at || "a"}`);
+        }
+        for (const e of bexp) keys.push(buildExpenseSyncKey(e));
+        for (const r of bret) keys.push(buildReturnSyncKey(r));
+        for (const h of bhand) keys.push(buildHandoverSyncKey(h));
+        if (keys.length > 0) await markSyncKeysDone(keys);
+      };
+
+      const pushWithSmartSplit = async (
+        bp: LocalProduct[],
+        bc: LocalCustomer[],
+        bs: LocalSale[],
+        bpay: LocalPayment[],
+        bexp: LocalExpense[],
+        bret: LocalReturn[],
+        bhand: LocalCashHandover[],
+        depth = 0
+      ): Promise<void> => {
+        const totalItems =
+          bp.length + bc.length + bs.length + bpay.length + bexp.length + bret.length + bhand.length;
+        try {
+          await sendBatch(bp, bc, bs, bpay, bexp, bret, bhand);
+        } catch (err) {
+          const msg = (err as Error)?.message || "Noma'lum xato";
+          if (!isNonRetryableDataError(msg) || totalItems <= 1 || depth >= 7) {
+            if (totalItems === 1 && isNonRetryableDataError(msg)) {
+              const singleLabel =
+                bs[0]?.customer_name ||
+                bc[0]?.name ||
+                bp[0]?.name ||
+                bpay[0]?.customer_name ||
+                bexp[0]?.category ||
+                bret[0]?.customer_name ||
+                "1 ta yozuv";
+              quarantinedNotices.push(`${singleLabel}: ${msg}`);
+              await markQuarantinedSingleKey(bp, bc, bs, bpay, bexp, bret, bhand).catch(() => {});
+              return;
+            }
+            throw err;
+          }
+          const mid = (n: number) => Math.ceil(n / 2);
+          await pushWithSmartSplit(
+            bp.slice(0, mid(bp.length)),
+            bc.slice(0, mid(bc.length)),
+            bs.slice(0, mid(bs.length)),
+            bpay.slice(0, mid(bpay.length)),
+            bexp.slice(0, mid(bexp.length)),
+            bret.slice(0, mid(bret.length)),
+            bhand.slice(0, mid(bhand.length)),
+            depth + 1
+          );
+          await pushWithSmartSplit(
+            bp.slice(mid(bp.length)),
+            bc.slice(mid(bc.length)),
+            bs.slice(mid(bs.length)),
+            bpay.slice(mid(bpay.length)),
+            bexp.slice(mid(bexp.length)),
+            bret.slice(mid(bret.length)),
+            bhand.slice(mid(bhand.length)),
+            depth + 1
+          );
+        }
+      };
+
       const maxSteps = Math.max(
         1,
         Math.ceil(products.length / CHUNK),
@@ -475,25 +575,29 @@ export async function pushLocalChangesToNetwork(options?: {
           bret.length > 0 ||
           bhand.length > 0
         ) {
-          await sendBatch(bp, bc, bs, bpay, bexp, bret, bhand);
+          await pushWithSmartSplit(bp, bc, bs, bpay, bexp, bret, bhand);
         }
       }
 
       const now = new Date().toISOString();
-      await saveSyncNetworkConfig({ lastPushAt: now, lastSyncError: null });
+      const quarantineSummary =
+        quarantinedNotices.length > 0
+          ? `${quarantinedNotices.length} ta muammoli yozuv ajratildi: ${quarantinedNotices[0]}`
+          : null;
+      await saveSyncNetworkConfig({ lastPushAt: now, lastSyncError: quarantineSummary });
       const { pendingCount: rem } = await getSyncOutboxPayload(false);
       emitState({
-        status: "synced",
+        status: quarantineSummary ? "error" : "synced",
         pendingCount: rem,
         lastSyncAt: now,
-        lastError: null,
+        lastError: quarantineSummary,
         workerName: config.workerName,
       });
       return {
-        ok: true,
+        ok: quarantinedNotices.length === 0,
         pushedSales: totalPushedSales,
         pushedPayments: payments.filter((p) => !p.sale_id).length,
-        message: `${totalPushedSales} ta sotuv va katalog sinxronlandi.`,
+        message: quarantineSummary || `${totalPushedSales} ta sotuv va katalog sinxronlandi.`,
       };
     } catch (e) {
       const msg = (e as Error).message || "Sinxronlashda xato";
@@ -645,7 +749,7 @@ function buildOverviewFromRecords(params: {
   }
 
   const completedSales = params.rawSales
-    .filter((s) => s.status !== "rolled_back")
+    .filter((s) => s.status !== "rolled_back" && !s.deleted_at)
     .map((s) => {
       const wId = s.worker_id || s.created_by || "local-owner";
       return {
@@ -658,6 +762,7 @@ function buildOverviewFromRecords(params: {
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 
   const normalizedPayments = params.rawPayments
+    .filter((p) => !p.deleted_at)
     .map((p) => {
       const wId = p.worker_id || p.created_by || "local-owner";
       return {

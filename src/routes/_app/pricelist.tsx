@@ -7,16 +7,24 @@ import { MoneyInput } from "@/components/ui/money-input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Download, Tag, Search, Printer, Pencil, Check, X, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
-import { fmtMoney, fmtNum } from "@/lib/format";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Download, Tag, Search, Printer, Pencil, Check, X, RotateCcw, Save, SlidersHorizontal, Users } from "lucide-react";
+import { fmtMoney, fmtNum, getProductUnit } from "@/lib/format";
 import { downloadCSV } from "@/lib/csv";
 import { StatCard } from "@/components/layout/StatCard";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { usePricelist, setDefaultMarkup, upsertOverride, deleteOverride, deleteAllOverrides } from "@/lib/use-pricelist";
-import { batchUpdateLocalPrices, listLocalProducts } from "@/lib/local-db";
+import {
+  batchUpdateLocalPrices,
+  deleteCustomerCustomPrice,
+  listCustomerCustomPrices,
+  listLocalCustomers,
+  listLocalProducts,
+  setCustomerCustomPrice,
+} from "@/lib/local-db";
 import { pushLocalChangesToNetwork } from "@/lib/network-sync";
-import { smartSearchMatch } from "@/lib/search-utils";
+import { rankCustomersSmart, smartSearchMatch } from "@/lib/search-utils";
 
 export const Route = createFileRoute("/_app/pricelist")({ component: PricelistPage });
 
@@ -33,6 +41,43 @@ function PricelistPage() {
   const [batchCost, setBatchCost] = useState<Record<string, string>>({});
   const [batchStock, setBatchStock] = useState<Record<string, string>>({});
   const [batchSaving, setBatchSaving] = useState(false);
+
+  // VIP / Customer & Kg pricing tab
+  const [vipCustomerQuery, setVipCustomerQuery] = useState("");
+  const [vipCustomerId, setVipCustomerId] = useState("");
+  const [vipDraft, setVipDraft] = useState<Record<string, string>>({});
+  const [vipKgDraft, setVipKgDraft] = useState<Record<string, string>>({});
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ["customers"],
+    queryFn: listLocalCustomers,
+  });
+
+  const { data: customerPrices = [], refetch: refetchVip } = useQuery({
+    queryKey: ["vip-customer-prices", vipCustomerId],
+    queryFn: () => listCustomerCustomPrices(vipCustomerId || undefined),
+    enabled: Boolean(vipCustomerId),
+  });
+
+  const vipRankedCustomers = useMemo(() => {
+    const q = vipCustomerQuery.trim();
+    return (q ? rankCustomersSmart(customers, q).map((r) => r.item) : customers).slice(0, 60);
+  }, [customers, vipCustomerQuery]);
+
+  const vipSelectedCustomer = useMemo(
+    () => customers.find((c) => c.id === vipCustomerId) ?? null,
+    [customers, vipCustomerId]
+  );
+
+  const vipPriceMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of customerPrices) {
+      if (r.customer_id !== vipCustomerId) continue;
+      if (r.unit) m.set(`${r.product_id}::${r.unit}`, r.sell_price);
+      else m.set(r.product_id, r.sell_price);
+    }
+    return m;
+  }, [customerPrices, vipCustomerId]);
 
   const setMarkupSafe = async (n: number) => {
     try {
@@ -249,6 +294,171 @@ function PricelistPage() {
       />
 
       <div className="p-3 lg:p-6 pb-24 lg:pb-6 space-y-4">
+        <Tabs defaultValue="general" className="space-y-4">
+          <TabsList className="grid w-full max-w-md grid-cols-2">
+            <TabsTrigger value="general" className="text-xs gap-1.5">
+              <Tag className="h-3.5 w-3.5" /> Umumiy narxnoma
+            </TabsTrigger>
+            <TabsTrigger value="vip" className="text-xs gap-1.5">
+              <Users className="h-3.5 w-3.5" /> VIP Mijoz &amp; Kg narxlar
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="vip" className="space-y-3">
+            <div className="rounded-lg border bg-card p-3 sm:p-4 space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">1. Mijozni tanlang (Aqlli qidiruv)</Label>
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      className="pl-8 h-9 text-xs"
+                      placeholder="Ism, manzil, telefon..."
+                      value={vipCustomerQuery}
+                      onChange={(e) => setVipCustomerQuery(e.target.value)}
+                    />
+                  </div>
+                  <div className="max-h-36 overflow-y-auto rounded-md border divide-y bg-background">
+                    {vipRankedCustomers.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setVipCustomerId(c.id);
+                          setVipDraft({});
+                          setVipKgDraft({});
+                        }}
+                        className={cn(
+                          "w-full px-2.5 py-1.5 text-left text-xs flex items-center justify-between hover:bg-muted/40",
+                          vipCustomerId === c.id && "bg-primary/12 text-primary font-semibold"
+                        )}
+                      >
+                        <span className="truncate">{c.name}</span>
+                        {c.phone && <span className="text-[10px] font-mono text-muted-foreground shrink-0 ml-2">{c.phone}</span>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-dashed bg-muted/20 p-3 flex flex-col justify-center space-y-1 text-xs">
+                  <div className="font-semibold text-foreground">
+                    {vipSelectedCustomer ? `Tanlangan mijoz: ${vipSelectedCustomer.name}` : "Mijoz tanlanmagan"}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Bu yerda har bir do&apos;kon uchun alohida asosiy birlik (dona/pachka) hamda <b>kg narxi</b>ni
+                    belgilashingiz mumkin. Kassada bu mijozni tanlasangiz, narxlar avtomatik qo&apos;llanadi.
+                  </p>
+                </div>
+              </div>
+
+              {vipSelectedCustomer && (
+                <div className="rounded-lg border overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/50 text-muted-foreground border-b">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Mahsulot</th>
+                        <th className="px-3 py-2 text-right">Asosiy narx</th>
+                        <th className="px-3 py-2 text-right">Mijoz narxi (asosiy)</th>
+                        <th className="px-3 py-2 text-right">Mijoz Kg narxi</th>
+                        <th className="px-3 py-2 text-right">Amal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {filtered.map((r) => {
+                        const prod = (products ?? []).find((x) => x.id === r.product_id);
+                        const baseU = getProductUnit(r.name, r.category, prod?.unit);
+                        const curVipBase = vipPriceMap.get(`${r.product_id}::${baseU}`) ?? vipPriceMap.get(r.product_id);
+                        const curVipKg = vipPriceMap.get(`${r.product_id}::kg`);
+                        const baseVal = vipDraft[r.product_id] ?? (curVipBase !== undefined ? String(curVipBase) : "");
+                        const kgVal = vipKgDraft[r.product_id] ?? (curVipKg !== undefined ? String(curVipKg) : "");
+                        return (
+                          <tr key={r.product_id} className="hover:bg-muted/20">
+                            <td className="px-3 py-2 font-medium">
+                              <div>{r.name}</div>
+                              <div className="text-[10px] text-muted-foreground">Birlik: {baseU}</div>
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                              {fmtMoney(r.sell)}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <MoneyInput
+                                placeholder={String(r.sell)}
+                                value={baseVal}
+                                onValueChange={(v) => setVipDraft((p) => ({ ...p, [r.product_id]: v }))}
+                                className="h-8 w-28 ml-auto text-right font-mono text-xs"
+                              />
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <MoneyInput
+                                placeholder={prod?.kg_sell_price ? String(prod.kg_sell_price) : "Kg narxi"}
+                                value={kgVal}
+                                onValueChange={(v) => setVipKgDraft((p) => ({ ...p, [r.product_id]: v }))}
+                                className="h-8 w-28 ml-auto text-right font-mono text-xs"
+                              />
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-[11px]"
+                                  onClick={async () => {
+                                    const bNum = Number(baseVal);
+                                    const kNum = Number(kgVal);
+                                    if (baseVal.trim() && Number.isFinite(bNum) && bNum >= 0) {
+                                      await setCustomerCustomPrice(vipSelectedCustomer.id, r.product_id, bNum, baseU);
+                                    }
+                                    if (kgVal.trim() && Number.isFinite(kNum) && kNum >= 0) {
+                                      await setCustomerCustomPrice(vipSelectedCustomer.id, r.product_id, kNum, "kg");
+                                    }
+                                    await refetchVip();
+                                    await qc.invalidateQueries({ queryKey: ["customer-last-prices"] });
+                                    toast.success(`${vipSelectedCustomer.name}: "${r.name}" VIP narxi saqlandi`);
+                                  }}
+                                >
+                                  <Save className="h-3 w-3 mr-1" /> Saqlash
+                                </Button>
+                                {(curVipBase !== undefined || curVipKg !== undefined) && (
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 text-rose-500"
+                                    title="VIP narxni tozalash"
+                                    onClick={async () => {
+                                      await deleteCustomerCustomPrice(vipSelectedCustomer.id, r.product_id, baseU);
+                                      await deleteCustomerCustomPrice(vipSelectedCustomer.id, r.product_id, "kg");
+                                      setVipDraft((p) => {
+                                        const n = { ...p };
+                                        delete n[r.product_id];
+                                        return n;
+                                      });
+                                      setVipKgDraft((p) => {
+                                        const n = { ...p };
+                                        delete n[r.product_id];
+                                        return n;
+                                      });
+                                      await refetchVip();
+                                      await qc.invalidateQueries({ queryKey: ["customer-last-prices"] });
+                                      toast.info("VIP narx o'chirildi");
+                                    }}
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </TabsContent>
+
+          <TabsContent value="general" className="space-y-4">
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           <StatCard label="Jami mahsulotlar" value={String(filtered.length)} icon={<Tag className="h-4 w-4" />} />
           <StatCard label="Umumiy narx belgilangan" value={String(customCount)} icon={<Tag className="h-4 w-4" />} accent="success" />
@@ -524,6 +734,8 @@ function PricelistPage() {
             </table>
           </div>
         </div>
+          </TabsContent>
+        </Tabs>
       </div>
     </>
   );

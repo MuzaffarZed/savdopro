@@ -69,6 +69,7 @@ interface DailyEggPriceDialogProps {
     total: number;
     minCost: number;
     totalValue: number;
+    sell_price?: number;
   }>;
 }
 
@@ -104,21 +105,21 @@ export function DailyEggPriceDialog({
   useEffect(() => {
     if (open) {
       if (d1Item) {
-        const cur = overrides[d1Item.product_id]?.price ?? 43000;
+        const cur = overrides[d1Item.product_id]?.price ?? ((d1Item.sell_price ?? 0) > 0 ? d1Item.sell_price! : 43000);
         setD1Price(String(Math.round(cur)));
       } else {
         setD1Price("43000");
       }
 
       if (d2Item) {
-        const cur = overrides[d2Item.product_id]?.price ?? 42000;
+        const cur = overrides[d2Item.product_id]?.price ?? ((d2Item.sell_price ?? 0) > 0 ? d2Item.sell_price! : 42000);
         setD2Price(String(Math.round(cur)));
       } else {
         setD2Price("42000");
       }
 
       if (d3Item) {
-        const cur = overrides[d3Item.product_id]?.price ?? 41000;
+        const cur = overrides[d3Item.product_id]?.price ?? ((d3Item.sell_price ?? 0) > 0 ? d3Item.sell_price! : 41000);
         setD3Price(String(Math.round(cur)));
       } else {
         setD3Price("41000");

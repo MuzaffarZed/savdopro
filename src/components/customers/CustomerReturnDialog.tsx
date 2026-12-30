@@ -137,6 +137,7 @@ export function CustomerReturnDialog({
           product_id: r.product_id,
           quantity: r.quantity,
           unit_price: r.unit_price,
+          unit: r.unit,
         })),
         note: note.trim() || null,
       });
@@ -216,7 +217,7 @@ export function CustomerReturnDialog({
           {rows.length > 0 && (
             <div className="space-y-2">
               {rows.map((r, idx) => (
-                <div key={r.product_id} className="rounded-xl border border-border bg-muted/30 p-2.5 space-y-2">
+                <div key={`${r.product_id}::${r.unit}`} className="rounded-xl border border-border bg-muted/30 p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold truncate">{r.product_name}</span>
                     <button

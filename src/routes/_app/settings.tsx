@@ -19,7 +19,24 @@ import {
   Sun,
   Moon,
   Palette,
+  Lock,
+  ShieldCheck,
+  DatabaseBackup,
+  BookOpen,
+  Trash2,
 } from "lucide-react";
+import { exportFullBackup } from "@/lib/local-db";
+import { saveExportBlob, saveNativeAutoBackup } from "@/lib/native-bridge";
+import { localDateISO } from "@/lib/format";
+import {
+  clearSafetyPin,
+  getLastAutoBackupMeta,
+  isSafetyPinEnabled,
+  saveAutoBackupMeta,
+  setSafetyPin,
+  verifySafetyPin,
+} from "@/lib/safety-pin";
+import { WorkerHelpDialog } from "@/components/help/WorkerHelpDialog";
 import { toast } from "sonner";
 import {
   applyFeaturePreset,
@@ -80,6 +97,12 @@ function SettingsPage() {
   const flags = useFeatureFlags();
   const themeCfg = useThemeConfig();
   const [search, setSearch] = useState("");
+  const [pinEnabled, setPinEnabled] = useState<boolean>(() => isSafetyPinEnabled());
+  const [pinInput, setPinInput] = useState("");
+  const [currentPinInput, setCurrentPinInput] = useState("");
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupMeta, setBackupMeta] = useState(() => getLastAutoBackupMeta());
 
   const enabledCount = useMemo(
     () => FEATURE_CATALOG.filter((f) => flags[f.key]).length,
@@ -230,6 +253,171 @@ function SettingsPage() {
             })}
           </div>
         </div>
+
+        {/* Xavfsizlik PIN, Avto-Zaxira va 1 daqiqalik Qo'llanma */}
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="h-8 w-8 rounded-lg bg-amber-500/12 border border-amber-500/25 flex items-center justify-center shrink-0">
+                  <Lock className="h-4 w-4 text-amber-500" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold">Boshliq Xavfsizlik PIN-kodi</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Mijoz, eski sotuv va to&apos;lovlarni o&apos;chirishdan himoya qiladi
+                  </div>
+                </div>
+              </div>
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-[10px] shrink-0",
+                  pinEnabled ? "border-emerald-500/40 text-emerald-500 bg-emerald-500/10" : "text-muted-foreground"
+                )}
+              >
+                {pinEnabled ? "Himoya faol" : "O'chiq"}
+              </Badge>
+            </div>
+
+            {pinEnabled ? (
+              <div className="space-y-2">
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={currentPinInput}
+                  onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Joriy PIN-kodni kiriting (o'chirish uchun)..."
+                  className="h-9 text-xs font-mono"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full h-8 text-xs gap-1.5 border-rose-500/40 text-rose-500 hover:bg-rose-500/10"
+                  onClick={() => {
+                    if (!verifySafetyPin(currentPinInput)) {
+                      toast.error("Joriy PIN-kod noto'g'ri");
+                      return;
+                    }
+                    clearSafetyPin();
+                    setPinEnabled(false);
+                    setCurrentPinInput("");
+                    toast.success("Xavfsizlik PIN-kodi o'chirildi");
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> PIN-himoyani o&apos;chirish
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ""))}
+                  placeholder="4–8 xonali yangi PIN (masalan: 1234)"
+                  className="h-9 text-xs font-mono flex-1"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-9 text-xs gap-1 shrink-0"
+                  onClick={() => {
+                    try {
+                      setSafetyPin(pinInput);
+                      setPinEnabled(true);
+                      setPinInput("");
+                      toast.success("Boshliq PIN-kodi o'rnatildi!");
+                    } catch (e) {
+                      toast.error((e as Error).message);
+                    }
+                  }}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> Yoqish
+                </Button>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="h-8 w-8 rounded-lg bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center shrink-0">
+                  <DatabaseBackup className="h-4 w-4 text-emerald-500" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold">Avto-Zaxira Vault &amp; Qo&apos;llanma</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {backupMeta
+                      ? `Oxirgi avto-nusxa: ${new Date(backupMeta.savedAt).toLocaleString("uz-UZ")} (${backupMeta.salesCount} sotuv)`
+                      : "Download/SavdoPro_Backup papkasiga avtomatik yoziladi"}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={backingUp}
+                className="h-9 text-xs gap-1.5"
+                onClick={async () => {
+                  setBackingUp(true);
+                  try {
+                    const bundle = await exportFullBackup();
+                    const jsonText = JSON.stringify(bundle, null, 2);
+                    const fileName = `SavdoPro_AutoBackup_${localDateISO(new Date())}.json`;
+                    const nativeOk = saveNativeAutoBackup(fileName, jsonText);
+                    if (!nativeOk) {
+                      await saveExportBlob(
+                        new Blob([jsonText], { type: "application/json;charset=utf-8" }),
+                        fileName,
+                        "application/json"
+                      );
+                    }
+                    const meta = {
+                      savedAt: new Date().toISOString(),
+                      fileName,
+                      salesCount: bundle.data?.sales?.length ?? 0,
+                      customersCount: bundle.data?.customers?.length ?? 0,
+                      nativeSaved: nativeOk,
+                    };
+                    saveAutoBackupMeta(meta, jsonText);
+                    setBackupMeta(meta);
+                    toast.success("To'liq xavfsizlik zaxirasi saqlandi!", {
+                      description: nativeOk
+                        ? `Download/SavdoPro_Backup/${fileName}`
+                        : fileName,
+                    });
+                  } catch (e) {
+                    toast.error((e as Error).message || "Zaxira saqlanmadi");
+                  } finally {
+                    setBackingUp(false);
+                  }
+                }}
+              >
+                <DatabaseBackup className="h-3.5 w-3.5 text-emerald-500" />
+                {backingUp ? "Saqlanmoqda..." : "Hozir zaxiralash"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 text-xs gap-1.5 border-primary/40 text-primary"
+                onClick={() => setHelpOpen(true)}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Xodim qo&apos;llanmasi
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <WorkerHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
 
         {/* Tezkor rejimlar (Presets) */}
         <div className="space-y-2">

@@ -8,6 +8,7 @@ import {
   listLocalPayments,
   listLocalReturns,
   listLocalSales,
+  mergeLocalCustomers,
   processLocalDebtPayment,
   rollbackOrDeleteLocalSale,
   updateLocalCustomer,
@@ -69,6 +70,7 @@ import {
   Star,
   History,
   RotateCcw,
+  GitMerge,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -111,8 +113,10 @@ import {
   sendDeviceSms,
 } from "@/lib/native-bridge";
 import { printDebtPaymentReceipt, printAktSverka } from "@/lib/receipt";
-import { smartSearchMatch, matchPhone } from "@/lib/search-utils";
+import { rankCustomersSmart } from "@/lib/search-utils";
 import { useFeatureFlags } from "@/lib/feature-settings";
+import { BossPinPromptDialog } from "@/components/safety/BossPinPromptDialog";
+import { isSafetyPinEnabled } from "@/lib/safety-pin";
 const LocationPicker = lazy(() =>
   import("@/components/LocationPicker").then((m) => ({ default: m.LocationPicker })),
 );
@@ -217,6 +221,10 @@ function CustomersPage() {
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [deletePayId, setDeletePayId] = useState<string | null>(null);
   const [rollbackId, setRollbackId] = useState<string | null>(null);
+  const [pinAction, setPinAction] = useState<{ label: string; run: () => void } | null>(null);
+  const [mergeSource, setMergeSource] = useState<{ id: string; name: string; balance: number } | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string>("");
+  const [merging, setMerging] = useState(false);
   const [editCustomer, setEditCustomer] = useState<{
     id: string;
     name: string;
@@ -678,26 +686,24 @@ function CustomersPage() {
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim();
-    return (customers ?? [])
-      .filter((c) => {
-        const matchesSearch = !q || smartSearchMatch(c.name, q) || matchPhone(c.phone, q);
-        if (!matchesSearch) return false;
-        const bal = Number(c.balance || 0);
-        const limit = Number(c.credit_limit ?? 0);
-        const isDueToday =
-          bal > 0 &&
-          ((limit > 0 && bal > limit) || Boolean(c.debt_promise_date && c.debt_promise_date <= todayIso));
-        if (balanceFilter === "due_today") return isDueToday;
-        if (balanceFilter === "unvisited_today") return !visitedTodayIds.has(c.id);
-        if (balanceFilter === "debtors") return bal > 0;
-        if (balanceFilter === "credit") return bal < 0;
-        if (balanceFilter === "settled") return bal === 0;
-        return true;
-      })
-      .sort((a, b) => {
-        if (balanceFilter === "due_today") return Number(b.balance) - Number(a.balance);
-        return 0;
-      });
+    const baseList = q ? rankCustomersSmart(customers ?? [], q).map((r) => r.item) : (customers ?? []);
+    const matchedByBalance = baseList.filter((c) => {
+      const bal = Number(c.balance || 0);
+      const limit = Number(c.credit_limit ?? 0);
+      const isDueToday =
+        bal > 0 &&
+        ((limit > 0 && bal > limit) || Boolean(c.debt_promise_date && c.debt_promise_date <= todayIso));
+      if (balanceFilter === "due_today") return isDueToday;
+      if (balanceFilter === "unvisited_today") return !visitedTodayIds.has(c.id);
+      if (balanceFilter === "debtors") return bal > 0;
+      if (balanceFilter === "credit") return bal < 0;
+      if (balanceFilter === "settled") return bal === 0;
+      return true;
+    });
+    if (!q && balanceFilter === "due_today") {
+      return [...matchedByBalance].sort((a, b) => Number(b.balance) - Number(a.balance));
+    }
+    return matchedByBalance;
   }, [customers, deferredSearch, balanceFilter, todayIso, visitedTodayIds]);
 
   const visibleCustomers = useMemo(
@@ -1738,6 +1744,25 @@ function CustomersPage() {
                     <Trash2 className="h-3 w-3" /> O'chir
                   </Button>
                 </div>
+                {isSuperAdmin && (customers?.length ?? 0) > 1 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full h-8 text-xs gap-1.5 border-amber-500/40 text-amber-700 dark:text-amber-300"
+                    onClick={() => {
+                      setMergeSource({
+                        id: quickCustomer.id,
+                        name: quickCustomer.name,
+                        balance: Number(quickCustomer.balance || 0),
+                      });
+                      setMergeTargetId("");
+                      setQuickId(null);
+                    }}
+                  >
+                    <GitMerge className="h-3.5 w-3.5" /> Dublikat bo&apos;lsa boshqa mijozga birlashtirish
+                  </Button>
+                )}
 
                 {/* Recent sales — summary + expandable */}
                 {(() => {
@@ -1954,7 +1979,7 @@ function CustomersPage() {
                             </div>
                           )}
                         </div>
-                        {isSuperAdmin && (
+                        {isSuperAdmin && !p.sale_id && (
                           <div className="flex items-center gap-1">
                             <Button
                               size="icon"
@@ -2180,7 +2205,17 @@ function CustomersPage() {
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={() => {
-                if (removeId) remove.mutate(removeId);
+                if (removeId) {
+                  const idToRemove = removeId;
+                  if (isSafetyPinEnabled()) {
+                    setPinAction({
+                      label: "Mijozni o'chirish (Boshliq PIN)",
+                      run: () => remove.mutate(idToRemove),
+                    });
+                  } else {
+                    remove.mutate(idToRemove);
+                  }
+                }
                 setRemoveId(null);
               }}
             >
@@ -2365,8 +2400,14 @@ function CustomersPage() {
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={() => {
-                if (deletePayId) deletePay.mutate(deletePayId);
+                if (!deletePayId) return;
+                const pid = deletePayId;
                 setDeletePayId(null);
+                if (isSafetyPinEnabled()) {
+                  setPinAction({ label: "To'lovni o'chirish (Boshliq PIN)", run: () => deletePay.mutate(pid) });
+                } else {
+                  deletePay.mutate(pid);
+                }
               }}
             >
               O'chirish
@@ -2388,7 +2429,17 @@ function CustomersPage() {
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={() => {
-                if (rollbackId) rollbackSale.mutate(rollbackId);
+                if (rollbackId) {
+                  const sid = rollbackId;
+                  if (isSafetyPinEnabled()) {
+                    setPinAction({
+                      label: "Sotuvni bekor qilish (Boshliq PIN)",
+                      run: () => rollbackSale.mutate(sid),
+                    });
+                  } else {
+                    rollbackSale.mutate(sid);
+                  }
+                }
                 setRollbackId(null);
               }}
             >
@@ -2905,6 +2956,78 @@ function CustomersPage() {
         open={!!returnCustomer}
         onOpenChange={(v) => !v && setReturnCustomer(null)}
         onCompleted={() => qc.invalidateQueries()}
+      />
+
+      {/* Dublikat mijozni asosiy kartaga birlashtirish (SuperAdmin) */}
+      <Dialog open={!!mergeSource} onOpenChange={(v) => !v && setMergeSource(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <GitMerge className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              Mijoz kartalarini birlashtirish
+            </DialogTitle>
+            <DialogDescription>
+              <b>{mergeSource?.name}</b> ({fmtMoney(mergeSource?.balance ?? 0)}) dagi barcha xarid, to&apos;lov va
+              qarzlar tanlangan asosiy mijozga o&apos;tkaziladi, bu dublikat karta esa arxivlanadi.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <div className="space-y-1.5">
+              <Label>Qaysi asosiy mijozga qo&apos;shilsin?</Label>
+              <Select value={mergeTargetId} onValueChange={setMergeTargetId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Asosiy mijozni tanlang..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {(customers ?? [])
+                    .filter((c) => c.id !== mergeSource?.id)
+                    .map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name} ({fmtMoney(c.balance)})
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMergeSource(null)}>
+              Bekor
+            </Button>
+            <Button
+              disabled={!mergeTargetId || merging}
+              onClick={async () => {
+                if (!mergeSource || !mergeTargetId) return;
+                setMerging(true);
+                try {
+                  const res = await mergeLocalCustomers(mergeSource.id, mergeTargetId);
+                  await qc.invalidateQueries();
+                  toast.success(
+                    `Birlashtirildi (${res.mergedSales} sotuv, ${res.mergedPayments} to'lov). Yangi balans: ${fmtMoney(res.targetBalance)}`
+                  );
+                  setMergeSource(null);
+                  setQuickId(mergeTargetId);
+                } catch (e) {
+                  toast.error((e as Error).message);
+                } finally {
+                  setMerging(false);
+                }
+              }}
+            >
+              {merging ? "Birlashtirilmoqda..." : "Birlashtirish"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <BossPinPromptDialog
+        open={!!pinAction}
+        onOpenChange={(v) => !v && setPinAction(null)}
+        title={pinAction?.label}
+        onVerified={() => {
+          pinAction?.run();
+          setPinAction(null);
+        }}
       />
     </>
   );

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Building2, Download, FileText, Filter, Loader2, Printer } from "lucide-react";
+import { Building2, Calculator, Download, FileText, Filter, Loader2, Printer } from "lucide-react";
+import { CashCounterDialog } from "@/components/cash/CashCounterDialog";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,6 +47,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
   const currentBusinessDay = useBusinessDayRollover(date, setDate);
   const [branchId, setBranchId] = useState<string>("all");
   const [colScope, setColScope] = useState<ColumnScope>("sold");
+  const [counterOpen, setCounterOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<"pdf" | "csv" | "print" | null>(null);
   const exportNowRef = useRef<(format: "pdf" | "csv" | "print") => Promise<void>>(async () => {});
 
@@ -218,10 +220,35 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
     return candidates.sort(compareProductsOrder).map(({ name, unit }) => ({ name, unit }));
   }, [products, sales, colScope]);
 
+  const formatUnitMapText = (
+    unitMap: Record<string, number> | undefined,
+    defaultUnit: string,
+    compact = false
+  ): string => {
+    if (!unitMap) return "";
+    const entries = Object.entries(unitMap).filter(([, qty]) => qty > 0);
+    if (entries.length === 0) return "";
+    if (entries.length === 1) {
+      const [u, q] = entries[0];
+      const qStr = String(roundQty(q));
+      if (u === defaultUnit) return qStr;
+      return compact ? `${qStr}${u === "kg" ? "kg" : u}` : `${qStr} ${u}`;
+    }
+    const ordered = [...entries].sort(([a], [b]) => (a === defaultUnit ? -1 : b === defaultUnit ? 1 : a.localeCompare(b)));
+    return ordered
+      .map(([u, q]) => {
+        const qStr = String(roundQty(q));
+        if (u === defaultUnit && compact) return qStr;
+        return compact ? `${qStr}${u}` : `${qStr} ${u}`;
+      })
+      .join(compact ? "/" : " + ");
+  };
+
   type Row = {
     customerId: string;
     customerName: string;
     productQty: Map<string, number>;
+    productUnits: Map<string, Record<string, number>>;
     summa: number;
     naqd: number;
     click: number;
@@ -243,6 +270,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
           customerId: id,
           customerName: cust?.name ?? fallbackName ?? (isUnassigned ? "Mijozsiz sotuv" : "Mijoz"),
           productQty: new Map(),
+          productUnits: new Map(),
           summa: 0,
           naqd: 0,
           click: 0,
@@ -276,8 +304,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       if (ts < r.firstSaleAt) r.firstSaleAt = ts;
 
       for (const it of s.items ?? []) {
+        const q = Number(it.quantity || 0);
         const prevQty = r.productQty.get(it.product_name) ?? 0;
-        r.productQty.set(it.product_name, roundQty(prevQty + Number(it.quantity || 0)));
+        r.productQty.set(it.product_name, roundQty(prevQty + q));
+        const unitName = getProductUnit(it.product_name, null, it.unit);
+        const curMap = r.productUnits.get(it.product_name) ?? {};
+        curMap[unitName] = roundQty((curMap[unitName] ?? 0) + q);
+        r.productUnits.set(it.product_name, curMap);
       }
     }
 
@@ -324,6 +357,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       debtReturns: 0,
       customerBalance: 0,
       productQty: new Map<string, number>(),
+      productUnits: new Map<string, Record<string, number>>(),
     };
     for (const r of rows) {
       t.summa += r.summa;
@@ -335,6 +369,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       t.customerBalance += r.customerBalance;
       r.productQty.forEach((qty, name) => {
         t.productQty.set(name, roundQty((t.productQty.get(name) ?? 0) + qty));
+      });
+      r.productUnits.forEach((uMap, name) => {
+        const agg = t.productUnits.get(name) ?? {};
+        for (const [u, q] of Object.entries(uMap)) {
+          agg[u] = roundQty((agg[u] ?? 0) + q);
+        }
+        t.productUnits.set(name, agg);
       });
     }
     return { ...t, eskiQarz: t.customerBalance - t.qarz + t.eskiQarzTolovi + t.debtReturns };
@@ -354,11 +395,13 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
       const lower = p.name.toLowerCase();
       const unitAlreadyInName =
         lower.includes(p.unit.toLowerCase()) || p.unit === "dona";
+      const totalUnitTxt = formatUnitMapText(totals.productUnits.get(p.name), p.unit, true);
       cols.push({
         header: unitAlreadyInName ? p.name : `${p.name}\n(${p.unit})`,
         key: `p_${p.name}`,
         align: "center",
         number: true,
+        footerText: totalUnitTxt,
         columnGroup: "product",
       });
     });
@@ -376,8 +419,8 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
     const data: Array<Record<string, unknown>> = rows.map((r, i) => {
       const base: Record<string, unknown> = { n: i + 1, mijoz: r.customerName };
       productOrder.forEach((p) => {
-        const q = r.productQty.get(p.name) ?? 0;
-        base[`p_${p.name}`] = q || "";
+        const txt = formatUnitMapText(r.productUnits.get(p.name), p.unit, true);
+        base[`p_${p.name}`] = txt || "";
       });
       base.summa = r.summa;
       base.naqd = r.naqd;
@@ -391,7 +434,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
     if (includeTotalRow) {
       const totalRow: Record<string, unknown> = { n: "", mijoz: "JAMI" };
       productOrder.forEach((p) => {
-        totalRow[`p_${p.name}`] = totals.productQty.get(p.name) ?? "";
+        totalRow[`p_${p.name}`] = formatUnitMapText(totals.productUnits.get(p.name), p.unit, true) || "";
       });
       totalRow.summa = totals.summa;
       totalRow.naqd = totals.naqd;
@@ -454,6 +497,7 @@ export function DailyReport({ embedded = false }: DailyReportProps) {
         const footCells = cols
           .map((c, idx) => {
             if (idx === 1) return `<td class="left">JAMI</td>`;
+            if (c.footerText !== undefined) return `<td class="right">${escapeHtml(c.footerText)}</td>`;
             if (!(c.money || c.number) || c.noTotal) return `<td></td>`;
             const sum = exportRows.reduce((acc, r) => acc + (Number(r[c.key]) || 0), 0);
             const valStr = c.money ? fmtPlain(sum) : sum ? String(roundQty(sum)) : "";
@@ -872,6 +916,15 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
                     cashSettlement.cashRefunds
                 )}
               </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setCounterOpen(true)}
+                className="mt-1.5 h-7 text-[11px] gap-1 border-emerald-600/40 bg-background/70 text-emerald-700 dark:text-emerald-300 w-fit"
+              >
+                <Calculator className="h-3 w-3" /> Pul sanash (Kupyura)
+              </Button>
             </div>
           </div>
         </div>
@@ -917,10 +970,17 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
                       {r.customerName}
                     </td>
                       {productOrder.map((p) => {
-                        const q = r.productQty.get(p.name) ?? 0;
+                        const txt = formatUnitMapText(r.productUnits.get(p.name), p.unit, false);
+                        const hasKg = Boolean(r.productUnits.get(p.name)?.kg && p.unit !== "kg");
                         return (
-                          <td key={p.name} className="px-2 py-2 text-right tabular-nums font-mono">
-                            {q ? q : <span className="text-muted-foreground/30">—</span>}
+                          <td
+                            key={p.name}
+                            className={cn(
+                              "px-2 py-2 text-right tabular-nums font-mono whitespace-nowrap",
+                              hasKg && "text-amber-500 font-semibold"
+                            )}
+                          >
+                            {txt ? txt : <span className="text-muted-foreground/30">—</span>}
                           </td>
                         );
                       })}
@@ -959,11 +1019,14 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
                 <tr className="border-t-2 border-primary/40 bg-muted/60 font-semibold">
                   <td className="px-2 py-2"></td>
                   <td className="px-2 py-2">JAMI</td>
-                  {productOrder.map((p) => (
-                    <td key={p.name} className="px-2 py-2 text-right tabular-nums font-mono">
-                      {totals.productQty.get(p.name) ?? ""}
-                    </td>
-                  ))}
+                  {productOrder.map((p) => {
+                    const totTxt = formatUnitMapText(totals.productUnits.get(p.name), p.unit, false);
+                    return (
+                      <td key={p.name} className="px-2 py-2 text-right tabular-nums font-mono whitespace-nowrap">
+                        {totTxt}
+                      </td>
+                    );
+                  })}
                   <td className="px-2 py-2 text-right tabular-nums font-mono">{fmtMoney(totals.summa)}</td>
                   <td className="px-2 py-2 text-right tabular-nums font-mono text-emerald-400">
                     {fmtMoney(totals.naqd)}
@@ -990,6 +1053,17 @@ tfoot td{background:#0f172a;color:#fff;font-weight:700;font-variant-numeric:tabu
           Dasturchi: MuzaffarZed
         </div>
       </div>
+
+      <CashCounterDialog
+        open={counterOpen}
+        onOpenChange={setCounterOpen}
+        expectedCash={
+          totals.naqd -
+          cashSettlement.companyExp -
+          cashSettlement.personalExp -
+          cashSettlement.cashRefunds
+        }
+      />
     </div>
   );
 }

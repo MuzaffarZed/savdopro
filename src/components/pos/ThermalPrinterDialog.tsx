@@ -50,7 +50,7 @@ export function ThermalPrinterDialog({
         </DialogHeader>
 
         {!isAndroidNativeApp() ? (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200">
             To'g'ridan-to'g'ri Bluetooth ESC/POS printer faqat <b>SavdoPro Android APK</b> ilovasida ishlaydi (kompyuter brauzerida standart tizim chop etish oynasi ishlatiladi).
           </div>
         ) : (

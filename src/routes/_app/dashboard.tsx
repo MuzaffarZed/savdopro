@@ -21,8 +21,12 @@ import {
   Clock,
   ShieldCheck,
   Download,
+  Bot,
 } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
+import { OfflineAiDialog } from "@/components/ai/OfflineAiDialog";
+import { analyzeLocalBusinessOffline } from "@/lib/offline-ai";
+import { useFeatureFlags } from "@/lib/feature-settings";
 import { StatCard } from "@/components/layout/StatCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,8 +42,10 @@ import {
   listLocalCustomers,
   listLocalExpenses,
   listLocalPayments,
+  listLocalProducts,
   listLocalReturns,
   listLocalSales,
+  listLocalTelegramOrders,
 } from "@/lib/local-db";
 import { saveExportBlob } from "@/lib/native-bridge";
 import { toast } from "sonner";
@@ -51,7 +57,10 @@ export const Route = createFileRoute("/_app/dashboard")({
 });
 
 function DashboardPage() {
+  const features = useFeatureFlags();
   const [prodTab, setProdTab] = useState<"sold" | "pinned" | "chart">("sold");
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiDefaultTab, setAiDefaultTab] = useState<"command" | "forecast" | "risk" | "qa">("forecast");
 
   const today = useBusinessDayRollover();
   const yesterday = localDateISO(today, -1);
@@ -104,6 +113,37 @@ function DashboardPage() {
     queryKey: ["local-db-stats"],
     queryFn: getLocalDBStats,
   });
+
+  const { data: allProducts = [] } = useQuery({
+    queryKey: ["products"],
+    queryFn: listLocalProducts,
+    enabled: features.offlineAiAssistant,
+  });
+
+  const { data: allTgOrders = [] } = useQuery({
+    queryKey: ["telegram-orders"],
+    queryFn: () => listLocalTelegramOrders(),
+    enabled: features.offlineAiAssistant,
+  });
+
+  const { data: sevenDaySales = [] } = useQuery({
+    queryKey: ["dash-sales-7d", today],
+    queryFn: () => listLocalSales({ fromTs: Date.now() - 7 * 86_400_000, includeRolledBack: false }),
+    enabled: features.offlineAiAssistant,
+  });
+
+  const aiBrief = useMemo(() => {
+    if (!features.offlineAiAssistant) return null;
+    return analyzeLocalBusinessOffline({
+      products: allProducts,
+      customers,
+      sales: sevenDaySales,
+      payments: todayPayments,
+      expenses: todayExpenses,
+      returns: todayReturns,
+      telegramOrders: allTgOrders,
+    });
+  }, [features.offlineAiAssistant, allProducts, customers, sevenDaySales, todayPayments, todayExpenses, todayReturns, allTgOrders]);
 
   const [backingUp, setBackingUp] = useState(false);
   const needsBackupReminder = useMemo(() => {
@@ -257,6 +297,20 @@ function DashboardPage() {
               <Clock className="h-3 w-3 mr-1" />
               {activeShift ? "Smena ochiq" : "Mustaqil kassa"}
             </Badge>
+            {features.offlineAiAssistant && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setAiDefaultTab("forecast");
+                  setAiOpen(true);
+                }}
+                className="gap-1.5 border-primary/40 text-primary"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                Oflayn AI
+              </Button>
+            )}
             <Button size="sm" asChild>
               <Link to="/pos">
                 <ShoppingCart className="h-3.5 w-3.5 mr-1.5" />
@@ -320,6 +374,60 @@ function DashboardPage() {
           accent={kpi.dueTodayCount > 0 ? "destructive" : kpi.totalDebt > 0 ? "warning" : "primary"}
         />
       </div>
+
+      {features.offlineAiAssistant && aiBrief && (
+        <div
+          data-testid="dash-ai-brief"
+          className="rounded-xl border border-primary/30 bg-primary/5 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-primary inline-flex items-center gap-1.5">
+              <Bot className="h-4 w-4" /> AI Kundalik Brifing:
+            </span>
+            <Badge variant="outline" className="text-[11px]">
+              Bot zakaz: {aiBrief.pendingTgOrdersCount} ta
+            </Badge>
+            <Badge variant="outline" className="text-[11px]">
+              Kirish kerak: {aiBrief.customerAlerts.length} do&apos;kon
+            </Badge>
+            <Badge
+              variant={aiBrief.creditRisks.length > 0 ? "destructive" : "outline"}
+              className="text-[11px]"
+            >
+              Qarz xavfi: {aiBrief.creditRisks.length} ta
+            </Badge>
+            <Badge variant="outline" className="text-[11px]">
+              Kam qolgan: {aiBrief.lowStockProducts.length} xil
+            </Badge>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-[11px]"
+              onClick={() => {
+                setAiDefaultTab("forecast");
+                setAiOpen(true);
+              }}
+            >
+              Yuk &amp; Reja
+            </Button>
+            {aiBrief.creditRisks.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px] border-rose-500/40 text-rose-500"
+                onClick={() => {
+                  setAiDefaultTab("risk");
+                  setAiOpen(true);
+                }}
+              >
+                Xavflar ({aiBrief.creditRisks.length})
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Chart + Quick Pinned/Sold/Chart Products */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4 min-w-0">
@@ -528,6 +636,10 @@ function DashboardPage() {
       <div className="text-center text-[11px] text-muted-foreground/40 pt-2 select-none pointer-events-none">
         Dasturchi: MuzaffarZed
       </div>
+
+      {features.offlineAiAssistant && (
+        <OfflineAiDialog open={aiOpen} onOpenChange={setAiOpen} defaultTab={aiDefaultTab} />
+      )}
     </div>
   );
 }

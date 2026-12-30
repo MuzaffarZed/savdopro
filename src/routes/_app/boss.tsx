@@ -40,6 +40,8 @@ import {
   Receipt,
   RotateCcw,
   User,
+  AlertTriangle,
+  ShieldAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -59,9 +61,13 @@ import {
   compareProductsOrder,
   createLocalCashHandover,
   deleteLocalCashHandover,
+  listLocalAuditLogs,
   listLocalCashHandovers,
   listLocalExpenses,
   listLocalReturns,
+  listLocalSales,
+  listLocalShifts,
+  listLocalTelegramOrders,
 } from "@/lib/local-db";
 import {
   loadTelegramSettings,
@@ -75,6 +81,7 @@ import {
   type SuperAdminOverviewPayload,
 } from "@/lib/network-sync";
 import { exportPdfReport, type PdfReportColumn } from "@/lib/pdf-report";
+import { analyzeLocalBusinessOffline } from "@/lib/offline-ai";
 import { useFeatureFlags } from "@/lib/feature-settings";
 import { cn } from "@/lib/utils";
 
@@ -104,7 +111,7 @@ function BossMonitorPage() {
     setDate((prev) => (prev === "all" ? prev : next));
   });
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>("all");
-  const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts" | "inkasso">("visits");
+  const [activeTab, setActiveTab] = useState<"visits" | "grid" | "charts" | "inkasso" | "radar">("visits");
   const [syncing, setSyncing] = useState(false);
   const [showChannelPin, setShowChannelPin] = useState(false);
   const [showAuthLogs, setShowAuthLogs] = useState(false);
@@ -199,6 +206,26 @@ function BossMonitorPage() {
     queryFn: () => listLocalReturns({ fromTs: expFromMs, toTs: expToMs }),
   });
 
+  const { data: localAllSales = [] } = useQuery({
+    queryKey: ["boss-radar-sales", date],
+    queryFn: () => listLocalSales({ fromTs: expFromMs, toTs: expToMs, includeRolledBack: true }),
+  });
+
+  const { data: localShifts = [] } = useQuery({
+    queryKey: ["boss-radar-shifts"],
+    queryFn: listLocalShifts,
+  });
+
+  const { data: localTgOrders = [] } = useQuery({
+    queryKey: ["boss-radar-tg-orders"],
+    queryFn: () => listLocalTelegramOrders(),
+  });
+
+  const { data: localAuditLogs = [] } = useQuery({
+    queryKey: ["boss-radar-audit-logs"],
+    queryFn: listLocalAuditLogs,
+  });
+
   const dayExpenses = useMemo(() => {
     const remote = data?.expenses ?? [];
     if (remote.length > 0 && data?.source !== "local") return remote;
@@ -238,6 +265,153 @@ function BossMonitorPage() {
   const payments = data?.payments ?? [];
   const customers = data?.customers ?? [];
   const products = data?.products ?? [];
+
+  const radarAlerts = useMemo(() => {
+    type RadarItem = {
+      id: string;
+      severity: "danger" | "warning" | "info";
+      kindLabel: string;
+      title: string;
+      detail: string;
+      time: string;
+    };
+    const items: RadarItem[] = [];
+    const matchesDate = (iso: string | null | undefined) => {
+      if (!iso) return false;
+      if (!date || date === "all") return true;
+      return localDateISO(iso) === date;
+    };
+
+    const rolledIds = new Set<string>();
+    const prodSellMap = new Map(products.map((p) => [p.id, Number(p.sell_price || 0)]));
+
+    for (const s of localAllSales) {
+      if (s.status === "rolled_back" || s.deleted_at) {
+        rolledIds.add(s.id);
+        items.push({
+          id: `rb-${s.id}`,
+          severity: "danger",
+          kindLabel: "Bekor qilingan sotuv",
+          title: `${s.customer_name || "Noma'lum mijoz"} · ${fmtMoney(s.total_sale)}`,
+          detail: `Xodim: ${s.cashier_name || "—"} · ${s.items.length} xil tovar (${s.note || "izohsiz"})`,
+          time: s.deleted_at || s.created_at,
+        });
+        continue;
+      }
+      if (Number(s.discount_amount || 0) > 0) {
+        items.push({
+          id: `disc-${s.id}`,
+          severity: "warning",
+          kindLabel: "Chegirma qilingan",
+          title: `${s.customer_name || "Mijoz"} · Chegirma: ${fmtMoney(s.discount_amount)}`,
+          detail: `Jami: ${fmtMoney(s.total_sale)} · Xodim: ${s.cashier_name || "—"}`,
+          time: s.created_at,
+        });
+      }
+      for (const it of s.items ?? []) {
+        if (it.cost_price > 0 && it.sell_price < it.cost_price) {
+          items.push({
+            id: `loss-${s.id}-${it.id}`,
+            severity: "danger",
+            kindLabel: "Tannarxdan arzon",
+            title: `${it.product_name} (${s.customer_name || "Mijoz"})`,
+            detail: `Sotildi: ${fmtMoney(it.sell_price)} · Tannarx: ${fmtMoney(it.cost_price)} · Xodim: ${s.cashier_name}`,
+            time: s.created_at,
+          });
+        } else {
+          const catPrice = prodSellMap.get(it.product_id) ?? 0;
+          if (catPrice > 0 && it.unit !== "kg" && it.sell_price < catPrice * 0.85) {
+            items.push({
+              id: `drop-${s.id}-${it.id}`,
+              severity: "warning",
+              kindLabel: "Narx tushirilgan (-15%+)",
+              title: `${it.product_name} -> ${fmtMoney(it.sell_price)}`,
+              detail: `Katalog narxi: ${fmtMoney(catPrice)} · Mijoz: ${s.customer_name || "—"} · ${s.cashier_name}`,
+              time: s.created_at,
+            });
+          }
+        }
+      }
+    }
+
+    for (const log of localAuditLogs) {
+      if (log.table_name === "sales" && log.action === "DELETE" && (!log.record_id || !rolledIds.has(log.record_id)) && matchesDate(log.changed_at)) {
+        items.push({
+          id: `aud-${log.id}`,
+          severity: "danger",
+          kindLabel: "Audit: Sotuv o'chirildi",
+          title: `Chek #${(log.record_id || "").slice(0, 8)}`,
+          detail: `Kim: ${log.actor_name || log.actor_id || "—"}`,
+          time: log.changed_at,
+        });
+      }
+    }
+
+    for (const sh of localShifts) {
+      const refIso = sh.closed_at || sh.opened_at;
+      if (!matchesDate(refIso)) continue;
+      if (sh.difference !== null && Math.abs(Number(sh.difference)) >= 1000) {
+        const diff = Number(sh.difference);
+        items.push({
+          id: `sh-${sh.id}`,
+          severity: diff < 0 ? "danger" : "warning",
+          kindLabel: "Kassa farqi (Smena)",
+          title: `${sh.cashier_name}: ${diff > 0 ? "+" : ""}${fmtMoney(diff)}`,
+          detail: `Kutilgan: ${fmtMoney(sh.expected_cash ?? 0)} · Haqiqiy: ${fmtMoney(sh.closing_cash ?? 0)}`,
+          time: refIso,
+        });
+      }
+    }
+
+    for (const tg of localTgOrders) {
+      if (tg.status === "cancelled" && matchesDate(tg.cancelled_at || tg.created_at)) {
+        items.push({
+          id: `tgc-${tg.id}`,
+          severity: "info",
+          kindLabel: "Telegram bekor",
+          title: `${tg.customer_name} (${tg.items.length} xil · ${fmtMoney(tg.total_amount)})`,
+          detail: tg.cancel_reason || "Mijoz bot orqali bekor qildi",
+          time: tg.cancelled_at || tg.created_at,
+        });
+      }
+    }
+
+    const aiInsights = analyzeLocalBusinessOffline({
+      products: products as any,
+      customers: customers as any,
+      sales: localAllSales,
+      payments: payments as any,
+      expenses: dayExpenses as any,
+      returns: dayReturns as any,
+      telegramOrders: localTgOrders,
+    });
+    for (const risk of aiInsights.creditRisks) {
+      if (risk.level === "high") {
+        items.push({
+          id: `risk-${risk.customer.id}`,
+          severity: "warning",
+          kindLabel: `AI Qarz xavfi (${risk.score})`,
+          title: `${risk.customer.name} · ${fmtMoney(risk.customer.balance)}`,
+          detail: risk.reasons.join(" · "),
+          time: risk.customer.debt_promise_date ? `${risk.customer.debt_promise_date}T12:00:00` : new Date().toISOString(),
+        });
+      }
+    }
+    for (const anom of aiInsights.anomalyAlerts) {
+      if (matchesDate(anom.time)) {
+        items.push({
+          id: anom.id,
+          severity: anom.severity,
+          kindLabel: anom.kind === "debt_spike" ? "AI Qarz sakrashi" : "AI Tungi sotuv",
+          title: anom.title,
+          detail: anom.detail,
+          time: anom.time,
+        });
+      }
+    }
+
+    return items.sort((a, b) => b.time.localeCompare(a.time));
+  }, [localAllSales, localAuditLogs, localShifts, localTgOrders, products, customers, payments, dayExpenses, dayReturns, date]);
 
   const duplicateWorkerNames = useMemo(() => {
     const counts = new Map<string, number>();
@@ -824,6 +998,15 @@ function BossMonitorPage() {
               Inkasso ({handovers.length})
             </Button>
           )}
+          <Button
+            size="sm"
+            variant={activeTab === "radar" ? "default" : "ghost"}
+            onClick={() => setActiveTab("radar")}
+            className="gap-1.5"
+          >
+            <ShieldAlert className={cn("h-4 w-4", radarAlerts.length > 0 ? "text-rose-500" : "text-muted-foreground")} />
+            Nazorat Radari ({radarAlerts.length})
+          </Button>
         </div>
 
         {features.bossInkassoTab && activeTab === "inkasso" ? (
@@ -1194,7 +1377,7 @@ function BossMonitorPage() {
               </table>
             </div>
           </div>
-        ) : (
+        ) : activeTab === "charts" ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="rounded-xl border bg-card p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -1243,6 +1426,69 @@ function BossMonitorPage() {
                 </ResponsiveContainer>
               </div>
             </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="rounded-xl border bg-card p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-rose-500" />
+                  Boshliq Nazorat Radari (Anomaliyalar va Bekor qilishlar)
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Bekor qilingan sotuvlar, chegirma / narx tushishi, kassa farqlari va mijoz bekor qilgan Telegram zakazlar bir joyda.
+                </p>
+              </div>
+              <Badge variant={radarAlerts.length > 0 ? "destructive" : "secondary"}>
+                {radarAlerts.length} ta signal
+              </Badge>
+            </div>
+
+            {radarAlerts.length === 0 ? (
+              <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">
+                Tanlangan kunda shubhali hodisa, kassa farqi yoki bekor qilingan sotuv topilmadi.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {radarAlerts.map((item) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-card",
+                      item.severity === "danger"
+                        ? "border-rose-500/40 bg-rose-500/5"
+                        : item.severity === "warning"
+                          ? "border-amber-500/40 bg-amber-500/5"
+                          : "border-sky-500/40 bg-sky-500/5"
+                    )}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[10px]",
+                            item.severity === "danger"
+                              ? "border-rose-500/50 text-rose-500"
+                              : item.severity === "warning"
+                                ? "border-amber-500/50 text-amber-500"
+                                : "border-sky-500/50 text-sky-500"
+                          )}
+                        >
+                          {item.severity === "danger" ? <AlertTriangle className="h-3 w-3 mr-1" /> : null}
+                          {item.kindLabel}
+                        </Badge>
+                        <span className="font-semibold text-sm truncate">{item.title}</span>
+                      </div>
+                      <div className="text-xs text-muted-foreground">{item.detail}</div>
+                    </div>
+                    <div className="text-[11px] font-mono text-muted-foreground shrink-0">
+                      {fmtDate(item.time)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

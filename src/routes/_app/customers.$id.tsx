@@ -10,19 +10,22 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ArrowLeft, FileDown, Trash2, Pencil, AlertCircle, ShoppingCart, Wallet, Phone, MessageSquare, ExternalLink, TrendingUp, TrendingDown, Package, Receipt, Sparkles, Send, History } from "lucide-react";
+import { ArrowLeft, FileDown, Trash2, Pencil, AlertCircle, ShoppingCart, Wallet, Phone, MessageSquare, ExternalLink, TrendingUp, TrendingDown, Package, Receipt, Sparkles, Send, History, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { fmtMoney, fmtDate, newIdempotencyKey, getProductUnit } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { generateAkt, type AktRow } from "@/lib/pdf-akt";
 import { dispatchNasiyaPaymentNotification } from "@/lib/nasiya-notify";
 import { CustomerTelegramLinkDialog } from "@/components/customers/CustomerTelegramLinkDialog";
+import { BossPinPromptDialog } from "@/components/safety/BossPinPromptDialog";
+import { isSafetyPinEnabled } from "@/lib/safety-pin";
 import {
   getCustomerTelegramLink,
   formatPaymentReceiptMessage,
   enqueueAndSendTelegramMessage,
   loadTelegramSettings,
   sendCustomerFullHistoryToTelegram,
+  sendTelegramDocumentBlob,
   type CustomerTelegramLink,
 } from "@/lib/telegram-service";
 import { Badge } from "@/components/ui/badge";
@@ -59,6 +62,8 @@ function CustomerDetail() {
   const [payIdemKey, setPayIdemKey] = useState<string>("");
   const [tgDialogOpen, setTgDialogOpen] = useState(false);
   const [tgLinkInfo, setTgLinkInfo] = useState<CustomerTelegramLink | null>(null);
+  const [sendingTgAkt, setSendingTgAkt] = useState(false);
+  const [pinAction, setPinAction] = useState<{ label: string; run: () => void } | null>(null);
 
   const loadTgStatus = async () => {
     if (!id) return;
@@ -223,8 +228,8 @@ function CustomerDetail() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const exportAkt = async () => {
-    if (!customer) return;
+  const buildAktOptions = () => {
+    if (!customer) return null;
     const events: { date: string; type: "sale" | "payment"; description: string; debit: number; credit: number }[] = [];
     (sales ?? []).filter((s) => s.status === "completed").forEach((s) => {
       events.push({ date: s.created_at, type: "sale", description: `Sotuv #${s.id.slice(0, 8)} (${s.payment_method ?? "—"})`, debit: Number(s.total_sale), credit: Number(s.amount_paid) });
@@ -236,23 +241,80 @@ function CustomerDetail() {
       events.push({ date: r.created_at, type: "payment", description: `Vozvrat (${r.items.length} xil)${r.note ? " — " + r.note : ""}`, debit: 0, credit: Number(r.total_return) });
     });
     events.sort((a, b) => a.date.localeCompare(b.date));
-    let bal = 0;
-    const rows: AktRow[] = events.map((e) => {
-      bal += e.debit - e.credit;
-      return { date: e.date, type: e.type, description: e.description, debit: e.debit, credit: e.credit, balance: bal };
-    });
-    try {
-      await generateAkt({
-        shopName: loadTelegramSettings().businessName || "SavdoPro",
-        customerName: customer.name,
-        customerPhone: customer.phone,
-        rows,
-        finalBalance: Number(customer.balance),
+    const initialBal = Number(customer.opening_balance ?? 0) + Number((customer as { external_balance_offset?: number }).external_balance_offset ?? 0);
+    let runningBal = initialBal;
+    const rows: AktRow[] = [];
+    if (Math.abs(initialBal) > 0.01) {
+      rows.push({
+        date: customer.created_at,
+        type: "payment",
+        description: "Boshlang'ich qoldiq",
+        debit: initialBal > 0 ? initialBal : 0,
+        credit: initialBal < 0 ? Math.abs(initialBal) : 0,
+        balance: runningBal,
       });
+    }
+    for (const e of events) {
+      runningBal += e.debit - e.credit;
+      rows.push({ date: e.date, type: e.type, description: e.description, debit: e.debit, credit: e.credit, balance: runningBal });
+    }
+    return {
+      shopName: loadTelegramSettings().businessName || "SavdoPro",
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      rows,
+      finalBalance: Number(customer.balance),
+    };
+  };
+
+  const exportAkt = async () => {
+    const opts = buildAktOptions();
+    if (!opts) return;
+    try {
+      await generateAkt(opts);
     } catch (err) {
       toast.error("PDF yaratishda xato", {
         description: err instanceof Error ? err.message : "Qayta urinib ko'ring",
       });
+    }
+  };
+
+  const sendAktToTelegram = async () => {
+    const opts = buildAktOptions();
+    if (!opts || !customer) return;
+    const settings = loadTelegramSettings();
+    if (!settings.botToken) {
+      toast.error("Sozlamalarda Telegram Bot Token kiritilmagan");
+      return;
+    }
+    if (!tgLinkInfo?.telegramChatId || tgLinkInfo.linkStatus !== "linked") {
+      toast.error("Mijoz Telegram botga ulanmagan");
+      return;
+    }
+    setSendingTgAkt(true);
+    try {
+      const generated = await generateAkt({ ...opts, returnBlob: true });
+      if (!generated) throw new Error("Akt PDF tayyorlanmadi");
+      const balVal = Number(customer.balance || 0);
+      const caption = `📄 ${customer.name} — Akt-sverka (${opts.shopName})\n${balVal > 0 ? `Joriy qarz: ${fmtMoney(balVal)}` : balVal < 0 ? `Avans: ${fmtMoney(Math.abs(balVal))}` : "Balans: 0 so'm"}`;
+      const res = await sendTelegramDocumentBlob(
+        settings.botToken,
+        tgLinkInfo.telegramChatId,
+        generated.blob,
+        generated.filename,
+        caption
+      );
+      if (res.ok) {
+        toast.success("Akt-sverka PDF mijoz Telegramiga yuborildi!");
+      } else {
+        toast.error(res.error || "Telegramga yuborishda xatolik");
+      }
+    } catch (err) {
+      toast.error("Akt PDF yuborishda xatolik", {
+        description: err instanceof Error ? err.message : "Qayta urinib ko'ring",
+      });
+    } finally {
+      setSendingTgAkt(false);
     }
   };
 
@@ -354,6 +416,16 @@ function CustomerDetail() {
                       >
                         <History className="h-3 w-3" /> Tarix yuborish
                       </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={sendingTgAkt}
+                        className="h-7 text-xs gap-1.5 border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                        onClick={() => void sendAktToTelegram()}
+                      >
+                        {sendingTgAkt ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileDown className="h-3 w-3" />}
+                        Telegramga Akt PDF
+                      </Button>
                     </>
                   ) : tgLinkInfo?.linkStatus === "disconnected" ? (
                     <Badge
@@ -408,7 +480,7 @@ function CustomerDetail() {
         {/* Action row */}
         <div className="grid grid-cols-3 gap-2">
           <Button variant="outline" size="sm" onClick={exportAkt}><FileDown className="h-3.5 w-3.5" /> Akt PDF</Button>
-          <Button variant="outline" size="sm" onClick={() => setEditCustomer({ name: customer.name, phone: customer.phone ?? "", balance: String(customer.balance) })}><Pencil className="h-3.5 w-3.5" /> Tahrirlash</Button>
+          <Button variant="outline" size="sm" onClick={() => setEditCustomer({ name: customer.name, phone: customer.phone ?? "", balance: String(customer.opening_balance ?? customer.balance) })}><Pencil className="h-3.5 w-3.5" /> Tahrirlash</Button>
           {isSuperAdmin ? (
             <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setRemoveOpen(true)}><Trash2 className="h-3.5 w-3.5" /> O'chirish</Button>
           ) : (
@@ -549,7 +621,7 @@ function CustomerDetail() {
                   <div className="text-base font-mono font-bold tabular-nums text-success">+{fmtMoney(p.amount)}</div>
                   {p.note && <div className="text-[11px] text-muted-foreground truncate">{p.note}</div>}
                 </div>
-                {isSuperAdmin && (
+                {isSuperAdmin && !p.sale_id && (
                   <div className="flex items-center gap-1 shrink-0">
                     <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setEditPay({ id: p.id, amount: String(p.amount), note: p.note ?? "" })}><Pencil className="h-3.5 w-3.5" /></Button>
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive hover:text-destructive" onClick={() => setDeletePayId(p.id)}><Trash2 className="h-3.5 w-3.5" /></Button>
@@ -623,7 +695,22 @@ function CustomerDetail() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Bekor</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => { if (deletePayId) deletePay.mutate(deletePayId); setDeletePayId(null); }}>O'chirish</AlertDialogAction>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (deletePayId) {
+                  const pid = deletePayId;
+                  if (isSafetyPinEnabled()) {
+                    setPinAction({ label: "To'lovni o'chirish (Boshliq PIN)", run: () => deletePay.mutate(pid) });
+                  } else {
+                    deletePay.mutate(pid);
+                  }
+                }
+                setDeletePayId(null);
+              }}
+            >
+              O'chirish
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -636,7 +723,22 @@ function CustomerDetail() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Yo'q</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => { if (rollbackId) rollbackSale.mutate(rollbackId); setRollbackId(null); }}>Ha, bekor qil</AlertDialogAction>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (rollbackId) {
+                  const sid = rollbackId;
+                  if (isSafetyPinEnabled()) {
+                    setPinAction({ label: "Sotuvni bekor qilish (Boshliq PIN)", run: () => rollbackSale.mutate(sid) });
+                  } else {
+                    rollbackSale.mutate(sid);
+                  }
+                }
+                setRollbackId(null);
+              }}
+            >
+              Ha, bekor qil
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -650,9 +752,9 @@ function CustomerDetail() {
               <div className="space-y-1.5"><Label>Telefon</Label><Input value={editCustomer.phone} onChange={(e) => setEditCustomer({ ...editCustomer, phone: e.target.value })} placeholder="+998..." /></div>
               {isSuperAdmin && (
                 <div className="space-y-1.5">
-                  <Label>Joriy qarz balansi</Label>
+                  <Label>Boshlang&apos;ich qoldiq (Ochilish balansi)</Label>
                   <MoneyInput allowNegative showWords value={editCustomer.balance} onValueChange={(v) => setEditCustomer({ ...editCustomer, balance: v })} />
-                  <p className="text-[11px] text-muted-foreground">Diqqat: balansni qo'lda o'zgartirish boshlang'ich qoldiqni ham yangilaydi.</p>
+                  <p className="text-[11px] text-muted-foreground">Joriy balans sotuv va to&apos;lovlardan avtomatik hisoblanadi; faqat boshlang&apos;ich qoldiqni o&apos;zgartiring.</p>
                 </div>
               )}
             </div>
@@ -672,7 +774,19 @@ function CustomerDetail() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Bekor</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => { setRemoveOpen(false); removeCustomer.mutate(); }}>O'chirish</AlertDialogAction>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                setRemoveOpen(false);
+                if (isSafetyPinEnabled()) {
+                  setPinAction({ label: "Mijozni o'chirish (Boshliq PIN)", run: () => removeCustomer.mutate() });
+                } else {
+                  removeCustomer.mutate();
+                }
+              }}
+            >
+              O'chirish
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -683,6 +797,16 @@ function CustomerDetail() {
         onLinkUpdated={() => {
           void loadTgStatus();
           qc.invalidateQueries({ queryKey: ["customer", id] });
+        }}
+      />
+
+      <BossPinPromptDialog
+        open={!!pinAction}
+        onOpenChange={(v) => !v && setPinAction(null)}
+        title={pinAction?.label}
+        onVerified={() => {
+          pinAction?.run();
+          setPinAction(null);
         }}
       />
 

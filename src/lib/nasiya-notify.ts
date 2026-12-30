@@ -310,9 +310,8 @@ export function buildNasiyaSaleReceiptText(
     const cleanTel = phone ? phone.replace(/\s+/g, "") : "";
     return sanitizeSmsGsm7(
       `[${shop}] Xarid: ${fmtMoney(data.totalSale)} (${data.items.length} xil)\n` +
-        `To'landi: ${fmtMoney(data.amountPaid)}\n` +
-        `Eski: ${fmtMoney(data.previousDebt)} | Qarz: +${fmtMoney(data.newDebtAdded)}\n` +
-        `JAMI QARZ: ${fmtMoney(data.finalDebt)}` +
+        `To'landi: ${fmtMoney(data.amountPaid)} | Eski: ${fmtMoney(data.previousDebt)}\n` +
+        `QOLGAN QARZ: ${fmtMoney(data.finalDebt)}` +
         (cleanTel ? `\nTel: ${cleanTel}` : "")
     );
   }
@@ -343,6 +342,7 @@ export function buildNasiyaSaleReceiptText(
   text += `📊 *NASIYA VA QARZ HISOB-KITOBI:*\n`;
   text += `• Avvalgi qarz balansi: ${fmtMoney(data.previousDebt)}\n`;
   text += `• Yangi qo'shilgan qarz: *+${fmtMoney(data.newDebtAdded)}*\n`;
+  text += `• Hisob: ${fmtMoney(data.previousDebt)} + ${fmtMoney(data.totalSale)} - ${fmtMoney(data.amountPaid)} = *${fmtMoney(data.finalDebt)}*\n`;
   text += `🔴 *YAKUNIY QOLGAN QARZ:* *${fmtMoney(data.finalDebt)}*\n`;
   text += `------------------------------------\n`;
   if (phone) text += `📞 Aloqa: ${phone}\n`;
@@ -370,9 +370,8 @@ export function buildNasiyaPaymentReceiptText(
     // GSM-7 (1 ta SMS <= 160 belgi): MMS ga aylanib ketmasligi uchun toza ASCII
     const cleanTel = phone ? phone.replace(/\s+/g, "") : "";
     return sanitizeSmsGsm7(
-      `[${shop}] To'lov: ${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
-        `Eski qarz: ${fmtMoney(data.previousDebt)}\n` +
-        `QOLGAN QARZ: ${data.finalDebt <= 0 ? "0 so'm (Yopildi!)" : fmtMoney(data.finalDebt)}` +
+      `[${shop}] To'lov: -${fmtMoney(data.amountPaid)} (${data.paymentMethod})\n` +
+        `Eski: ${fmtMoney(data.previousDebt)} -> QOLDI: ${data.finalDebt <= 0 ? "0 so'm (Yopildi!)" : fmtMoney(data.finalDebt)}` +
         (cleanTel ? `\nTel: ${cleanTel}` : "")
     );
   }

@@ -17,6 +17,8 @@ export interface SavdoProFeatureFlags {
   posProductReorder: boolean;
   posHoldCarts: boolean;
   posLastOrderRepeat: boolean;
+  offlineAiAssistant: boolean;
+  posAnomalyGuard: boolean;
 
   // Mijozlar va Nasiya
   customersMapRoute: boolean;
@@ -46,6 +48,8 @@ export const DEFAULT_FEATURE_FLAGS: SavdoProFeatureFlags = {
   posProductReorder: true,
   posHoldCarts: true,
   posLastOrderRepeat: true,
+  offlineAiAssistant: true,
+  posAnomalyGuard: true,
 
   customersMapRoute: true,
   customersDebtPromise: true,
@@ -81,6 +85,8 @@ export const FEATURE_PRESETS: Record<
       posProductReorder: false,
       posHoldCarts: false,
       posLastOrderRepeat: true,
+      offlineAiAssistant: false,
+      posAnomalyGuard: true,
       customersMapRoute: false,
       customersDebtPromise: false,
       customersShopPhotos: false,
@@ -182,6 +188,18 @@ export const FEATURE_CATALOG: FeatureMetaItem[] = [
     group: "pos",
     title: "'O'tgan zakaz' ni 1 bosishda takrorlash",
     description: "Mijoz tanlanganda uning avvalgi xaridini savatga ko'chirish tugmasi",
+  },
+  {
+    key: "offlineAiAssistant",
+    group: "pos",
+    title: "Oflayn AI Yordamchi (Ovoz/Matn va Prognoz)",
+    description: "Internetsiz o'zbekcha buyruqdan savat/rasxod to'ldirish, ertangi yuk va qarz tahlili",
+  },
+  {
+    key: "posAnomalyGuard",
+    group: "pos",
+    title: "AI Narx va Dublikat Qorovuli",
+    description: "Kassada narx adashib juda past urilsa yoki bir xil sotuv 5 daqiqada takrorlansa ogohlantiradi",
   },
   {
     key: "customersMapRoute",

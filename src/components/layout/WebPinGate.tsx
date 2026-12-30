@@ -224,7 +224,7 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
         <button
           type="button"
           onClick={() => setShowGuide((v) => !v)}
-          className="w-full rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/15 flex items-center justify-between transition-colors"
+          className="w-full rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/15 flex items-center justify-between transition-colors"
         >
           <span className="inline-flex items-center gap-1.5">
             <HelpCircle className="h-4 w-4 shrink-0" />
@@ -273,7 +273,7 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
           }}
         >
           {initialInvite?.code && initialInvite?.password && view === "login" && (
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-200">
               Tayyor taklif ochildi (Kanal: <strong className="font-mono">{initialInvite.code}</strong>) — faqat ismingizni yozib <strong>Kirish</strong> tugmasini bosing!
             </div>
           )}
@@ -310,7 +310,7 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
                     }}
                     className={`text-[11px] rounded-md border px-2 py-0.5 font-mono transition-colors ${
                       storeCode === ch.code
-                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                         : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -324,7 +324,7 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
                       setStoreCode("savdopro-2026");
                       setError("");
                     }}
-                    className="text-[11px] rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 transition-colors font-mono"
+                    className="text-[11px] rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 transition-colors font-mono"
                   >
                     Asosiy: savdopro-2026
                   </button>
@@ -391,9 +391,9 @@ export const WebPinGate: React.FC<WebPinGateProps> = ({ onUnlocked }) => {
           </div>
 
           {error && (
-            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 space-y-1">
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 space-y-1">
               <div>{error}</div>
-              <div className="text-[11px] text-rose-200/75">
+              <div className="text-[11px] text-rose-700/80 dark:text-rose-200/75">
                 Eslatma: Ilovadan (APK) «Tarmoq & Yangilanish» bo'limida ko'rsatilgan Do'kon kodi va «Do'konga Veb-Parol Qo'yish» orqali o'rnatilgan parolni kiriting.
               </div>
             </div>

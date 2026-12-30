@@ -60,6 +60,10 @@ export interface LocalProduct {
   image_url?: string | null;
   sell_price: number;
   cost_price: number;
+  kg_sell_price?: number | null; // Agar kg da ham sotilsa: 1 kg narxi
+  kg_factor?: number | null; // 1 asosiy birlik (pachka/dona) necha kg (standart 1)
+  wholesale_min_qty?: number | null; // Optom boshlanish soni (masalan 10+)
+  wholesale_price?: number | null; // Optom narxi
   stock_qty: number;
   sold_qty: number;
   pinned: boolean; // ⭐ Belgilangan
@@ -273,9 +277,10 @@ export interface LocalAuditLog {
 }
 
 export interface LocalCustomerProductPrice {
-  key: string; // `${customer_id}__${product_id}`
+  key: string; // `${customer_id}__${product_id}` yoki `${customer_id}__${product_id}__${unit}`
   customer_id: string;
   product_id: string;
+  unit?: string | null;
   sell_price: number;
   updated_at: string;
 }
@@ -297,8 +302,12 @@ export interface LocalTelegramOrder {
   telegram_chat_id: number;
   items: LocalTelegramOrderItem[];
   total_amount: number;
+  delivery_date?: string | null; // YYYY-MM-DD (rejalashtirilgan yetkazish sanasi)
+  delivery_slot?: string | null; // "Ertalab (08:00-12:00)" va h.k.
   note: string | null;
-  status: "pending" | "accepted" | "rejected";
+  status: "pending" | "accepted" | "rejected" | "cancelled";
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
   created_at: string;
   updated_at?: string | null;
 }
@@ -992,6 +1001,10 @@ export async function createLocalProduct(input: {
   image_url?: string | null;
   sell_price?: number;
   cost_price?: number;
+  kg_sell_price?: number | null;
+  kg_factor?: number | null;
+  wholesale_min_qty?: number | null;
+  wholesale_price?: number | null;
   pinned?: boolean;
   in_chart?: boolean;
   sort_order?: number;
@@ -1022,6 +1035,10 @@ export async function createLocalProduct(input: {
     image_url: input.image_url ?? null,
     sell_price: sellPrice,
     cost_price: costPrice,
+    kg_sell_price: input.kg_sell_price && input.kg_sell_price > 0 ? roundMoney(input.kg_sell_price) : null,
+    kg_factor: input.kg_factor && input.kg_factor > 0 ? roundQty(input.kg_factor) : null,
+    wholesale_min_qty: input.wholesale_min_qty && input.wholesale_min_qty > 0 ? roundQty(input.wholesale_min_qty) : null,
+    wholesale_price: input.wholesale_price && input.wholesale_price > 0 ? roundMoney(input.wholesale_price) : null,
     stock_qty: initialStock,
     sold_qty: 0,
     pinned: input.pinned ?? true, // New user-created products default pinned for quick access
@@ -1312,6 +1329,10 @@ export async function getPOSCatalog(warehouseId?: string): Promise<
     minCost: number;
     totalValue: number;
     sell_price: number;
+    kg_sell_price?: number | null;
+    kg_factor?: number | null;
+    wholesale_min_qty?: number | null;
+    wholesale_price?: number | null;
     pinned: boolean;
     in_chart: boolean;
     sort_order?: number;
@@ -1326,6 +1347,8 @@ export async function getPOSCatalog(warehouseId?: string): Promise<
   ]);
 
   const whBatches = warehouseId ? batches.filter((b) => b.warehouse_id === warehouseId) : batches;
+  const anyWhHasBatch = new Set<string>();
+  for (const b of batches) anyWhHasBatch.add(b.product_id);
   const batchMap = new Map<string, { total: number; totalValue: number; minCost: number }>();
   for (const b of whBatches) {
     if (b.remaining <= 0) continue;
@@ -1344,7 +1367,7 @@ export async function getPOSCatalog(warehouseId?: string): Promise<
 
   return products.map((p) => {
     const bm = batchMap.get(p.id);
-    const total = bm ? bm.total : p.stock_qty;
+    const total = bm ? bm.total : warehouseId && anyWhHasBatch.has(p.id) ? 0 : p.stock_qty;
     const minCost = bm ? bm.minCost : p.cost_price;
     const totalValue = bm ? bm.totalValue : total > 0 ? total * p.cost_price : 0;
     const ov = pricelist.overrides[p.id];
@@ -1367,6 +1390,10 @@ export async function getPOSCatalog(warehouseId?: string): Promise<
       minCost,
       totalValue,
       sell_price: sellPrice,
+      kg_sell_price: p.kg_sell_price ?? null,
+      kg_factor: p.kg_factor ?? null,
+      wholesale_min_qty: p.wholesale_min_qty ?? null,
+      wholesale_price: p.wholesale_price ?? null,
       pinned: !!p.pinned,
       in_chart: p.in_chart ?? true,
       sort_order: p.sort_order,
@@ -1424,9 +1451,77 @@ export async function getAllCustomerLastPrices(customerId: string): Promise<Reco
     if (prod?.price_updated_at && (!r.updated_at || prod.price_updated_at > r.updated_at)) {
       continue;
     }
-    out[r.product_id] = r.sell_price;
+    if (r.unit) {
+      out[`${r.product_id}::${r.unit}`] = r.sell_price;
+    }
+    const baseUnit = prod ? getProductUnit(prod.name, prod.category, prod.unit) : null;
+    if (!r.unit || (baseUnit && r.unit === baseUnit)) {
+      out[r.product_id] = r.sell_price;
+    }
   }
   return out;
+}
+
+export async function listCustomerCustomPrices(customerId?: string): Promise<LocalCustomerProductPrice[]> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.customer_prices)) as LocalCustomerProductPrice[];
+  return customerId ? all.filter((r) => r.customer_id === customerId) : all;
+}
+
+export async function setCustomerCustomPrice(
+  customerId: string,
+  productId: string,
+  sellPrice: number,
+  unit?: string | null
+): Promise<LocalCustomerProductPrice> {
+  if (!customerId || !productId) throw new Error("Mijoz va mahsulot tanlanishi shart");
+  const db = await ensureLocalDB();
+  const now = new Date().toISOString();
+  const cleanUnit = unit?.trim() || null;
+  const key = cleanUnit ? `${customerId}__${productId}__${cleanUnit}` : `${customerId}__${productId}`;
+  const rec: LocalCustomerProductPrice = {
+    key,
+    customer_id: customerId,
+    product_id: productId,
+    unit: cleanUnit,
+    sell_price: Math.max(0, roundMoney(sellPrice)),
+    updated_at: now,
+  };
+  await db.put(STORES.customer_prices, rec);
+  if (!cleanUnit) {
+    // Eski kalit bilan bir xil bo'lsa ham boshqa unit yo'q paytda avtomatik mos keladi
+  } else {
+    const prod = (await db.get(STORES.products, productId)) as LocalProduct | undefined;
+    const baseUnit = prod ? getProductUnit(prod.name, prod.category, prod.unit) : null;
+    if (baseUnit && cleanUnit === baseUnit) {
+      await db.put(STORES.customer_prices, {
+        ...rec,
+        key: `${customerId}__${productId}`,
+      });
+    }
+  }
+  notifyChange(STORES.customer_prices);
+  return rec;
+}
+
+export async function deleteCustomerCustomPrice(
+  customerId: string,
+  productId: string,
+  unit?: string | null
+): Promise<void> {
+  const db = await ensureLocalDB();
+  const cleanUnit = unit?.trim() || null;
+  if (cleanUnit) {
+    await db.delete(STORES.customer_prices, `${customerId}__${productId}__${cleanUnit}`);
+    const prod = (await db.get(STORES.products, productId)) as LocalProduct | undefined;
+    const baseUnit = prod ? getProductUnit(prod.name, prod.category, prod.unit) : null;
+    if (baseUnit && cleanUnit === baseUnit) {
+      await db.delete(STORES.customer_prices, `${customerId}__${productId}`);
+    }
+  } else {
+    await db.delete(STORES.customer_prices, `${customerId}__${productId}`);
+  }
+  notifyChange(STORES.customer_prices);
 }
 
 // ==================== CUSTOMERS ====================
@@ -1559,6 +1654,100 @@ export async function recalcCustomerBalance(customerId: string, existingDb?: IDB
   return newBal;
 }
 
+export async function mergeLocalCustomers(
+  sourceId: string,
+  targetId: string
+): Promise<{ mergedSales: number; mergedPayments: number; mergedReturns: number; targetBalance: number }> {
+  if (!sourceId || !targetId || sourceId === targetId) {
+    throw new Error("Birlashtirish uchun 2 ta har xil mijozni tanlang");
+  }
+  const db = await ensureLocalDB();
+  const [source, target, allSales, allPayments, allReturns] = await Promise.all([
+    db.get(STORES.customers, sourceId) as Promise<LocalCustomer | undefined>,
+    db.get(STORES.customers, targetId) as Promise<LocalCustomer | undefined>,
+    db.getAll(STORES.sales) as Promise<LocalSale[]>,
+    db.getAll(STORES.payments) as Promise<LocalPayment[]>,
+    db.getAll(STORES.returns) as Promise<LocalReturn[]>,
+  ]);
+  if (!source || source.deleted_at) throw new Error("Manba mijoz topilmadi");
+  if (!target || target.deleted_at) throw new Error("Asosiy mijoz topilmadi");
+
+  const now = new Date().toISOString();
+  let mergedSales = 0;
+  let mergedPayments = 0;
+  let mergedReturns = 0;
+
+  for (const s of allSales) {
+    if (s.customer_id === sourceId && !s.deleted_at) {
+      await db.put(STORES.sales, {
+        ...s,
+        customer_id: target.id,
+        customer_name: target.name,
+      });
+      mergedSales += 1;
+    }
+  }
+  for (const p of allPayments) {
+    if (p.customer_id === sourceId && !p.deleted_at) {
+      await db.put(STORES.payments, {
+        ...p,
+        customer_id: target.id,
+        customer_name: target.name,
+      });
+      mergedPayments += 1;
+    }
+  }
+  for (const r of allReturns) {
+    if (r.customer_id === sourceId && !r.deleted_at) {
+      await db.put(STORES.returns, {
+        ...r,
+        customer_id: target.id,
+        customer_name: target.name,
+      });
+      mergedReturns += 1;
+    }
+  }
+
+  const nextTarget: LocalCustomer = {
+    ...target,
+    phone: target.phone || source.phone || null,
+    address: target.address || source.address || null,
+    latitude: target.latitude ?? source.latitude ?? null,
+    longitude: target.longitude ?? source.longitude ?? null,
+    image_url: target.image_url || source.image_url || null,
+    credit_limit: Math.max(safeNumber(target.credit_limit, 0), safeNumber(source.credit_limit, 0)),
+    opening_balance: roundMoney(safeNumber(target.opening_balance, 0) + safeNumber(source.opening_balance, 0)),
+    external_balance_offset: roundMoney(
+      safeNumber(target.external_balance_offset, 0) + safeNumber(source.external_balance_offset, 0)
+    ),
+    debt_promise_date: target.debt_promise_date || source.debt_promise_date || null,
+    debt_promise_note: target.debt_promise_note || source.debt_promise_note || null,
+    updated_at: now,
+  };
+  await db.put(STORES.customers, nextTarget);
+  await db.put(STORES.customers, {
+    ...source,
+    deleted_at: now,
+    updated_at: now,
+  });
+
+  const targetBalance = await recalcCustomerBalance(target.id, db);
+  await logAudit(
+    db,
+    "customers",
+    target.id,
+    "UPDATE",
+    target as unknown as Record<string, unknown>,
+    { merged_from: source.id, merged_from_name: source.name, mergedSales, mergedPayments, mergedReturns, targetBalance }
+  );
+
+  notifyChange(STORES.customers);
+  notifyChange(STORES.sales);
+  notifyChange(STORES.payments);
+  notifyChange(STORES.returns);
+  return { mergedSales, mergedPayments, mergedReturns, targetBalance };
+}
+
 // ==================== SHIFTS (SMENA) ====================
 
 export async function listLocalShifts(): Promise<LocalShift[]> {
@@ -1605,8 +1794,26 @@ export async function computeShiftLiveStats(shiftId: string, existingDb?: IDBPDa
     (r) => r.shift_id === shiftId && r.refund_method === "cash_refund" && !r.deleted_at
   );
 
-  const cashFromSales = sales.reduce((acc, s) => acc + safeNumber(s.cash_paid, s.payment_method === "cash" ? s.amount_paid : 0), 0);
-  const clickFromSales = sales.reduce((acc, s) => acc + safeNumber(s.click_paid, s.payment_method === "click" ? s.amount_paid : 0), 0);
+  const cashFromSales = sales.reduce(
+    (acc, s) =>
+      acc +
+      (safeNumber(s.cash_paid, 0) > 0
+        ? safeNumber(s.cash_paid, 0)
+        : s.payment_method === "cash"
+          ? safeNumber(s.amount_paid, 0)
+          : 0),
+    0
+  );
+  const clickFromSales = sales.reduce(
+    (acc, s) =>
+      acc +
+      (safeNumber(s.click_paid, 0) > 0
+        ? safeNumber(s.click_paid, 0)
+        : s.payment_method === "click"
+          ? safeNumber(s.amount_paid, 0)
+          : 0),
+    0
+  );
   const cashFromDebt = debtPays.filter((p) => p.method === "cash").reduce((acc, p) => acc + safeNumber(p.amount, 0), 0);
   const clickFromDebt = debtPays.filter((p) => p.method === "click").reduce((acc, p) => acc + safeNumber(p.amount, 0), 0);
   const expensesTotal = shiftExpenses.reduce((acc, e) => acc + safeNumber(e.amount, 0), 0);
@@ -1728,6 +1935,7 @@ export interface ProcessLocalSaleInput {
     quantity: number;
     sell_price: number;
     total_price: number;
+    unit?: string | null;
   }>;
   subtotal: number;
   discount_amount: number;
@@ -1830,7 +2038,13 @@ export async function processLocalSale(input: ProcessLocalSaleInput): Promise<Lo
     const qty = roundQty(item.quantity);
     if (qty <= 0) continue;
     const prod = (await db.get(STORES.products, item.product_id)) as LocalProduct | undefined;
-    const fifo = await consumeFifoOrFallback(db, item.product_id, wh?.id ?? input.warehouse_id, qty, cachedBatches);
+    const baseUnit = getProductUnit(prod?.name, prod?.category, prod?.unit);
+    const itemUnit = item.unit?.trim() || baseUnit;
+    const stockDeductQty =
+      itemUnit === "kg" && baseUnit !== "kg" && Number(prod?.kg_factor) > 0
+        ? roundQty(qty / Number(prod!.kg_factor))
+        : qty;
+    const fifo = await consumeFifoOrFallback(db, item.product_id, wh?.id ?? input.warehouse_id, stockDeductQty, cachedBatches);
     totalCost += fifo.totalCost;
 
     saleItems.push({
@@ -1838,7 +2052,7 @@ export async function processLocalSale(input: ProcessLocalSaleInput): Promise<Lo
       product_id: item.product_id,
       product_name: prod?.name ?? "Mahsulot",
       category: prod?.category ?? null,
-      unit: prod?.unit || getProductUnit(prod?.name, prod?.category),
+      unit: itemUnit,
       quantity: qty,
       sell_price: roundMoney(item.sell_price),
       cost_price: fifo.costPricePerUnit,
@@ -1846,15 +2060,26 @@ export async function processLocalSale(input: ProcessLocalSaleInput): Promise<Lo
       total_cost: fifo.totalCost,
     });
 
-    // Save last custom price per customer (helpful recall on next purchase!)
+    // Save last custom price per customer + unit (helpful recall for dona/pachka AND kg!)
     if (cust) {
       await db.put(STORES.customer_prices, {
-        key: `${cust.id}__${item.product_id}`,
+        key: `${cust.id}__${item.product_id}__${itemUnit}`,
         customer_id: cust.id,
         product_id: item.product_id,
+        unit: itemUnit,
         sell_price: roundMoney(item.sell_price),
         updated_at: now,
       } satisfies LocalCustomerProductPrice);
+      if (itemUnit === baseUnit) {
+        await db.put(STORES.customer_prices, {
+          key: `${cust.id}__${item.product_id}`,
+          customer_id: cust.id,
+          product_id: item.product_id,
+          unit: itemUnit,
+          sell_price: roundMoney(item.sell_price),
+          updated_at: now,
+        } satisfies LocalCustomerProductPrice);
+      }
     }
   }
 
@@ -2169,15 +2394,35 @@ export async function updateLocalSaleItems(
   const prev = (await db.get(STORES.sales, saleId)) as LocalSale | undefined;
   if (!prev) throw new Error("Sotuv topilmadi");
 
-  // Restore previous product stock/sold stats
+  // Restore previous product stock/sold stats & warehouse batch
+  const toBaseQty = (prod: LocalProduct | undefined, qty: number, unit?: string | null) => {
+    const baseUnit = prod ? getProductUnit(prod.name, prod.category, prod.unit) : "dona";
+    if (unit === "kg" && baseUnit !== "kg" && safeNumber(prod?.kg_factor, 0) > 0) {
+      return roundQty(qty / safeNumber(prod?.kg_factor, 1));
+    }
+    return roundQty(qty);
+  };
+
   for (const oldItem of prev.items) {
     const prod = (await db.get(STORES.products, oldItem.product_id)) as LocalProduct | undefined;
+    const baseQty = toBaseQty(prod, oldItem.quantity, oldItem.unit);
     if (prod) {
       await db.put(STORES.products, {
         ...prod,
-        stock_qty: roundQty(prod.stock_qty + oldItem.quantity),
-        sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - oldItem.quantity)),
+        stock_qty: roundQty(prod.stock_qty + baseQty),
+        sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - baseQty)),
       });
+    }
+    if (prev.warehouse_id && baseQty > 0) {
+      await db.put(STORES.batches, {
+        id: newIdempotencyKey(),
+        product_id: oldItem.product_id,
+        warehouse_id: prev.warehouse_id,
+        quantity: baseQty,
+        remaining: baseQty,
+        cost_price: safeNumber(prod?.cost_price, 0),
+        created_at: new Date().toISOString(),
+      } satisfies LocalBatch);
     }
   }
 
@@ -2229,7 +2474,7 @@ export async function updateLocalSaleItems(
     total_sale: finalSale,
     total_cost: totalCost,
     profit: finalSale - totalCost,
-    remaining_debt: roundMoney(finalSale - prev.amount_paid),
+    remaining_debt: Math.max(0, roundMoney(finalSale - prev.amount_paid)),
   };
 
   await db.put(STORES.sales, next);
@@ -2248,12 +2493,28 @@ export async function rollbackOrDeleteLocalSale(saleId: string, hardDelete = fal
   if (prev.status === "completed") {
     for (const item of prev.items) {
       const prod = (await db.get(STORES.products, item.product_id)) as LocalProduct | undefined;
+      const baseUnit = prod ? getProductUnit(prod.name, prod.category, prod.unit) : "dona";
+      const baseQty =
+        item.unit === "kg" && baseUnit !== "kg" && safeNumber(prod?.kg_factor, 0) > 0
+          ? roundQty(item.quantity / safeNumber(prod?.kg_factor, 1))
+          : roundQty(item.quantity);
       if (prod) {
         await db.put(STORES.products, {
           ...prod,
-          stock_qty: roundQty(prod.stock_qty + item.quantity),
-          sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - item.quantity)),
+          stock_qty: roundQty(prod.stock_qty + baseQty),
+          sold_qty: Math.max(0, roundQty((prod.sold_qty ?? 0) - baseQty)),
         });
+      }
+      if (prev.warehouse_id && baseQty > 0) {
+        await db.put(STORES.batches, {
+          id: newIdempotencyKey(),
+          product_id: item.product_id,
+          warehouse_id: prev.warehouse_id,
+          quantity: baseQty,
+          remaining: baseQty,
+          cost_price: safeNumber(prod?.cost_price, 0),
+          created_at: new Date().toISOString(),
+        } satisfies LocalBatch);
       }
     }
   }
@@ -2288,6 +2549,7 @@ export async function processLocalDebtPayment(input: {
   method: "cash" | "click";
   note?: string | null;
   user_id?: string;
+  warehouse_id?: string | null;
   idempotency_key: string;
 }): Promise<LocalPayment> {
   const db = await ensureLocalDB();
@@ -2299,7 +2561,7 @@ export async function processLocalDebtPayment(input: {
   if (dup) return dup;
 
   const cust = await getLocalCustomer(input.customer_id);
-  const activeShift = await getLocalActiveShift();
+  const activeShift = await getLocalActiveShift(input.warehouse_id ?? undefined);
 
   const payment: LocalPayment = {
     id: newIdempotencyKey(),
@@ -2605,13 +2867,32 @@ export async function deleteLocalTransfer(id: string): Promise<void> {
   const tr = (await db.get(STORES.transfers, id)) as LocalTransfer | undefined;
   if (!tr) return;
   const allBatches = (await db.getAll(STORES.batches)) as LocalBatch[];
+  // Ensure destination warehouse still has transferable remaining stock before reverting
   for (const it of tr.items) {
-    // Deduct destination batches created by this transfer before restoring to source warehouse
+    const destAvail = allBatches
+      .filter((b) => b.warehouse_id === tr.to_warehouse_id && b.product_id === it.product_id && b.remaining > 0)
+      .reduce((s, b) => s + b.remaining, 0);
+    if (destAvail + 0.001 < roundQty(it.quantity)) {
+      throw new Error(`Qabul qiluvchi omborda "${it.product_name}" dan yetarli qoldiq qolmagan (qisman sotilgan) — transferni o'chirib bo'lmaydi.`);
+    }
+  }
+  for (const it of tr.items) {
     let toRemove = roundQty(it.quantity);
     for (const b of allBatches) {
       if (toRemove <= 0) break;
       if (b.warehouse_id === tr.to_warehouse_id && b.product_id === it.product_id && b.remaining > 0) {
         if (b.created_at === tr.created_at || b.remaining >= toRemove) {
+          const cut = Math.min(b.remaining, toRemove);
+          b.remaining = roundQty(b.remaining - cut);
+          await db.put(STORES.batches, b);
+          toRemove = roundQty(toRemove - cut);
+        }
+      }
+    }
+    if (toRemove > 0) {
+      for (const b of allBatches) {
+        if (toRemove <= 0) break;
+        if (b.warehouse_id === tr.to_warehouse_id && b.product_id === it.product_id && b.remaining > 0) {
           const cut = Math.min(b.remaining, toRemove);
           b.remaining = roundQty(b.remaining - cut);
           await db.put(STORES.batches, b);
@@ -3802,7 +4083,11 @@ export async function applySyncedCatalogFromServer(payload: {
       ]);
       for (const cid of touchedCustomers) {
         const cust = freshCusts.find((c) => c.id === cid);
-        if (!cust || dirtyCustomerIds.has(cid)) continue;
+        if (!cust) continue;
+        if (dirtyCustomerIds.has(cid)) {
+          await recalcCustomerBalance(cid, db);
+          continue;
+        }
         const cSales = freshSales.filter((s) => s.customer_id === cid && s.status === "completed" && !s.deleted_at);
         const cPays = freshPays.filter((p) => p.customer_id === cid && !p.sale_id && !p.deleted_at);
         const cReturns = freshReturns.filter(
@@ -3895,24 +4180,29 @@ export async function listLocalTelegramOrders(status?: LocalTelegramOrder["statu
 }
 
 export async function createLocalTelegramOrder(input: {
+  id?: string;
   customer_id: string;
   customer_name: string;
   customer_phone?: string | null;
   telegram_chat_id: number;
   items: LocalTelegramOrderItem[];
+  delivery_date?: string | null;
+  delivery_slot?: string | null;
   note?: string | null;
 }): Promise<LocalTelegramOrder> {
   const db = await ensureLocalDB();
   const now = new Date().toISOString();
   const totalAmount = input.items.reduce((s, it) => s + roundMoney(it.total_price), 0);
   const order: LocalTelegramOrder = {
-    id: newIdempotencyKey(),
+    id: input.id || newIdempotencyKey(),
     customer_id: input.customer_id,
     customer_name: input.customer_name,
     customer_phone: input.customer_phone ?? null,
     telegram_chat_id: input.telegram_chat_id,
     items: input.items,
     total_amount: roundMoney(totalAmount),
+    delivery_date: input.delivery_date ?? null,
+    delivery_slot: input.delivery_slot ?? null,
     note: input.note?.trim() || null,
     status: "pending",
     created_at: now,
@@ -3925,19 +4215,39 @@ export async function createLocalTelegramOrder(input: {
 
 export async function updateLocalTelegramOrderStatus(
   id: string,
-  status: LocalTelegramOrder["status"]
+  status: LocalTelegramOrder["status"],
+  cancelReason?: string | null
 ): Promise<LocalTelegramOrder | null> {
   const db = await ensureLocalDB();
   const existing = (await db.get(STORES.telegram_orders, id)) as LocalTelegramOrder | undefined;
   if (!existing) return null;
+  const now = new Date().toISOString();
   const next: LocalTelegramOrder = {
     ...existing,
     status,
-    updated_at: new Date().toISOString(),
+    ...(status === "cancelled" ? { cancelled_at: now, cancel_reason: cancelReason ?? "Mijoz bekor qildi" } : {}),
+    updated_at: now,
   };
   await db.put(STORES.telegram_orders, next);
   notifyChange(STORES.telegram_orders);
   return next;
+}
+
+export async function cancelCustomerTelegramOrder(
+  chatId: number,
+  orderIdPrefix?: string | null,
+  reason = "Mijoz Telegram botdan bekor qildi"
+): Promise<LocalTelegramOrder | null> {
+  const db = await ensureLocalDB();
+  const all = (await db.getAll(STORES.telegram_orders)) as LocalTelegramOrder[];
+  const candidates = all
+    .filter((o) => o.telegram_chat_id === chatId && o.status === "pending")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const target = orderIdPrefix
+    ? candidates.find((o) => o.id === orderIdPrefix || o.id.startsWith(orderIdPrefix))
+    : candidates[0];
+  if (!target) return null;
+  return updateLocalTelegramOrderStatus(target.id, "cancelled", reason);
 }
 
 // ==================== WORKER CASH HANDOVERS (INKASSO) ====================
@@ -4093,7 +4403,7 @@ export async function listLocalReturns(opts?: {
 export async function createLocalReturn(input: {
   customer_id: string;
   refund_method: "debt_reduce" | "cash_refund";
-  items: Array<{ product_id: string; quantity: number; unit_price: number }>;
+  items: Array<{ product_id: string; quantity: number; unit_price: number; unit?: string | null }>;
   note?: string | null;
   warehouse_id?: string | null;
   branch_id?: string | null;
@@ -4110,10 +4420,10 @@ export async function createLocalReturn(input: {
   ]);
   const whId = input.warehouse_id || activeShift?.warehouse_id || whs[0]?.id || null;
 
-  // Prepare and validate BEFORE mutating any products/batches so failed validation stays 100% atomic!
   const stagedMutations: Array<{
     prod: LocalProduct;
     qty: number;
+    baseQty: number;
     item: LocalReturnItem;
   }> = [];
   let totalReturn = 0;
@@ -4123,16 +4433,23 @@ export async function createLocalReturn(input: {
     if (qty <= 0) continue;
     const prod = (await db.get(STORES.products, raw.product_id)) as LocalProduct | undefined;
     if (!prod || prod.deleted_at) continue;
+    const baseUnit = getProductUnit(prod.name, prod.category, prod.unit);
+    const resolvedUnit = raw.unit?.trim() || baseUnit;
+    const baseQty =
+      resolvedUnit === "kg" && baseUnit !== "kg" && safeNumber(prod.kg_factor, 0) > 0
+        ? roundQty(qty / safeNumber(prod.kg_factor, 1))
+        : qty;
     const unitPrice = Math.max(0, roundMoney(raw.unit_price));
     const totalPrice = Math.round(qty * unitPrice);
     totalReturn += totalPrice;
     stagedMutations.push({
       prod,
       qty,
+      baseQty,
       item: {
         product_id: prod.id,
         product_name: prod.name,
-        unit: prod.unit || getProductUnit(prod.name, prod.category),
+        unit: resolvedUnit,
         quantity: qty,
         unit_price: unitPrice,
         total_price: totalPrice,
@@ -4148,8 +4465,8 @@ export async function createLocalReturn(input: {
   for (const m of stagedMutations) {
     await db.put(STORES.products, {
       ...m.prod,
-      stock_qty: roundQty(m.prod.stock_qty + m.qty),
-      sold_qty: Math.max(0, roundQty((m.prod.sold_qty ?? 0) - m.qty)),
+      stock_qty: roundQty(m.prod.stock_qty + m.baseQty),
+      sold_qty: Math.max(0, roundQty((m.prod.sold_qty ?? 0) - m.baseQty)),
       updated_at: now,
     });
     if (whId) {
@@ -4159,8 +4476,8 @@ export async function createLocalReturn(input: {
         id: bid,
         product_id: m.prod.id,
         warehouse_id: whId,
-        quantity: m.qty,
-        remaining: m.qty,
+        quantity: m.baseQty,
+        remaining: m.baseQty,
         cost_price: m.prod.cost_price,
         created_at: now,
       } satisfies LocalBatch);

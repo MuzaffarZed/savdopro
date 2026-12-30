@@ -14,6 +14,8 @@ import { toast } from "sonner";
 import { fmtMoney, fmtDate, fmtNum, getProductUnit } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth-context";
+import { BossPinPromptDialog } from "@/components/safety/BossPinPromptDialog";
+import { isSafetyPinEnabled } from "@/lib/safety-pin";
 import {
   getLocalSale,
   listLocalCustomers,
@@ -32,6 +34,7 @@ function SaleDetail() {
   const navigate = useNavigate();
   const [editOpen, setEditOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [pinAction, setPinAction] = useState<{ label: string; run: () => void } | null>(null);
   const [eAmount, setEAmount] = useState<string>("");
   const [eMethod, setEMethod] = useState<string>("cash");
   const [eCustomer, setECustomer] = useState<string>("none");
@@ -320,12 +323,37 @@ function SaleDetail() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Bekor</AlertDialogCancel>
-            <AlertDialogAction disabled={deleteSale.isPending} onClick={(e) => { e.preventDefault(); deleteSale.mutate(); }} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+            <AlertDialogAction
+              disabled={deleteSale.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                if (isSafetyPinEnabled()) {
+                  setConfirmDel(false);
+                  setPinAction({
+                    label: "Sotuvni o'chirish (Boshliq PIN)",
+                    run: () => deleteSale.mutate(),
+                  });
+                } else {
+                  deleteSale.mutate();
+                }
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
               {deleteSale.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Ha, o'chirish"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <BossPinPromptDialog
+        open={!!pinAction}
+        onOpenChange={(v) => !v && setPinAction(null)}
+        title={pinAction?.label}
+        onVerified={() => {
+          pinAction?.run();
+          setPinAction(null);
+        }}
+      />
 
       {/* Items edit dialog */}
       <Dialog open={itemsOpen} onOpenChange={setItemsOpen}>

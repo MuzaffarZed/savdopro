@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CircleMarker, MapContainer, Popup, TileLayer, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { LocateFixed, MapPin, Navigation, Phone, Wallet } from "lucide-react";
@@ -26,9 +27,11 @@ function fmtDistance(m: number): string {
 
 function Recenter({ pos }: { pos: { lat: number; lng: number } | null }) {
   const map = useMap();
-  if (pos) {
-    map.setView([pos.lat, pos.lng], 13);
-  }
+  useEffect(() => {
+    if (pos) {
+      map.setView([pos.lat, pos.lng], 13);
+    }
+  }, [map, pos]);
   return null;
 }
 
@@ -90,7 +93,10 @@ export function CustomersMapPanel({
   }, [geoCustomers]);
 
   const locateMe = () => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) return;
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      toast.error("Bu qurilmada GPS joylashuv mavjud emas");
+      return;
+    }
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (p) => {
@@ -99,7 +105,10 @@ export function CustomersMapPanel({
         setFocusPos(next);
         setLocating(false);
       },
-      () => setLocating(false),
+      () => {
+        setLocating(false);
+        toast.error("GPS joylashuv aniqlanmadi — ruxsat yoki lokatsiyani yoqing");
+      },
       { enableHighAccuracy: true, timeout: 8000 }
     );
   };

@@ -133,6 +133,7 @@ export function dayBoundsMs(dateISO: string): [number, number] {
 
 export interface CartCalcInputItem {
   product_id: string;
+  unit?: string | null;
   quantity: number;
   sell_price: number;
   cost_price?: number;
@@ -142,6 +143,7 @@ export interface CartCalcInputItem {
 
 export interface CalculatedSaleLine {
   product_id: string;
+  unit?: string | null;
   quantity: number;
   sell_price: number;
   cost_price: number;
@@ -209,6 +211,7 @@ export function calculateSaleFinancials(input: SaleCalculationInput): SaleCalcul
       const lineCost = Math.round(qty * costPrice);
       return {
         product_id: item.product_id,
+        unit: item.unit ?? null,
         quantity: qty,
         sell_price: effectivePrice,
         cost_price: costPrice,

@@ -121,41 +121,30 @@ export const CustomerTelegramLinkDialog: React.FC<CustomerTelegramLinkDialogProp
     }
   }, [open, customer?.id]);
 
-  // Real-time Telegram Bot Polling: Mijoz QR kodni skaner qilganda avtomatik sezish
+  // Real-time Telegram Bot Polling: global poller yoki dialog ochiq payti bog'lanishni darhol sezish
   useEffect(() => {
     if (!open || !customer?.id) return;
 
-    let stopped = false;
-    const interval = setInterval(async () => {
-      if (stopped) return;
+    const refreshIfLinked = async () => {
       try {
-        const res = await pollTelegramBotUpdates();
-        if (res.boundCustomerIds.includes(customer.id)) {
-          const fresh = await getCustomerTelegramLink(customer.id);
-          setLinkInfo(fresh);
-          toast.success("🎉 Mijozning Telegram hisobi muvaffaqiyatli bog'landi!");
+        const fresh = await getCustomerTelegramLink(customer.id);
+        setLinkInfo(fresh);
+        if (fresh.linkStatus === "linked") {
+          toast.success(`${customer.name} Telegram botga muvaffaqiyatli ulandi!`);
           onLinkUpdated?.();
         }
       } catch {}
-    }, 2000);
-
-    const handleSuccess = (e: Event) => {
-      const customEvt = e as CustomEvent<{ customerId: string }>;
-      if (customEvt.detail?.customerId === customer.id) {
-        void getCustomerTelegramLink(customer.id).then((fresh) => {
-          setLinkInfo(fresh);
-          toast.success("🎉 Mijozning Telegram hisobi muvaffaqiyatli bog'landi!");
-          onLinkUpdated?.();
-        });
-      }
     };
 
-    window.addEventListener("savdopro_telegram_link_success", handleSuccess);
-
+    const onBound = (ev: Event) => {
+      const custId = (ev as CustomEvent<{ customerId?: string }>).detail?.customerId;
+      if (!custId || custId === customer.id) {
+        void refreshIfLinked();
+      }
+    };
+    window.addEventListener("savdopro_telegram_link_success", onBound);
     return () => {
-      stopped = true;
-      clearInterval(interval);
-      window.removeEventListener("savdopro_telegram_link_success", handleSuccess);
+      window.removeEventListener("savdopro_telegram_link_success", onBound);
     };
   }, [open, customer?.id, onLinkUpdated]);
 

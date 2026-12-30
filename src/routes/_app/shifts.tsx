@@ -11,7 +11,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { StatCard } from "@/components/layout/StatCard";
-import { Clock, Play, Square, Banknote, CreditCard, AlertCircle, ShoppingCart, ChevronDown, Trash2 } from "lucide-react";
+import { Calculator, Clock, Play, Square, Banknote, CreditCard, AlertCircle, ShoppingCart, ChevronDown, Trash2, Sparkles } from "lucide-react";
+import { CashCounterDialog } from "@/components/cash/CashCounterDialog";
 import { toast } from "sonner";
 import { fmtMoney, fmtDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -20,10 +21,14 @@ import {
   closeLocalShift,
   computeShiftLiveStats,
   deleteLocalShift,
+  listLocalExpenses,
+  listLocalPayments,
+  listLocalReturns,
   listLocalShifts,
   listLocalWarehouses,
   openLocalShift,
 } from "@/lib/local-db";
+import { analyzeShiftReconciliation } from "@/lib/offline-ai";
 
 export const Route = createFileRoute("/_app/shifts")({ component: ShiftsPage });
 
@@ -36,6 +41,7 @@ function ShiftsPage() {
   const [warehouseId, setWarehouseId] = useState("");
   const [closingCash, setClosingCash] = useState("");
   const [closeDlg, setCloseDlg] = useState(false);
+  const [counterExpectedCash, setCounterExpectedCash] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [closingShift, setClosingShift] = useState<{ id: string; opening_cash: number; warehouse_name?: string } | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -50,6 +56,39 @@ function ShiftsPage() {
     queryKey: ["shifts-history"],
     queryFn: listLocalShifts,
   });
+  const { data: shiftExpenses = [] } = useQuery({
+    queryKey: ["shifts-expenses"],
+    queryFn: () => listLocalExpenses(),
+  });
+  const { data: shiftReturns = [] } = useQuery({
+    queryKey: ["shifts-returns"],
+    queryFn: () => listLocalReturns(),
+  });
+  const { data: shiftPayments = [] } = useQuery({
+    queryKey: ["shifts-payments"],
+    queryFn: () => listLocalPayments(),
+  });
+
+  const getShiftDiffAnalysis = (
+    openedAt: string,
+    closedAt: string | null | undefined,
+    expectedCashVal: number,
+    closingCashVal: number
+  ) => {
+    const startMs = new Date(openedAt).getTime();
+    const endMs = closedAt ? new Date(closedAt).getTime() : Date.now() + 60_000;
+    const inWin = (iso: string) => {
+      const t = new Date(iso).getTime();
+      return t >= startMs && t <= endMs;
+    };
+    return analyzeShiftReconciliation({
+      expectedCash: expectedCashVal,
+      closingCash: closingCashVal,
+      expenses: shiftExpenses.filter((e) => !e.deleted_at && inWin(e.created_at)),
+      returns: shiftReturns.filter((r) => !r.deleted_at && inWin(r.created_at)),
+      payments: shiftPayments.filter((p) => !p.deleted_at && inWin(p.created_at)),
+    });
+  };
 
   const fetchLive = (shiftId: string) => computeShiftLiveStats(shiftId);
 
@@ -168,8 +207,20 @@ function ShiftsPage() {
                     <StatCard label="Click" value={fmtMoney(stats?.click ?? 0)} icon={<CreditCard className="h-4 w-4" />} />
                     <StatCard label="Qarz" value={fmtMoney(stats?.debt ?? 0)} icon={<AlertCircle className="h-4 w-4" />} accent="warning" />
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    Ochilish naqdi: <span className="font-mono">{fmtMoney(sh.opening_cash)}</span> · Kutilayotgan kassa: <span className="font-mono font-semibold text-foreground">{fmtMoney(exp)}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <div>
+                      Ochilish naqdi: <span className="font-mono">{fmtMoney(sh.opening_cash)}</span> · Kutilayotgan kassa:{" "}
+                      <span className="font-mono font-semibold text-foreground">{fmtMoney(exp)}</span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px] gap-1"
+                      onClick={() => setCounterExpectedCash(exp)}
+                    >
+                      <Calculator className="h-3 w-3" /> Pul sanash
+                    </Button>
                   </div>
                 </div>
               );
@@ -237,6 +288,26 @@ function ShiftsPage() {
                               <div className="text-[11px] text-muted-foreground">
                                 Ochildi: {fmtDate(sh.opened_at)}{sh.closed_at ? ` · Yopildi: ${fmtDate(sh.closed_at)}` : ""}
                               </div>
+                              {sh.difference != null && Math.abs(diff) >= 1000 && (() => {
+                                const ai = getShiftDiffAnalysis(
+                                  sh.opened_at,
+                                  sh.closed_at,
+                                  Number(sh.expected_cash ?? 0),
+                                  Number(sh.closing_cash ?? 0)
+                                );
+                                if (ai.status === "ok" || ai.clues.length === 0) return null;
+                                return (
+                                  <div className="rounded-md border border-primary/30 bg-primary/5 px-2.5 py-2 text-[11px] space-y-1">
+                                    <div className="font-semibold text-primary flex items-center gap-1">
+                                      <Sparkles className="h-3 w-3 shrink-0" />
+                                      AI tahlili: {ai.headline}
+                                    </div>
+                                    <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
+                                      {ai.clues.map((c, idx) => <li key={idx}>{c}</li>)}
+                                    </ul>
+                                  </div>
+                                );
+                              })()}
                               {sh.note && <div className="text-xs rounded bg-card border px-2 py-1.5"><span className="text-muted-foreground">Izoh: </span>{sh.note}</div>}
                               {isSuperAdmin && (
                                 <div className="flex justify-end pt-1">
@@ -317,8 +388,34 @@ function ShiftsPage() {
             <div className="space-y-1.5"><Label>Haqiqiy kassada *</Label><MoneyInput showWords value={closingCash} onValueChange={setClosingCash} /></div>
             <div className="space-y-1.5"><Label>Izoh</Label><Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ixtiyoriy" /></div>
             {closingCash !== "" && Number.isFinite(Number(closingCash)) && (
-              <div className={cn("rounded-md p-2.5 text-sm flex justify-between", Number(closingCash) - expectedCash < 0 ? "bg-destructive/10 text-destructive" : "bg-success/10 text-success")}>
-                <span>Farq</span><span className="font-mono font-semibold">{fmtMoney(Number(closingCash) - expectedCash)}</span>
+              <div className="space-y-2">
+                <div className={cn("rounded-md p-2.5 text-sm flex justify-between", Number(closingCash) - expectedCash < 0 ? "bg-destructive/10 text-destructive" : "bg-success/10 text-success")}>
+                  <span>Farq</span><span className="font-mono font-semibold">{fmtMoney(Number(closingCash) - expectedCash)}</span>
+                </div>
+                {closingShift && Math.abs(Number(closingCash) - expectedCash) >= 1000 && (() => {
+                  const fullShift = (openShifts ?? []).find((s) => s.id === closingShift.id);
+                  const ai = getShiftDiffAnalysis(
+                    fullShift?.opened_at || new Date(Date.now() - 86_400_000).toISOString(),
+                    null,
+                    expectedCash,
+                    Number(closingCash)
+                  );
+                  if (ai.status === "ok" || ai.clues.length === 0) return null;
+                  return (
+                    <div
+                      data-testid="shift-close-ai-explain"
+                      className="rounded-md border border-primary/35 bg-primary/5 px-3 py-2 text-xs space-y-1"
+                    >
+                      <div className="font-semibold text-primary flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                        <span>AI Kassa Farqi Tahlili: {ai.headline}</span>
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-muted-foreground">
+                        {ai.clues.map((c, idx) => <li key={idx}>{c}</li>)}
+                      </ul>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -328,6 +425,13 @@ function ShiftsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <CashCounterDialog
+        open={counterExpectedCash !== null}
+        onOpenChange={(v) => !v && setCounterExpectedCash(null)}
+        expectedCash={counterExpectedCash ?? 0}
+        label="Kutilayotgan kassa"
+      />
     </>
   );
 }

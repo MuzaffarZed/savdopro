@@ -14,6 +14,8 @@ export interface PdfReportColumn {
   percent?: boolean;
   /** Exclude this column from the totals row aggregation. */
   noTotal?: boolean;
+  /** Optional explicit text override for the totals/footer cell (e.g. mixed kg + dona totals). */
+  footerText?: string;
   /** Semantic group for grid styling & column sizing in ledger PDF mode. */
   columnGroup?: "index" | "customer" | "product" | "finance";
 }
@@ -361,6 +363,7 @@ export async function buildPdfDocument(opts: PdfReportOptions) {
                 (c) => !(c.money || c.percent || c.number) && c.columnGroup !== "index" && !c.noTotal
               );
               return opts.columns.map((c, idx) => {
+                if (c.footerText !== undefined) return normalizePdfText(c.footerText);
                 const isNumeric = c.money || c.percent || c.number;
                 if (idx === labelIdx && labelIdx !== -1 && labelIdx < firstNumericIdx) return "JAMI";
                 if (!isNumeric || c.noTotal) return idx === 0 && labelIdx === -1 ? "JAMI" : "";
@@ -740,9 +743,8 @@ export async function generatePdfReport(opts: PdfReportOptions) {
   }
 
   if (isAndroidNativeApp()) {
-    void saveExportBlob(blob, opts.filename, "application/pdf").catch(() => {
-      // Surface through async exportPdfReport callers
-    });
+    const ok = await saveExportBlob(blob, opts.filename, "application/pdf");
+    if (!ok) throw new Error("PDF faylni telefon xotirasiga saqlab bo'lmadi");
     return { doc, blob, pageCount: doc.getNumberOfPages() };
   }
 

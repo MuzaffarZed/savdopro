@@ -101,10 +101,10 @@ export function UnassignedSalesRepair({ compact = false, className }: Unassigned
         <div className="flex items-start gap-2 min-w-0">
           <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-semibold text-amber-300">
+            <div className="text-xs sm:text-sm font-semibold text-amber-700 dark:text-amber-300">
               Mijoz biriktirilmagan {unassigned.length} ta sotuv topildi
             </div>
-            <p className="text-[11px] text-amber-200/80">
+            <p className="text-[11px] text-amber-700/80 dark:text-amber-200/80">
               Eski mijozsiz sotuvlar aralashib ketmasligi uchun har birini o'z mijoziga biriktiring.
             </p>
           </div>
@@ -115,7 +115,7 @@ export function UnassignedSalesRepair({ compact = false, className }: Unassigned
             size="sm"
             variant="outline"
             onClick={() => setExpanded((v) => !v)}
-            className="h-8 text-xs border-amber-500/50 bg-background/60 text-amber-300 hover:bg-amber-500/20 gap-1 shrink-0"
+            className="h-8 text-xs border-amber-500/50 bg-background/60 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 gap-1 shrink-0"
           >
             {expanded ? "Yopish" : `Ajratish (${unassigned.length})`}
             {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -137,7 +137,7 @@ export function UnassignedSalesRepair({ compact = false, className }: Unassigned
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="inline-flex items-center rounded bg-amber-500/20 text-amber-300 font-mono font-bold px-1.5 py-0.5 text-[11px]">
+                    <span className="inline-flex items-center rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 font-mono font-bold px-1.5 py-0.5 text-[11px]">
                       #{idx + 1}
                     </span>
                     <span className="font-mono text-muted-foreground">{fmtDate(s.created_at)}</span>
@@ -175,7 +175,7 @@ export function UnassignedSalesRepair({ compact = false, className }: Unassigned
                           role="combobox"
                           className={cn(
                             "h-10 flex-1 justify-between text-xs px-2.5 min-w-0",
-                            !pickedCust && "border-amber-500/50 text-amber-300"
+                            !pickedCust && "border-amber-500/50 text-amber-700 dark:text-amber-300"
                           )}
                         >
                           <span className="truncate">

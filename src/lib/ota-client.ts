@@ -7,8 +7,8 @@
 
 import { getNativeBridge } from "./native-bridge";
 
-export const APP_VERSION_NAME = "3.0.2";
-export const APP_VERSION_CODE = 53;
+export const APP_VERSION_NAME = "3.1.1";
+export const APP_VERSION_CODE = 55;
 
 export interface OtaUpdateState {
   isNative: boolean;
@@ -101,11 +101,22 @@ export async function checkForFastUpdateNow(): Promise<WebUpdateCheckResult> {
       const localState = getInstalledUpdateState();
       const remoteOta = manifest.otaVersion || manifest.versionName || APP_VERSION_NAME;
       const remoteVer = (manifest.versionName || "").trim();
+      const cmpVer = (a: string, b: string) => {
+        const pa = a.split(/[^0-9]+/).filter(Boolean).map(Number);
+        const pb = b.split(/[^0-9]+/).filter(Boolean).map(Number);
+        for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+          const da = pa[i] ?? 0;
+          const db = pb[i] ?? 0;
+          if (da !== db) return da - db;
+        }
+        return 0;
+      };
       const isNewer =
-        (remoteVer.length > 0 && remoteVer !== APP_VERSION_NAME) ||
+        (remoteVer.length > 0 && cmpVer(remoteVer, APP_VERSION_NAME) > 0) ||
         (typeof localStorage !== "undefined" &&
           Boolean(localStorage.getItem("savdopro_web_ota_ver")) &&
-          remoteOta !== localState.otaVersion);
+          remoteOta !== localState.otaVersion &&
+          (!remoteVer || cmpVer(remoteVer, APP_VERSION_NAME) >= 0));
       if (isNewer) {
         return {
           hasUpdate: true,

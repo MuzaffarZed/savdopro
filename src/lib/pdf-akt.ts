@@ -19,7 +19,8 @@ export async function generateAkt(opts: {
   toDate?: string;
   rows: AktRow[];
   finalBalance: number;
-}) {
+  returnBlob?: boolean;
+}): Promise<{ blob: Blob; filename: string } | void> {
   const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
     import("jspdf"),
     import("jspdf-autotable"),
@@ -101,10 +102,12 @@ export async function generateAkt(opts: {
     },
   });
 
-  const finalY = Math.min(
-    pageHeight - 25,
-    ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 60) + 10
-  );
+const finalYRaw = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 60) + 10;
+  let finalY = finalYRaw;
+  if (finalY + 26 > pageHeight) {
+    doc.addPage();
+    finalY = 24;
+  }
   doc.setFont("helvetica", "bold").setFontSize(11).setTextColor(15, 23, 42);
   doc.text(`Joriy balans: ${normalizePdfText(fmtMoney(opts.finalBalance))}`, pageWidth - marginX, finalY, {
     align: "right",
@@ -115,8 +118,12 @@ export async function generateAkt(opts: {
   doc.text("Mijoz imzosi: ____________________", pageWidth - marginX, finalY + 12, { align: "right" });
 
   const fname = `akt-sverka-${normalizePdfText(opts.customerName).replace(/[^a-z0-9]/gi, "_")}-${localDateISO()}.pdf`;
+  const blob = doc.output("blob");
+  if (opts.returnBlob) {
+    return { blob, filename: fname };
+  }
   if (isAndroidNativeApp()) {
-    const ok = await saveExportBlob(doc.output("blob"), fname, "application/pdf");
+    const ok = await saveExportBlob(blob, fname, "application/pdf");
     if (!ok) throw new Error("Akt PDF saqlanmadi");
     return;
   }

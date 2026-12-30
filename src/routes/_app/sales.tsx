@@ -19,6 +19,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { downloadCSV } from "@/lib/csv";
 import { useAuth } from "@/lib/auth-context";
+import { BossPinPromptDialog } from "@/components/safety/BossPinPromptDialog";
+import { isSafetyPinEnabled } from "@/lib/safety-pin";
 import { toast } from "sonner";
 import {
   listLocalBranches,
@@ -59,6 +61,7 @@ function SalesPage() {
   const qc = useQueryClient();
   const [editSale, setEditSale] = useState<SaleRow | null>(null);
   const [delSale, setDelSale] = useState<SaleRow | null>(null);
+  const [pinAction, setPinAction] = useState<{ label: string; run: () => void } | null>(null);
   const [itemsSale, setItemsSale] = useState<SaleRow | null>(null);
   const [eItems, setEItems] = useState<Array<{ product_id: string; quantity: string; sell_price: string }>>([]);
   const [eAmount, setEAmount] = useState("");
@@ -443,13 +446,35 @@ function SalesPage() {
             <AlertDialogCancel>Bekor</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => delSale && deleteMut.mutate(delSale.id)}
+              onClick={() => {
+                if (!delSale) return;
+                const sid = delSale.id;
+                if (isSafetyPinEnabled()) {
+                  setDelSale(null);
+                  setPinAction({
+                    label: "Sotuvni o'chirish (Boshliq PIN)",
+                    run: () => deleteMut.mutate(sid),
+                  });
+                } else {
+                  deleteMut.mutate(sid);
+                }
+              }}
             >
               Ha, butunlay o'chir
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <BossPinPromptDialog
+        open={!!pinAction}
+        onOpenChange={(v) => !v && setPinAction(null)}
+        title={pinAction?.label}
+        onVerified={() => {
+          pinAction?.run();
+          setPinAction(null);
+        }}
+      />
 
       {/* Items edit dialog */}
       <Dialog open={!!itemsSale} onOpenChange={(v) => !v && setItemsSale(null)}>

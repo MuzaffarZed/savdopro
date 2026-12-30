@@ -225,7 +225,7 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
                 href="https://muzaffarzed.github.io/savdopro/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[11px] font-mono text-sky-300 underline truncate"
+                className="text-[11px] font-mono text-sky-700 dark:text-sky-300 underline truncate"
               >
                 muzaffarzed.github.io/savdopro/
               </a>
@@ -245,7 +245,7 @@ export function BackupAndImportDialog({ open, onOpenChange }: Props) {
 
             {((stats?.importedSalesCount ?? 0) > 0 || stats?.lastImport) && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
-                <div className="text-xs font-semibold text-amber-300">
+                <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
                   Oldin ko'chirilgan eski sotuvlarni tozalash ({stats?.importedSalesCount ?? 0} ta)
                 </div>
                 <Button

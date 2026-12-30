@@ -2,7 +2,9 @@ import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Banknote,
+  Check,
   CreditCard,
   Edit3,
   MessageSquare,
@@ -37,14 +39,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
+import { BossPinPromptDialog } from "@/components/safety/BossPinPromptDialog";
+import { isSafetyPinEnabled } from "@/lib/safety-pin";
 import { fmtDate, fmtMoney, localDateISO, newIdempotencyKey } from "@/lib/format";
 import {
   deleteLocalDebtPayment,
@@ -63,6 +60,7 @@ import {
   loadTelegramSettings,
 } from "@/lib/telegram-service";
 import { cn } from "@/lib/utils";
+import { rankCustomersSmart, smartSearchMatch } from "@/lib/search-utils";
 
 export const Route = createFileRoute("/_app/payments")({
   component: PaymentsHistoryPage,
@@ -81,9 +79,11 @@ function PaymentsHistoryPage() {
   // Create modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newCustomerId, setNewCustomerId] = useState("");
+  const [modalCustomerQuery, setModalCustomerQuery] = useState("");
   const [newAmount, setNewAmount] = useState("");
   const [newMethod, setNewMethod] = useState<"cash" | "click">("cash");
   const [newNote, setNewNote] = useState("");
+  const [overPayConfirmed, setOverPayConfirmed] = useState(false);
 
   // Edit modal
   const [editTarget, setEditTarget] = useState<PaymentRow | null>(null);
@@ -93,6 +93,7 @@ function PaymentsHistoryPage() {
 
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<PaymentRow | null>(null);
+  const [pinAction, setPinAction] = useState<{ label: string; run: () => void } | null>(null);
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["payments-history"],
@@ -107,7 +108,10 @@ function PaymentsHistoryPage() {
   const customerMap = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
+    const matchedCustomerIds = q
+      ? new Set(rankCustomersSmart(customers, q).map((r) => r.item.id))
+      : null;
     return payments.filter((p) => {
       if (methodFilter !== "all" && p.method !== methodFilter) return false;
       if (dateFilter) {
@@ -115,14 +119,38 @@ function PaymentsHistoryPage() {
         if (day !== dateFilter) return false;
       }
       if (q) {
-        const cname = (p.customers?.name || p.customer_name || "").toLowerCase();
-        const note = (p.note || "").toLowerCase();
-        const wname = (p.worker_name || "").toLowerCase();
-        if (!cname.includes(q) && !note.includes(q) && !wname.includes(q)) return false;
+        const cname = p.customers?.name || p.customer_name || "";
+        const note = p.note || "";
+        const wname = p.worker_name || "";
+        const custHit = p.customer_id ? matchedCustomerIds?.has(p.customer_id) : false;
+        if (!custHit && !smartSearchMatch(cname, q) && !smartSearchMatch(note, q) && !smartSearchMatch(wname, q)) {
+          return false;
+        }
       }
       return true;
     });
-  }, [payments, methodFilter, dateFilter, search]);
+  }, [payments, customers, methodFilter, dateFilter, search]);
+
+  const selectedNewCustomer = newCustomerId ? customerMap.get(newCustomerId) ?? null : null;
+  const newAmountNum = Number(newAmount) || 0;
+  const newPrevDebt = Number(selectedNewCustomer?.balance || 0);
+  const newFinalDebt = newPrevDebt - newAmountNum;
+  const isOverPaySuspicious = Boolean(
+    selectedNewCustomer &&
+      newAmountNum > 0 &&
+      ((newPrevDebt > 0 && newAmountNum > newPrevDebt * 2) ||
+        (newPrevDebt <= 0 && newAmountNum >= 5_000_000))
+  );
+
+  const modalRankedCustomers = useMemo(() => {
+    const q = modalCustomerQuery.trim();
+    if (!q) {
+      return [...customers].sort((a, b) => Number(b.balance || 0) - Number(a.balance || 0)).slice(0, 60);
+    }
+    return rankCustomersSmart(customers, q)
+      .slice(0, 60)
+      .map((r) => r.item);
+  }, [customers, modalCustomerQuery]);
 
   const stats = useMemo(() => {
     let total = 0;
@@ -198,8 +226,10 @@ function PaymentsHistoryPage() {
       }
       setCreateOpen(false);
       setNewCustomerId("");
+      setModalCustomerQuery("");
       setNewAmount("");
       setNewNote("");
+      setOverPayConfirmed(false);
       void qc.invalidateQueries();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -478,8 +508,17 @@ function PaymentsHistoryPage() {
       </div>
 
       {/* Create Dialog */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-md">
+      <Dialog
+        open={createOpen}
+        onOpenChange={(v) => {
+          setCreateOpen(v);
+          if (!v) {
+            setOverPayConfirmed(false);
+            setModalCustomerQuery("");
+          }
+        }}
+      >
+        <DialogContent className="max-w-md max-h-[92vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Wallet className="h-4 w-4 text-primary" /> Yangi qarz to'lovi
@@ -488,28 +527,165 @@ function PaymentsHistoryPage() {
           <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <Label className="text-xs">Mijoz</Label>
-              <Select value={newCustomerId} onValueChange={setNewCustomerId}>
-                <SelectTrigger className="h-9 text-sm">
-                  <SelectValue placeholder="Mijozni tanlang..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {customers.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {c.name} {Number(c.balance) > 0 ? `(Qarz: ${fmtMoney(c.balance)})` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {selectedNewCustomer ? (
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-2.5 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedNewCustomer.image_url ? (
+                      <img
+                        src={selectedNewCustomer.image_url}
+                        alt={selectedNewCustomer.name}
+                        className="h-9 w-9 rounded-md object-cover border shrink-0 bg-background"
+                      />
+                    ) : (
+                      <div className="h-9 w-9 rounded-md bg-primary/15 flex items-center justify-center text-xs font-bold text-primary shrink-0">
+                        {selectedNewCustomer.name.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-foreground truncate">{selectedNewCustomer.name}</div>
+                      <div className="text-[11px] font-mono text-muted-foreground truncate">
+                        {selectedNewCustomer.phone || "Tel yo'q"} ·{" "}
+                        <span className={newPrevDebt > 0 ? "text-amber-500 font-bold" : "text-emerald-500"}>
+                          {newPrevDebt > 0 ? `Qarz: ${fmtMoney(newPrevDebt)}` : `Balans: ${fmtMoney(newPrevDebt)}`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs shrink-0"
+                    onClick={() => {
+                      setNewCustomerId("");
+                      setOverPayConfirmed(false);
+                    }}
+                  >
+                    Almashtirish
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={modalCustomerQuery}
+                      onChange={(e) => setModalCustomerQuery(e.target.value)}
+                      placeholder="Aqlli qidiruv: ism, manzil, telefon..."
+                      className="pl-8 h-9 text-xs"
+                    />
+                  </div>
+                  <div className="max-h-44 overflow-y-auto rounded-lg border border-border/70 divide-y divide-border/50 bg-background">
+                    {modalRankedCustomers.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-muted-foreground">Mijoz topilmadi</div>
+                    ) : (
+                      modalRankedCustomers.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setNewCustomerId(c.id);
+                            setOverPayConfirmed(false);
+                          }}
+                          className="w-full px-2.5 py-2 text-left hover:bg-muted/40 flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium truncate">{c.name}</div>
+                            {(c.phone || c.address) && (
+                              <div className="text-[10px] text-muted-foreground truncate">
+                                {[c.phone, c.address].filter(Boolean).join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                          {Number(c.balance || 0) !== 0 && (
+                            <span
+                              className={cn(
+                                "text-[10px] font-mono font-semibold shrink-0",
+                                Number(c.balance) > 0 ? "text-amber-500" : "text-emerald-500"
+                              )}
+                            >
+                              {Number(c.balance) > 0 ? fmtMoney(c.balance) : `Avans: ${fmtMoney(Math.abs(c.balance))}`}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs">Summa (so'm)</Label>
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">Summa (so'm)</Label>
+                {selectedNewCustomer && newPrevDebt > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewAmount(String(Math.round(newPrevDebt)));
+                      setOverPayConfirmed(false);
+                    }}
+                    className="text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    Qarzni to&apos;liq yopish ({fmtMoney(newPrevDebt)})
+                  </button>
+                )}
+              </div>
               <MoneyInput
                 showWords
                 value={newAmount}
-                onValueChange={setNewAmount}
+                onValueChange={(v) => {
+                  setNewAmount(v);
+                  setOverPayConfirmed(false);
+                }}
                 placeholder="100 000"
                 className="h-9"
               />
+              {selectedNewCustomer && newAmountNum > 0 && (
+                <div className="rounded-lg border border-border/70 bg-muted/35 p-2 text-[11px] font-mono tabular-nums space-y-0.5">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Avvalgi qarz:</span>
+                    <span>{fmtMoney(newPrevDebt)}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-500 font-semibold">
+                    <span>Hozirgi to&apos;lov:</span>
+                    <span>-{fmtMoney(newAmountNum)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-border/50 pt-0.5 font-bold text-foreground">
+                    <span>Qoladigan qarz:</span>
+                    <span className={newFinalDebt > 0 ? "text-amber-500" : "text-emerald-500"}>
+                      {newFinalDebt <= 0
+                        ? newFinalDebt === 0
+                          ? "0 so'm (Yopildi!)"
+                          : `Avans: ${fmtMoney(Math.abs(newFinalDebt))}`
+                        : fmtMoney(newFinalDebt)}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {isOverPaySuspicious && (
+                <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 p-2.5 text-[11px] space-y-2">
+                  <div className="flex items-start gap-2 text-rose-600 dark:text-rose-300 font-semibold">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      Diqqat! Kiritilgan summa ({fmtMoney(newAmountNum)}) mijoz qarzidan (
+                      {fmtMoney(Math.max(0, newPrevDebt))}) juda katta. Ortiqcha nol qo&apos;shilib ketmadimi?
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOverPayConfirmed((prev) => !prev)}
+                    className={cn(
+                      "w-full rounded-md border px-2.5 py-1.5 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors",
+                      overPayConfirmed
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                        : "border-rose-500/40 bg-background text-rose-600 dark:text-rose-300 hover:bg-rose-500/10"
+                    )}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {overPayConfirmed ? "Tasdiqlandi — saqlash mumkin" : "Ha, summa to'g'ri ekanini tasdiqlayman"}
+                  </button>
+                </div>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">To'lov usuli</Label>
@@ -548,7 +724,7 @@ function PaymentsHistoryPage() {
             </Button>
             <Button
               onClick={() => createMutation.mutate()}
-              disabled={createMutation.isPending || !newCustomerId || !newAmount}
+              disabled={createMutation.isPending || !newCustomerId || !newAmount || (isOverPaySuspicious && !overPayConfirmed)}
             >
               Saqlash
             </Button>
@@ -625,7 +801,19 @@ function PaymentsHistoryPage() {
           <AlertDialogFooter>
             <AlertDialogCancel>Bekor</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              onClick={() => {
+                if (!deleteTarget) return;
+                const targetId = deleteTarget.id;
+                if (isSafetyPinEnabled()) {
+                  setDeleteTarget(null);
+                  setPinAction({
+                    label: "To'lovni o'chirish (Boshliq PIN)",
+                    run: () => deleteMutation.mutate(targetId),
+                  });
+                } else {
+                  deleteMutation.mutate(targetId);
+                }
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Ha, o'chirish
@@ -633,6 +821,16 @@ function PaymentsHistoryPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <BossPinPromptDialog
+        open={!!pinAction}
+        onOpenChange={(v) => !v && setPinAction(null)}
+        title={pinAction?.label}
+        onVerified={() => {
+          pinAction?.run();
+          setPinAction(null);
+        }}
+      />
     </>
   );
 }

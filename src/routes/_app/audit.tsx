@@ -170,15 +170,25 @@ function AuditPage() {
 
   const tables = useMemo(() => Array.from(new Set((rows ?? []).map((r) => r.table_name))).sort(), [rows]);
 
+  // Build a "subject" name for the row — record's primary identifier
+  const subjectOf = (r: AuditRow): string => {
+    const data = r.new_data ?? r.old_data ?? {};
+    const d = data as Record<string, unknown>;
+    if (typeof d.name === "string") return d.name;
+    if (d.product_id) return nameOf(String(d.product_id));
+    if (d.customer_id) return nameOf(String(d.customer_id));
+    return r.record_id ? r.record_id.slice(0, 8) : "—";
+  };
+
   const filtered = useMemo(() => {
     return (rows ?? []).filter((r) => {
       if (table !== "all" && r.table_name !== table) return false;
       if (action !== "all" && r.action !== action) return false;
-      if (dateFrom && new Date(r.changed_at) < new Date(dateFrom)) return false;
-      if (dateTo && new Date(r.changed_at) > new Date(dateTo + "T23:59:59")) return false;
+      if (dateFrom && new Date(r.changed_at) < new Date(dateFrom + "T00:00:00")) return false;
+      if (dateTo && new Date(r.changed_at) > new Date(dateTo + "T23:59:59.999")) return false;
       if (search) {
         const s = search.toLowerCase();
-        const blob = `${labelTable(r.table_name)} ${r.record_id ?? ""} ${nameOf(r.actor_id)} ${(r.changed_fields ?? []).map(labelField).join(" ")}`.toLowerCase();
+        const blob = `${labelTable(r.table_name)} ${subjectOf(r)} ${r.record_id ?? ""} ${nameOf(r.actor_id)} ${(r.changed_fields ?? []).map(labelField).join(" ")}`.toLowerCase();
         if (!blob.includes(s)) return false;
       }
       return true;
@@ -190,16 +200,6 @@ function AuditPage() {
   const ActionIcon = ({ a }: { a: AuditRow["action"] }) =>
     a === "DELETE" ? <Trash2 className="h-3.5 w-3.5" /> : a === "UPDATE" ? <Pencil className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />;
   const actionLabel = (a: AuditRow["action"]) => a === "DELETE" ? "O'chirildi" : a === "UPDATE" ? "Tahrirlandi" : "Qo'shildi";
-
-  // Build a "subject" name for the row — record's primary identifier
-  const subjectOf = (r: AuditRow): string => {
-    const data = r.new_data ?? r.old_data ?? {};
-    const d = data as Record<string, unknown>;
-    if (typeof d.name === "string") return d.name;
-    if (d.product_id) return nameOf(String(d.product_id));
-    if (d.customer_id) return nameOf(String(d.customer_id));
-    return r.record_id ? r.record_id.slice(0, 8) : "—";
-  };
 
   return (
     <>
